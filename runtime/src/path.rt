@@ -108,8 +108,46 @@ pub fn full<S: Sys>(s: &S, path: Wide) -> Wide {
     b.done()
 }
 
+/// Rewrites an NT object path that names a volume to the drive path: `\GLOBALROOT\Device\HarddiskVolume3\Games`,
+/// `\??\GLOBALROOT\Device\HarddiskVolume3\Games`, `\Device\HarddiskVolume3\Games` and `\??\Device\HarddiskVolume3\Games`
+/// all become `\??\C:\Games`. None if the path is not one of those.
+fn dev_path<S: Sys>(s: &S, path: Wide) -> Result<Wide, u64> {
+    if path.count == 0 || path.get(0) != SLASH { return Ok(path); }
+    // A view without the `\??\` form prefix.
+    let mut v = if path.starts(b"\\??\\") { path.from(4) } else { path };
+    // Drop the leading separator of the un-prefixed forms.
+    if v.count > 0 && v.get(0) == SLASH { v = v.from(1); }
+    let mut root = false;
+    if v.starts(b"GLOBALROOT\\") { v = v.from(11); root = true; }
+    if v.starts(b"Device\\") { v = v.from(7); }
+    if !v.starts(b"HarddiskVolume") {
+        if !root { return Ok(path); }
+        // `\GLOBALROOT\Games` is the root, like `\SystemRoot`.
+        let mut b = Buffer::new(s);
+        b.ascii(b"\\??\\C:\\");
+        b.wide(v);
+        return Ok(b.done());
+    }
+    // `HarddiskVolume3` and the folder that follows it.
+    let mut i = 14;
+    let mut n: u64 = 0;
+    let mut any = false;
+    while i < v.count && v.get(i) >= 48 && v.get(i) <= 57 { n = n * 10 + (v.get(i) - 48); i += 1; any = true; }
+    if !any || n < 1 || n > 26 || i >= v.count || v.get(i) != SLASH { return Ok(path); }
+    let letter = n + 64;
+    if crate::path::root(s, letter) == 0 { return Ok(path); }
+    let rest = v.from(i + 1);
+    let mut b = Buffer::new(s);
+    b.ascii(b"\\??\\");
+    b.unit(letter);
+    b.unit(58);
+    if rest.count > 0 { b.unit(SLASH); b.wide(rest); }
+    Ok(b.done())
+}
+
 /// What a full path names. It may have `\\?\`, `\\.\` or `\??\` before it.
 pub fn locate<S: Sys>(s: &S, path: Wide) -> Result<Spot, u64> {
+    let path = dev_path(s, path)?;
     let prefixed = path.starts(b"\\??\\") || path.starts(b"\\\\?\\") || path.starts(b"\\\\.\\");
     let rest = if prefixed { path.from(4) } else { path };
     if rest.count == 0 { return Err(OBJECT_NAME_INVALID); }
