@@ -1,4 +1,5 @@
 489 services; close f, query 19, allocate 18
+names: 489 Nt, 489 Zw, 489 pairs; close Nt f, allocate Nt 18
 close nothing: c0000008, a teb 1
 query: 00000000, 48 bytes, this process 1, a peb 1, what follows 77
 too little: c0000004
