@@ -1,0 +1,260 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The names of C++ types as `type_info::name` gives them, from those that the compiler writes. What the letters of these say is
+//! told by names of types that are known: https://learn.microsoft.com/en-us/cpp/build/reference/decorated-names has the idea, and
+//! programs that were compiled for it the rest. The texts are what Microsoft's vcruntime140.dll gave for those types when it ran on
+//! Mast, spaces and all, see tests/cxx/rtti.cpp.
+
+use crate::effects::*;
+use crate::own::{Buffer, Wide};
+use crate::state::*;
+
+const NOTHING: Wide = Wide { at: 0, count: 0 };
+/// How far names are inside each other at most.
+const DEEPEST: u64 = 40;
+
+/// Where the reading is, and what a digit later on can stand for: the first ten names, and the first ten arguments of more than a letter.
+#[derive(Clone, Copy)]
+struct Reader { at: u64, end: u64, depth: u64, names: [Wide; 10], named: u64, kinds: [Wide; 10], known: u64 }
+
+impl Reader {
+    fn look(&self, i: u64) -> u64 { if self.at + i < self.end { peek8(self.at + i) } else { 0 } }
+    fn next(&mut self) -> u64 { let c = self.look(0); if c != 0 { self.at += 1; } c }
+    fn remember(&mut self, name: Wide) { if self.named < 10 { self.names[self.named as usize] = name; self.named += 1; } }
+}
+
+fn joined<S: Sys>(s: &S, parts: &[Wide]) -> Wide {
+    let mut b = Buffer::new(s);
+    for i in 0..parts.len() { b.wide(parts[i]); }
+    b.done()
+}
+fn word<S: Sys>(s: &S, text: &[u8]) -> Wide { crate::own::ascii(s, text) }
+/// A type before what is declared of it, such as a pointer.
+fn before<S: Sys>(s: &S, name: Wide, declared: Wide) -> Wide { if declared.count == 0 { name } else { joined(s, &[name, word(s, b" "), declared]) } }
+
+/// The type that `size` bytes at `at` say, or None if this doesn't know all of it.
+pub fn type_name<S: Sys>(s: &S, at: u64, size: u64) -> Option<Wide> {
+    let mut r = Reader { at, end: at + size, depth: 0, names: [NOTHING; 10], named: 0, kinds: [NOTHING; 10], known: 0 };
+    let name = kind(s, &mut r, NOTHING)?;
+    if r.at == r.end { Some(name) } else { None }
+}
+
+/// A name with its scopes, which come from the inside out up to an @ of their own.
+fn name<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    let mut whole = part(s, r)?;
+    while r.look(0) != 64 {
+        let scope = part(s, r)?;
+        whole = joined(s, &[scope, word(s, b"::"), whole]);
+    }
+    r.next();
+    Some(whole)
+}
+fn part<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    let c = r.look(0);
+    if c >= 48 && c <= 57 {
+        r.next();
+        return if c - 48 < r.named { Some(r.names[(c - 48) as usize]) } else { None };
+    }
+    let text = if c != 63 { plain(s, r)? } else if r.look(1) == 36 { r.at += 2; template(s, r)? } else if r.look(1) == 65 {
+        while r.look(0) != 0 && r.look(0) != 64 { r.next(); }
+        if r.next() == 0 { return None; }
+        word(s, b"`anonymous namespace'")
+    } else { return None; };
+    r.remember(text);
+    Some(text)
+}
+/// Letters up to an @.
+fn plain<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    let mut b = Buffer::new(s);
+    while r.look(0) != 0 && r.look(0) != 64 { b.unit(r.next()); }
+    if b.size == 0 || r.next() == 0 { None } else { Some(b.done()) }
+}
+/// A template's name and arguments, among which digits stand for what is in them.
+fn template<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    if r.depth >= DEEPEST { return None; }
+    let outer = *r;
+    r.depth += 1;
+    r.named = 0;
+    r.known = 0;
+    if r.look(0) == 63 { return None; }
+    let first = plain(s, r)?;
+    r.remember(first);
+    let mut b = Buffer::new(s);
+    b.wide(first);
+    b.unit(60);
+    let mut some = false;
+    while r.look(0) != 64 {
+        // A pack's end says nothing, nor does an empty one.
+        if r.look(0) == 36 && r.look(1) == 36 && (r.look(2) == 86 || r.look(2) == 90) { r.at += 3; continue; }
+        if r.look(0) == 36 && r.look(1) == 83 { r.at += 2; continue; }
+        let one = if r.look(0) == 36 && r.look(1) == 48 { r.at += 2; number(s, r)? } else { kind(s, r, NOTHING)? };
+        if some { b.unit(44); }
+        some = true;
+        b.wide(one);
+    }
+    r.next();
+    // Two in a row were a shift when these names were made.
+    if peek16(b.at + b.size - 2) == 62 { b.unit(32); }
+    b.unit(62);
+    let at = r.at;
+    *r = outer;
+    r.at = at;
+    Some(b.done())
+}
+/// A number: 1 to 10 as a digit less, others in base 16 with the letters from A on and an @ behind them.
+fn number<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    let mut b = Buffer::new(s);
+    if r.look(0) == 63 { r.next(); b.unit(45); }
+    let v = amount(r)?;
+    b.number(v, true);
+    Some(b.done())
+}
+fn amount(r: &mut Reader) -> Option<u64> {
+    let c = r.next();
+    if c >= 48 && c <= 57 { return Some(c - 47); }
+    let (mut c, mut v, mut n) = (c, 0u64, 0u64);
+    while c >= 65 && c <= 80 && n < 16 { v = v << 4 | (c - 65); c = r.next(); n += 1; }
+    if c == 64 && n != 0 { Some(v) } else { None }
+}
+/// const and volatile, by their letter.
+fn fixed<S: Sys>(s: &S, c: u64) -> Option<Wide> {
+    match c { 65 => Some(NOTHING), 66 => Some(word(s, b"const")), 67 => Some(word(s, b"volatile")), 68 => Some(word(s, b"const volatile")), _ => None }
+}
+
+fn kind<S: Sys>(s: &S, r: &mut Reader, declared: Wide) -> Option<Wide> {
+    if r.depth >= DEEPEST { return None; }
+    r.depth += 1;
+    let found = kind_inside(s, r, declared);
+    r.depth -= 1;
+    found
+}
+fn kind_inside<S: Sys>(s: &S, r: &mut Reader, declared: Wide) -> Option<Wide> {
+    let c = r.next();
+    let simple: &[u8] = match c {
+        67 => b"signed char", 68 => b"char", 69 => b"unsigned char", 70 => b"short", 71 => b"unsigned short", 72 => b"int", 73 => b"unsigned int",
+        74 => b"long", 75 => b"unsigned long", 77 => b"float", 78 => b"double", 79 => b"long double", 88 => b"void",
+        95 => match r.next() {
+            74 => b"__int64", 75 => b"unsigned __int64", 78 => b"bool", 81 => b"char8_t", 83 => b"char16_t", 85 => b"char32_t", 87 => b"wchar_t", _ => return None,
+        },
+        _ => b"",
+    };
+    if simple.len() != 0 { return Some(before(s, word(s, simple), declared)); }
+    match c {
+        // A class, a structure, a union, an enumeration.
+        86 | 85 | 84 | 87 => {
+            // The digit is for the size of the numbers, which has been that of an int for long.
+            if c == 87 && r.next() != 52 { return None; }
+            let what = word(s, match c { 86 => b"class ", 85 => b"struct ", 84 => b"union ", _ => b"enum " });
+            let called = name(s, r)?;
+            Some(before(s, joined(s, &[what, called]), declared))
+        }
+        // A value that is const or not, as a class that a function gives.
+        63 => { let how = fixed(s, r.next())?; kind(s, r, if how.count == 0 { declared } else { before(s, how, declared) }) }
+        65 | 66 => pointer(s, r, b"&", if c == 66 { b"volatile" } else { b"" }, declared),
+        80 | 81 | 82 | 83 => pointer(s, r, b"*", match c { 80 => b"", 81 => b"const", 82 => b"volatile", _ => b"const volatile" }, declared),
+        89 => array(s, r, declared),
+        36 => {
+            if r.next() != 36 { return None; }
+            match r.next() {
+                81 => pointer(s, r, b"&&", b"", declared),
+                66 => kind(s, r, declared),
+                // Here a space is behind it even with nothing there.
+                67 => { let how = fixed(s, r.next())?; kind(s, r, if how.count == 0 { declared } else { joined(s, &[how, word(s, b" "), declared]) }) }
+                84 => Some(before(s, word(s, b"std::nullptr_t"), declared)),
+                65 => match r.next() {
+                    54 => function(s, r, declared, NOTHING),
+                    56 => { if r.next() != 64 || r.next() != 64 { return None; } let how = of_this(s, r)?; function(s, r, declared, how) }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+/// A pointer or a reference: how wide it is, what it points to, and that.
+fn pointer<S: Sys>(s: &S, r: &mut Reader, mark: &[u8], own: &[u8], declared: Wide) -> Option<Wide> {
+    // To a function, or to one of a class. How wide these are isn't said, and they stand closer.
+    let c = r.look(0);
+    if c == 54 || c == 56 {
+        r.next();
+        let class = if c == 56 { name(s, r)? } else { NOTHING };
+        let how = if c == 56 { of_this(s, r)? } else { NOTHING };
+        let mut b = Buffer::new(s);
+        if c == 56 { b.unit(32); b.wide(class); b.ascii(b"::"); }
+        b.ascii(mark);
+        if own.len() != 0 { b.ascii(own); if declared.count != 0 { b.unit(32); } }
+        b.wide(declared);
+        return function(s, r, b.done(), how);
+    }
+    let mut b = Buffer::new(s);
+    b.ascii(mark);
+    if r.look(0) == 69 { r.next(); b.ascii(b" __ptr64"); }
+    if r.look(0) == 73 { r.next(); b.ascii(b" __restrict"); }
+    if own.len() != 0 { b.unit(32); b.ascii(own); }
+    if declared.count != 0 { b.unit(32); b.wide(declared); }
+    let mut this = b.done();
+    let mut c = r.next();
+    // To a member of a class, by other letters for the same.
+    if c >= 81 && c <= 84 { c -= 16; let class = name(s, r)?; this = joined(s, &[class, word(s, b"::"), this]); }
+    let how = fixed(s, c)?;
+    // A pointer says itself whether it is const.
+    let itself = r.look(0) >= 80 && r.look(0) <= 83;
+    kind(s, r, if how.count == 0 || itself { this } else { before(s, how, this) })
+}
+/// What a function of a class says of its object, which stands behind the arguments.
+fn of_this<S: Sys>(s: &S, r: &mut Reader) -> Option<Wide> {
+    let wide = r.look(0) == 69;
+    if wide { r.next(); }
+    let how = fixed(s, r.next())?;
+    Some(if wide { joined(s, &[how, word(s, b" __ptr64")]) } else { how })
+}
+fn array<S: Sys>(s: &S, r: &mut Reader, declared: Wide) -> Option<Wide> {
+    let count = amount(r)?;
+    if count == 0 || count > 16 { return None; }
+    let mut b = Buffer::new(s);
+    if declared.count != 0 { b.unit(40); b.wide(declared); b.unit(41); }
+    let mut i = 0u64;
+    while i < count { b.unit(91); let v = amount(r)?; b.number(v, true); b.unit(93); i += 1; }
+    kind(s, r, b.done())
+}
+/// How it is called, what it gives, and its arguments up to an @, or a Z when more may follow.
+fn function<S: Sys>(s: &S, r: &mut Reader, declared: Wide, this: Wide) -> Option<Wide> {
+    let way: &[u8] = match r.next() { 65 => b"__cdecl", 69 => b"__thiscall", 71 => b"__stdcall", 73 => b"__fastcall", 81 => b"__vectorcall", _ => return None };
+    // What it gives stands before the rest, which is read first, and is read again then.
+    let start = *r;
+    kind(s, r, NOTHING)?;
+    let mut b = Buffer::new(s);
+    if declared.count != 0 { b.unit(40); }
+    b.ascii(way);
+    if declared.count != 0 { b.wide(declared); b.unit(41); }
+    b.unit(40);
+    if r.look(0) == 88 { r.next(); b.ascii(b"void"); } else {
+        let mut some = false;
+        loop {
+            let c = r.look(0);
+            if c == 64 { r.next(); break; }
+            if some { b.unit(44); }
+            some = true;
+            if c == 90 { r.next(); b.ascii(b"..."); break; }
+            if c >= 48 && c <= 57 {
+                r.next();
+                if c - 48 >= r.known { return None; }
+                b.wide(r.kinds[(c - 48) as usize]);
+                continue;
+            }
+            let at = r.at;
+            let one = kind(s, r, NOTHING)?;
+            if r.at - at > 1 && r.known < 10 { r.kinds[r.known as usize] = one; r.known += 1; }
+            b.wide(one);
+        }
+    }
+    b.unit(41);
+    b.wide(this);
+    let c = r.next();
+    if c == 95 && r.next() == 69 { b.ascii(b" noexcept"); } else if c != 90 { return None; }
+    let rest = b.done();
+    let mut again = start;
+    kind(s, &mut again, rest)
+}

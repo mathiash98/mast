@@ -281,6 +281,7 @@ pub mod taskdialog;
 pub mod clipboard;
 pub mod vcrt;
 pub mod cxx;
+pub mod cxx_names;
 pub mod oldcrt;
 pub mod cxxlib;
 pub mod conio;
