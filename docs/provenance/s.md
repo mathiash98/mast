@@ -284,7 +284,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `SetGraphicsMode` | gdi32.dll | implemented | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-setgraphicsmode) | – | Waits | Waits |
 | `SetHandleCount` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-sethandlecount) | – | Waits | Waits |
 | `SetHandleInformation` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/child.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation) | – | Waits | Waits |
-| `SetICMMode` | gdi32.dll | partial | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-seticmmode) | – | Waits | Waits |
+| `SetICMMode` | gdi32.dll | implemented | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-seticmmode) | – | Waits | Waits |
 | `SetICMProfileA` | gdi32.dll | stub | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-seticmprofilea) | – | Waits | Waits |
 | `SetICMProfileW` | gdi32.dll | stub | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-seticmprofilew) | – | Waits | Waits |
 | `SetIfEntry` | iphlpapi.dll | stub | `runtime/src/net_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-setifentry) | – | Waits | Waits |

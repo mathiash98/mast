@@ -4583,6 +4583,8 @@ mast_gdi_rest_SetColorAdjustment runtime::api::gdi_rest_SetColorAdjustment iii>i
 mast_gdi_rest_SetICMMode runtime::api::gdi_rest_SetICMMode iii>i
 mast_gdi_rest_CheckColorsInGamut runtime::api::gdi_rest_CheckColorsInGamut iiiii>i
 mast_gdi_rest_EnumObjects runtime::api::gdi_rest_EnumObjects iiiii>i
+mast_gdi_rest_EnumICMProfilesW runtime::api::gdi_rest_EnumICMProfilesW iiii>i
+mast_gdi_rest_EnumICMProfilesA runtime::api::gdi_rest_EnumICMProfilesA iiii>i
 mast_display_GdiEntry13 runtime::api::display_GdiEntry13 i>i
 mast_firewall_DllGetClassObject runtime::api::firewall_DllGetClassObject iiii>i
 mast_firewall_DllCanUnloadNow runtime::api::firewall_DllCanUnloadNow i>i

@@ -186,7 +186,9 @@ pub const D_PATH_FRESH: u64 = 448;
 const D_META_CLIP: u64 = 456;
 /// A printer's: its record of `printing`. D_BITMAP is its page, between StartPage and EndPage.
 const D_PRINTER: u64 = 464;
-const D_SIZE: u64 = 472;
+/// SetICMMode's.
+pub const D_ICM: u64 = 472;
+const D_SIZE: u64 = 480;
 /// How many bytes of a DC SaveDC keeps: all from D_KIND on, but the saved list and the cache.
 const D_STATE: u64 = D_SIZE;
 
@@ -404,6 +406,7 @@ fn defaults(d: u64) {
     poke(d + D_DC_BRUSH, 0xFFFFFF);
     poke(d + D_DC_PEN, 0);
     poke(d + D_CLIP, 0);
+    poke(d + D_ICM, 1);
 }
 /// A DC for a window: of its client area or the whole window, with the flags of GetDCEx: DCX_WINDOW 1,
 /// DCX_CLIPCHILDREN 8, DCX_CLIPSIBLINGS 0x10.
@@ -1203,7 +1206,9 @@ pub fn GetDeviceCaps<S: Sys>(s: &S, dc: u64, index: u64) -> Answer {
         8 | 118 => w as u64, 10 | 117 => h as u64,
         12 => 32, 14 => 1, 16 => 0xFFFFFFFF, 18 => 0xFFFFFFFF, 20 => 0, 22 => 0, 24 => 0xFFFFFFFF, 26 => 0,
         28 => 0xFF, 30 => 0xFE, 32 => 0xFF, 34 => 0x7807, 36 => 1, 38 => 0x7E99,
-        40 => 36, 42 => 36, 44 => 51, 88 | 90 => 96, 104 => 0, 106 => 20, 108 => 24, 116 => 60, 119 => 0, 120 => 0x1FF,
+        40 => 36, 42 => 36, 44 => 51, 88 | 90 => 96, 104 => 0, 106 => 20, 108 => 24, 116 => crate::display::refresh_rate(s), 119 => 0, 120 => 0x1FF,
+        // COLORMGMTCAPS: CM_GAMMA_RAMP, for SetDeviceGammaRamp.
+        121 => 2,
         _ => 0,
     })
 }
@@ -2579,7 +2584,7 @@ pub fn GetTextCharset<S: Sys>(s: &S, h: u64) -> Answer { let d = dc_of(s, h); if
 pub fn GetTextCharsetInfo<S: Sys>(s: &S, h: u64, to: u64, _flags: u64) -> Answer { if to != 0 { s.clear(to, 24)?; } GetTextCharset(s, h) }
 /// A font's glyph of each unit of a text, 0 where it has none. They are those of the font's own table `cmap`, which GetFontData gives.
 /// With `lent` a character that only another of the Mac's fonts has gets a number from the top down, by which it is drawn from there.
-fn glyphs_of<S: Sys>(s: &S, font: u64, t: Wide, lent: bool) -> Wide {
+pub fn glyphs_of<S: Sys>(s: &S, font: u64, t: Wide, lent: bool) -> Wide {
     let g = scratch(s, 2 * t.count + 2);
     fill(g, 0, 2 * t.count + 2);
     if t.count != 0 { s.gdi(G_GLYPHS, font, t.at, t.count, g, if lent { 1 } else { 0 }, 0); }
@@ -2600,8 +2605,17 @@ pub fn GetGlyphIndicesW<S: Sys>(s: &S, h: u64, at: u64, count: u64, to: u64, fla
     s.set_t(crate::own::SCRATCH, mark);
     Ok(t.count)
 }
-/// GetFontLanguageInfo. Partial: 0 for each font, a plain one without ligatures or characters that are put in another order.
-pub fn GetFontLanguageInfo<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(0) }
+/// GetFontLanguageInfo: GCP_USEKERNING 8 for a font with a table of pairs; and for one with Hebrew letters GCP_REORDER 2, and with
+/// Arabic ones GCP_GLYPHSHAPE 0x10 as well. GCP_ERROR is 0x8000.
+pub fn GetFontLanguageInfo<S: Sys>(s: &S, h: u64) -> Answer {
+    let d = dc_of(s, h);
+    if d == 0 { return Ok(0x8000); }
+    let (font, _, _, _) = dc_font(s, d);
+    // "kern", as GetFontData takes it.
+    let pairs = crate::gdi_fonts::GetFontData(s, h, 0x6E72656B, 0, 0, 0)? != 0xFFFFFFFF;
+    let (hebrew, arabic) = (glyph_of(s, font, 0x5D0) != 0, glyph_of(s, font, 0x627) != 0);
+    Ok(if pairs { 8 } else { 0 } | if hebrew || arabic { 2 } else { 0 } | if arabic { 0x10 } else { 0 })
+}
 /// TextOut and ExtTextOut: by the text's alignment, its background, ETO_OPAQUE 2 and ETO_CLIPPED 4, and lpDx's
 /// advances. Of ETO_PDY's (0x2000) pairs only the steps along the line are used. With ETO_GLYPH_INDEX, 0x10, `t` is glyphs.
 fn text_out<S: Sys>(s: &S, h: u64, x: i64, y: i64, flags: u64, rect: u64, t: Wide, dx: u64) -> Answer {

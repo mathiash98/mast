@@ -1582,7 +1582,7 @@ u64 tape_gdi(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     case 25: keep(a, a ? 2 * least(r, b) : 0); break;              // G_FAMILIES
     case 26: keep(c, c && d ? least(r, d) * 320 : 0); break;       // G_FACES
     case 27: if (r) { keep(b, 45 * 8); keep(c, 4 * 128 * 2); } break;    // G_FONT_OUTLINE
-    case 28: if (r) { u64 *to = P(c); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, r); *to = at; } break; // G_FONT_DATA
+    case 28: case 33: if (r) { u64 *to = P(c); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, r); *to = at; } break; // G_FONT_DATA, G_PROFILE
     case 29: if (r) { u64 *to = P(b); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, 8 * r); *to = at; } break; // G_KERNING
     case PRINT_ABOUT: if (r) { keep(b, 2 * c); keep(d, 48); } break;
     case PRINT_RAW_NEW: if (r) keep_text(a); break;

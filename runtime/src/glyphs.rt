@@ -7,14 +7,16 @@
 use crate::effects::*;
 use crate::gdi::{GLYPH, GetPixel, char_width, dc_of, drawn_font, drawn_width, shorter};
 use crate::k_base::fail;
-use crate::own::{copy, fill, scratch};
+use crate::own::{Buffer, SCRATCH, Wide, copy, fill, scratch};
 use crate::state::*;
+use crate::window;
 
 /// host/draw.c's outline of a character: a the font, b the character, c a room for 64-bit numbers, d how many it has. It
 /// gives how many there are: for each part 0 and a point that starts a contour, 1 and a line's end, 2 and a quadratic
 /// curve's control point and end, 3 and a cubic curve's two and end, or 4 alone for the contour's end. Coordinates are in
 /// 65536ths of a pixel, y upwards from the baseline.
 const G_OUTLINE: u64 = 13;
+const G_PROFILE: u64 = 33;
 const GDI_ERROR: u64 = 0xFFFFFFFF;
 const ROOM: u64 = 16384;
 
@@ -314,33 +316,102 @@ pub fn GetCharWidthI<S: Sys>(s: &S, h: u64, first: u64, count: u64, at: u64, to:
     while i < count & 0xFFFFFFFF { s.w32(to + 4 * i, width_of(s, d, first & 0xFFFF, at, i)?)?; i += 1; }
     Ok(1)
 }
-/// GetFontUnicodeRanges: a GLYPHSET with the ranges that the Mac's fonts have, together with those that Core Text takes in
-/// their place. Partial: the same for each font.
+/// GetFontUnicodeRanges: a GLYPHSET with the characters that the font has itself, by which a program finds out whether it needs
+/// another one: its size, flAccel 0, how many there are, and ranges of a first one and a count. Those that another of the Mac's
+/// fonts lends to a text aren't among them.
 pub fn GetFontUnicodeRanges<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if dc_of(s, h) == 0 { return Ok(0); }
-    const RANGES: [u64; 16] = [0x20, 95, 0xA0, 0x1B0, 0x370, 0x1C0, 0x1E00, 0x100, 0x2010, 0x50, 0x20A0, 0x20, 0x3000, 0x100, 0x4E00, 0x5200];
-    let size = 16 + 4 * 8;
-    if to == 0 { return Ok(size); }
-    s.w32(to, size)?;
-    s.w32(to + 4, 0)?;
-    s.w32(to + 12, 8)?;
-    let (mut total, mut i) = (0u64, 0u64);
-    while i < 8 {
-        s.w16(to + 16 + 4 * i, RANGES[2 * i as usize])?;
-        s.w16(to + 18 + 4 * i, RANGES[2 * i as usize + 1])?;
-        total += RANGES[2 * i as usize + 1];
-        i += 1;
+    let d = dc_of(s, h);
+    if d == 0 { return Ok(0); }
+    let mark = s.t(SCRATCH);
+    let (font, _, _, _) = crate::gdi::dc_font(s, d);
+    let all = scratch(s, 0x20000);
+    let mut c = 0u64;
+    while c < 0x10000 { poke16(all + 2 * c, if c < 0xD800 || c > 0xDFFF { c } else { 0 }); c += 1; }
+    let g = crate::gdi::glyphs_of(s, font, Wide { at: all, count: 0x10000 }, false);
+    // No range has more than 0xFFFF, which is what its count has room for.
+    let list = scratch(s, 8 * 0x8000);
+    let (mut n, mut total, mut first) = (0u64, 0u64, 0u64);
+    c = 1;
+    while c < 0x10000 {
+        if (c < 0xD800 || c > 0xDFFF) && g.get(c) != 0 {
+            if first == 0 { first = c; }
+        } else if first != 0 { poke(list + 8 * n, first << 16 | (c - first)); total += c - first; n += 1; first = 0; }
+        c += 1;
     }
-    s.w32(to + 8, total)?;
+    if first != 0 { poke(list + 8 * n, first << 16 | (0x10000 - first)); total += 0x10000 - first; n += 1; }
+    let size = 16 + 4 * n;
+    if to != 0 {
+        s.w32(to, size)?; s.w32(to + 4, 0)?; s.w32(to + 8, total)?; s.w32(to + 12, n)?;
+        let mut i = 0u64;
+        while i < n { let r = peek(list + 8 * i); s.w16(to + 16 + 4 * i, r >> 16)?; s.w16(to + 18 + 4 * i, r & 0xFFFF)?; i += 1; }
+    }
+    s.set_t(SCRATCH, mark);
     Ok(size)
 }
 
 // Others.
 
 pub fn CancelDC<S: Sys>(s: &S, h: u64) -> Answer { Ok(if dc_of(s, h) != 0 { 1 } else { 0 }) }
-/// GetICMProfile: no profile is set for the DC.
-pub fn GetICMProfileW<S: Sys>(s: &S, h: u64, size: u64, _to: u64) -> Answer { if dc_of(s, h) == 0 || size == 0 { return fail(s, 87); } fail(s, 2) }
-pub fn GetICMProfileA<S: Sys>(s: &S, h: u64, size: u64, to: u64) -> Answer { GetICMProfileW(s, h, size, to) }
+/// What a DC draws has sRGB's colors, which the Mac makes the display's. So that is each one's profile: a file of the container's,
+/// written as the Mac has it when a program first asks for it.
+const PROFILE: &[u8] = b"C:\\Windows\\System32\\spool\\drivers\\color\\sRGB Color Space Profile.icm";
+fn profile<S: Sys>(s: &S) -> Result<Wide, Fault> {
+    let mut b = Buffer::new(s);
+    b.ascii(PROFILE);
+    let name = b.done();
+    let mark = window::room_mark(s);
+    let r = write_profile(s, name);
+    window::room_back(s, mark);
+    if r? { Ok(name) } else { Ok(Wide { at: 0, count: 0 }) }
+}
+fn write_profile<S: Sys>(s: &S, name: Wide) -> Result<bool, Fault> {
+    let path = window::room_text(s, name, false);
+    if crate::k_files::GetFileAttributesW(s, path)? & 0xFFFFFFFF != 0xFFFFFFFF { return Ok(true); }
+    // The folders on the way, from `spool` on.
+    let mut i = 20u64;
+    while i < name.count {
+        if name.get(i) == 92 { let folder = window::room_text(s, name.first(i), false); let _ = crate::k_files::CreateDirectoryW(s, folder, 0)?; }
+        i += 1;
+    }
+    let out = scratch(s, 8);
+    poke(out, 0);
+    let n = s.gdi(G_PROFILE, 0, 0, out, 0, 0, 0);
+    if n == 0 { return Ok(false); }
+    let data = window::room(s, n);
+    copy(data, peek(out), n);
+    crate::own::give_back(peek(out));
+    // CREATE_ALWAYS.
+    let h = crate::k_files::CreateFileW(s, path, 0x40000000, 0, 0, 2, 0x80, 0)?;
+    if h & 0xFFFFFFFF == 0xFFFFFFFF { return Ok(false); }
+    let got = window::room(s, 8);
+    let ok = crate::k_files::WriteFile(s, h, data, n, got, 0)? & 0xFFFFFFFF != 0;
+    let _ = crate::k_files::CloseHandle(s, h)?;
+    Ok(ok)
+}
+/// GetICMProfile: its name, with the size that it needs, and its end, in characters.
+fn icm_profile<S: Sys>(s: &S, h: u64, size: u64, to: u64, narrow: bool) -> Answer {
+    if dc_of(s, h) == 0 || size == 0 { return fail(s, 87); }
+    let name = profile(s)?;
+    if name.at == 0 { return fail(s, 2); }
+    let room = s.r32(size)?;
+    s.w32(size, name.count + 1)?;
+    if to == 0 { return Ok(1); }
+    if room < name.count + 1 { return fail(s, 122); }
+    window::give_text(s, to, room, name, narrow)?;
+    Ok(1)
+}
+pub fn GetICMProfileW<S: Sys>(s: &S, h: u64, size: u64, to: u64) -> Answer { icm_profile(s, h, size, to, false) }
+pub fn GetICMProfileA<S: Sys>(s: &S, h: u64, size: u64, to: u64) -> Answer { icm_profile(s, h, size, to, true) }
+/// EnumICMProfiles: the only one, and then what the program's function says, or -1.
+pub fn icm_profiles<S: Sys>(s: &S, h: u64, function: u64, data: u64, narrow: bool) -> Answer {
+    if dc_of(s, h) == 0 { return Ok(0xFFFFFFFF); }
+    let name = profile(s)?;
+    if name.at == 0 { return Ok(0xFFFFFFFF); }
+    let mark = window::room_mark(s);
+    let r = s.call(function, &[window::room_text(s, name, narrow), data]);
+    window::room_back(s, mark);
+    Ok(r? & 0xFFFFFFFF)
+}
 /// The bounds of what was drawn aren't kept: DCB_RESET 1, an empty rectangle.
 pub fn GetBoundsRect<S: Sys>(s: &S, h: u64, to: u64, _flags: u64) -> Answer { if dc_of(s, h) == 0 { return Ok(0); } s.clear(to, 16)?; Ok(1) }
 pub fn SetBoundsRect<S: Sys>(s: &S, h: u64, _at: u64, _flags: u64) -> Answer { Ok(if dc_of(s, h) == 0 { 0 } else { 9 }) }

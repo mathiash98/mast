@@ -343,8 +343,8 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `GetFirmwareType` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getfirmwaretype) | – | Waits | Waits |
 | `GetFocus` | user32.dll | implemented | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getfocus) | – | Waits | Waits |
 | `GetFontData` | gdi32.dll | implemented | `runtime/src/gdi_fonts.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getfontdata) | – | Waits | Waits |
-| `GetFontLanguageInfo` | gdi32.dll | partial | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getfontlanguageinfo) | – | Waits | Waits |
-| `GetFontUnicodeRanges` | gdi32.dll | partial | `runtime/src/glyphs.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getfontunicoderanges) | – | Waits | Waits |
+| `GetFontLanguageInfo` | gdi32.dll | implemented | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getfontlanguageinfo) | – | Waits | Waits |
+| `GetFontUnicodeRanges` | gdi32.dll | implemented | `runtime/src/glyphs.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getfontunicoderanges) | – | Waits | Waits |
 | `GetForegroundWindow` | user32.dll | implemented | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getforegroundwindow) | – | Waits | Waits |
 | `GetFormA` | winspool.drv | implemented | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-getforma) | – | Waits | Waits |
 | `GetFormW` | winspool.drv | implemented | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-getformw) | – | Waits | Waits |

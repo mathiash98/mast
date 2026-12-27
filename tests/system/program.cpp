@@ -2234,6 +2234,39 @@ static void icons() {
     DeleteObject(got.hbmColor); DeleteObject(got.hbmMask); DestroyIcon(h); DeleteObject(mask); DeleteObject(color);
     SelectObject(dc, old); DeleteObject(b); DeleteDC(dc);
 }
+/// What a DC says of its display, its colors and its font.
+static int CALLBACK a_profile(LPWSTR name, LPARAM to) { *(std::wstring *)to = name; return 7; }
+static void capabilities() {
+    HDC dc = CreateCompatibleDC(NULL);
+    DEVMODEW mode = {}; mode.dmSize = sizeof mode;
+    CHECK(EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)); IS(GetDeviceCaps(dc, VREFRESH), mode.dmDisplayFrequency);
+    IS(GetDeviceCaps(dc, COLORMGMTCAPS), CM_GAMMA_RAMP);
+    // The profile: a file that is there.
+    DWORD n = 0; WCHAR path[MAX_PATH] = {}; char narrow[MAX_PATH] = {};
+    CHECK(GetICMProfileW(dc, &n, NULL)); CHECK(n > 10 && n < MAX_PATH);
+    DWORD less = n - 1; FAILS(GetICMProfileW(dc, &less, path), ERROR_INSUFFICIENT_BUFFER); IS(less, n);
+    less = MAX_PATH; CHECK(GetICMProfileW(dc, &less, path)); IS(less, n); IS(wcslen(path), n - 1);
+    less = MAX_PATH; CHECK(GetICMProfileA(dc, &less, narrow)); IS(strlen(narrow), n - 1);
+    FILE *f = _wfopen(path, L"rb"); CHECK(f); BYTE head[128] = {};
+    if (f) { IS(fread(head, 1, 128, f), 128); fseek(f, 0, SEEK_END); IS(ftell(f), head[0] << 24 | head[1] << 16 | head[2] << 8 | head[3]); fclose(f); }
+    CHECK(!memcmp(head + 36, "acsp", 4)); CHECK(!memcmp(head + 16, "RGB ", 4));
+    std::wstring name; IS(EnumICMProfilesW(dc, a_profile, (LPARAM)&name), 7); CHECK(name == path);
+    IS(SetICMMode(dc, ICM_QUERY), ICM_OFF); CHECK(SetICMMode(dc, ICM_ON)); IS(SetICMMode(dc, ICM_QUERY), ICM_ON); CHECK(SetICMMode(dc, ICM_OFF)); IS(SetICMMode(dc, ICM_QUERY), ICM_OFF);
+    // The characters of a font are its own.
+    HFONT arial = CreateFontA(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial"); HGDIOBJ old = SelectObject(dc, arial);
+    DWORD size = GetFontUnicodeRanges(dc, NULL); std::vector<BYTE> room(size + 4, 0xEE); GLYPHSET *g = (GLYPHSET *)room.data();
+    IS(GetFontUnicodeRanges(dc, g), size); IS(g->cbThis, size); IS(room[size], 0xEE); IS(size, 16 + 4 * g->cRanges);
+    DWORD total = 0; bool latin = false, han = false; int missing = 0;
+    for (DWORD k = 0; k < g->cRanges; k++) {
+        WCRANGE r = g->ranges[k]; total += r.cGlyphs; WCHAR ends[2] = { r.wcLow, (WCHAR)(r.wcLow + r.cGlyphs - 1) }; WORD glyphs[2];
+        GetGlyphIndicesW(dc, ends, 2, glyphs, GGI_MARK_NONEXISTING_GLYPHS); missing += glyphs[0] == 0xFFFF || glyphs[1] == 0xFFFF;
+        latin |= r.wcLow <= 'A' && 'A' < r.wcLow + r.cGlyphs; han |= r.wcLow <= 0x4E00 && 0x4E00 < r.wcLow + r.cGlyphs;
+    }
+    IS(total, g->cGlyphsSupported); IS(missing, 0); CHECK(latin && !han);
+    // Arial has Arabic and Hebrew letters.
+    IS(GetFontLanguageInfo(dc) & (GCP_REORDER | GCP_GLYPHSHAPE), GCP_REORDER | GCP_GLYPHSHAPE); IS(GetFontLanguageInfo(NULL), GCP_ERROR);
+    SelectObject(dc, old); DeleteObject(arial); DeleteDC(dc);
+}
 /// Regions against pictures of them.
 static void regions() {
     enum { W = 40, H = 40 };
@@ -2306,7 +2339,7 @@ int main(int argc, char **argv) {
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
-        { "sections", sections }, { "selections", selections }, { "icons", icons }, { "regions", regions },
+        { "sections", sections }, { "selections", selections }, { "icons", icons }, { "regions", regions }, { "capabilities", capabilities },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

@@ -162,7 +162,7 @@ GetTextFaceA i32(handle,i32,ptr) implemented
 GetTextCharset i32(handle) implemented
 GetTextCharsetInfo i32(handle,ptr,u32) implemented
 GetGlyphIndicesW u32(handle,ptr,i32,ptr,u32) implemented
-GetFontLanguageInfo u32(handle) partial
+GetFontLanguageInfo u32(handle) implemented
 TextOutW bool(handle,i32,i32,ptr,i32) implemented
 TextOutA bool(handle,i32,i32,ptr,i32) implemented
 ExtTextOutW bool(handle,i32,i32,u32,ptr,ptr,u32,ptr) implemented
@@ -315,7 +315,7 @@ GetTextExtentPointI bool(handle,ptr,i32,ptr) implemented
 GetTextExtentExPointI bool(handle,ptr,i32,i32,ptr,ptr,ptr) implemented
 GetCharABCWidthsI bool(handle,u32,u32,ptr,ptr) implemented
 GetCharWidthI bool(handle,u32,u32,ptr,ptr) implemented
-GetFontUnicodeRanges u32(handle,ptr) partial
+GetFontUnicodeRanges u32(handle,ptr) implemented
 CancelDC bool(handle) implemented
 module printing wingdi
 Escape i32(handle,i32,i32,ptr,ptr) partial
@@ -403,7 +403,7 @@ ResetDCA handle(handle,ptr) implemented
 GetAspectRatioFilterEx bool(handle,ptr) implemented
 GetColorAdjustment bool(handle,ptr) implemented
 SetColorAdjustment bool(handle,ptr) partial
-SetICMMode i32(handle,i32) partial
+SetICMMode i32(handle,i32) implemented
 CheckColorsInGamut bool(handle,ptr,ptr,u32) implemented
 EnumObjects i32(handle,i32,ptr,i64) implemented
 GetGlyphOutline = gdi32.GetGlyphOutlineA
@@ -425,8 +425,8 @@ ColorMatchToTarget bool(handle,handle,u32) stub 0 50
 ColorCorrectPalette bool(handle,handle,u32,u32) stub 1 -
 SetICMProfileW bool(handle,wstr) stub 0 50
 SetICMProfileA bool(handle,str) stub 0 50
-EnumICMProfilesW i32(handle,ptr,i64) stub 0xFFFFFFFF -
-EnumICMProfilesA i32(handle,ptr,i64) stub 0xFFFFFFFF -
+EnumICMProfilesW i32(handle,ptr,i64) implemented
+EnumICMProfilesA i32(handle,ptr,i64) implemented
 UpdateICMRegKeyW bool(u32,wstr,wstr,u32) stub 0 50
 UpdateICMRegKeyA bool(u32,str,str,u32) stub 0 50
 

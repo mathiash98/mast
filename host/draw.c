@@ -1551,6 +1551,19 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     // a: the font; b: a table's name, its first letter in the low byte, or 0 for a file of all of them; c gets it, in memory
     // of malloc's. Its size, or 0 for a table that the font hasn't got.
     case G_FONT_DATA: return a ? font_data(((Font *)a)->font, (uint32_t)b, (void **)c) : 0;
+    case G_PROFILE: {
+        // c: gets sRGB's color profile as the Mac makes it, in memory of malloc's; how many bytes it has is the answer.
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CFDataRef data = space ? CGColorSpaceCopyICCData(space) : NULL;
+        CGColorSpaceRelease(space);
+        if (!data) return 0;
+        uint64_t n = (uint64_t)CFDataGetLength(data);
+        void *to = malloc(n);
+        if (to) memcpy(to, CFDataGetBytePtr(data), n);
+        CFRelease(data);
+        *(void **)c = to;
+        return to ? n : 0;
+    }
     case G_KERNING: return a ? kerning_of((Font *)a, (uint64_t **)b) : 0; // b: where they are, until the next font is asked for
     case G_FONT_OUTLINE: if (!a) return 0; font_outline((Font *)a, (int64_t *)b, (UniChar *)c); return 1;
     case G_BLIT_MAPPED: {
