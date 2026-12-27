@@ -913,7 +913,7 @@ fn link<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
 }
 /// Where the installer keeps a product's icons and package.
 fn own_folder<S: Sys>(s: &S, x: u64) -> Wide { let mut b = Buffer::new(s); b.ascii(b"C:\\Windows\\Installer\\"); b.wide(of(s, x, b"ProductCode")); b.unit(92); b.done() }
-fn icon_path<S: Sys>(s: &S, x: u64, name: Wide) -> Wide { let mut b = Buffer::new(s); b.wide(own_folder(s, x)); b.wide(name); b.done() }
+pub fn icon_path<S: Sys>(s: &S, x: u64, name: Wide) -> Wide { let mut b = Buffer::new(s); b.wide(own_folder(s, x)); b.wide(name); b.done() }
 fn icons<S: Sys>(s: &S, x: u64) {
     let t = table(s, x, b"Icon");
     if count(t) == 0 || everything_goes(s, x) { return; }
