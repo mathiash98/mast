@@ -106,6 +106,17 @@ static int32_t newer_query(Thing *t, const uint8_t *iid, void **out) {
 }
 static const void *const newer_table[] = { newer_query, thing_add, thing_release, thing_set, thing_get, thing_clone, thing_describe, thing_use, thing_newer };
 static int32_t make_newer(int32_t value, Thing **out) { *out = thing_new(value); (*out)->vtable = newer_table; return 0; }
+// Things whose table the bridge writes to once the program knows it, as D3DMetal's does for textures that are shared.
+static const void *patched_table[8];
+static int32_t patched_get(Thing *t) { return -t->value; }
+static int32_t patched_clone(Thing *t, Thing **out) { *out = thing_new(t->value + 1000); return 0; }
+static int32_t make_patched(int32_t value, Thing **out) {
+    if (!patched_table[0]) memcpy(patched_table, thing_table, sizeof thing_table);
+    *out = thing_new(value);
+    (*out)->vtable = patched_table;
+    return 0;
+}
+static void patch(void) { patched_table[4] = patched_get; patched_table[5] = patched_clone; }
 static int32_t make_thing(int32_t value, const uint8_t *iid, void **out) { Thing *t = thing_new(value); int32_t r = thing_query(t, iid, out); thing_release(t); return r; }
 static Thing *give_thing(int32_t value) { return thing_new(value); }
 
@@ -423,6 +434,7 @@ static const mbi_export exports[] = {
     { "Structures", structures, "ls8;s3;s12;s16;s24;s8;s16;", 0, 0 }, { "Reals", reals, "fF4F2fF4", 0, 0 },
     { "Small", small, "bi", 0, 0 }, { "Nothing", nothing, "v", 0, 5 },
     { "MakeThing", make_thing, "iiqQ", 0, 0 }, { "GiveThing", give_thing, "Oi", to_thing, 0 }, { "MakeNewer", make_newer, "iio", to_thing, 0 },
+    { "MakePatched", make_patched, "iio", to_thing, 0 }, { "Patch", patch, "v", 0, 0 },
     { "CallTyped", call_typed, "dci", typed, 0 }, { "CallPlain", call_plain, "lppl", 0, 0 }, { "CallOnThread", call_on_thread, "lpp", 0, 0 },
     { "ExportOnThread", export_on_thread, "Lpp", 0, 0 }, { "CallLater", call_later, "LppL", 0, 0 }, { "MakeEvent", make_event, "L", 0, 0 }, { "WaitFor", wait_for, "iLI", 0, 0 },
     { "SignalAny", signal_any, "iL", 0, 0 },

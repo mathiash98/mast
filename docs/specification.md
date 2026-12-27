@@ -1289,6 +1289,8 @@ Mullion comes first for Direct3D 9 to 12, and VKD3D / DXVK / D7VK by itself only
 Direct3D 12 on MetalVulkan is VKD3D-Proton, chosen the same way; its shaders go through Apple's Metal Shader Converter.
 A `D3D12Core.dll` is beside `d3d12.dll` on both, with the version of the Agility SDK that a game looks for before it uses its own.
 A game may put functions of its own into an object's table, as Streamline does; calls go through them from both sides (`tests/graphics/hooks.sh`).
+On Mullion, devices and processes share textures and fences by handle or name, also Direct3D 11 with 12, and wait for each other by keyed
+mutexes. Heaps and buffers of Direct3D 12 aren't shared (`tests/graphics/share.cpp`).
 All of them show an NVIDIA GeForce RTX 4080 with driver 999.99, and DLSS Super Resolution runs on MetalFX: Direct3D 11 and 12
 in Mullion, D3DMetal and DXVK's bridge, and Vulkan in MetalVulkan. Test programs of our own prove it, which compare the enlarged
 picture with the true one. Subnautica 2 runs with it, and with frame generation on Mullion and MetalVulkan. Ray reconstruction isn't tested.
