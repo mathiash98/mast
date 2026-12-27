@@ -66,6 +66,17 @@ int wmain(int count, wchar_t **words) {
     GetDynamicTimeZoneInformation(&d);
     IS("the key's name", wcscmp(d.TimeZoneKeyName, words[1]), 0); IS("the name", wcscmp(d.StandardName, words[1]), 0);
     if (failed) printf("the zone is %ls, %ls\n", d.TimeZoneKeyName, d.StandardName);
+    // The same in the registry, where Chromium and Qt look.
+    HKEY of;
+    IS("the key of the zone", RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\TimeZoneInformation", 0, KEY_READ, &of), 0);
+    size = sizeof text; IS("TimeZoneKeyName", RegQueryValueExW(of, L"TimeZoneKeyName", 0, &kind, (BYTE *)text, &size), 0); IS("as the function", wcscmp(text, words[1]), 0);
+    size = sizeof text; IS("DaylightName", RegQueryValueExW(of, L"DaylightName", 0, &kind, (BYTE *)text, &size), 0); IS("its text", wcscmp(text, d.DaylightName), 0);
+    LONG bias = 1, active = 1; SYSTEMTIME starts;
+    size = 4; IS("Bias", RegQueryValueExW(of, L"Bias", 0, &kind, (BYTE *)&bias, &size), 0); IS("its value", bias, d.Bias); IS("a number", kind, REG_DWORD);
+    size = 4; IS("ActiveTimeBias", RegQueryValueExW(of, L"ActiveTimeBias", 0, &kind, (BYTE *)&active, &size), 0);
+    IS("now", active, d.Bias + (GetDynamicTimeZoneInformation(&d) == TIME_ZONE_ID_DAYLIGHT ? d.DaylightBias : d.StandardBias));
+    size = 16; IS("StandardStart", RegQueryValueExW(of, L"StandardStart", 0, &kind, (BYTE *)&starts, &size), 0); IS("the rule", memcmp(&starts, &d.StandardDate, 16), 0);
+    RegCloseKey(of);
     char called[64]; WideCharToMultiByte(CP_ACP, 0, words[1], -1, called, 64, 0, 0);
     IS("C's name", strcmp(_tzname[0], called), 0);
     puts(failed ? "zones: failed" : "zones: passed");

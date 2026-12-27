@@ -570,7 +570,10 @@ pub fn open<S: Sys>(s: &S, base: u64, path: Wide) -> Result<u64, u64> {
         rest = more;
     }
     let k = walk(if base == 0 { s.p(REGISTRY) } else { base }, path);
-    if k == 0 { Err(OBJECT_NAME_NOT_FOUND) } else { Ok(k) }
+    if k == 0 { return Err(OBJECT_NAME_NOT_FOUND); }
+    let name = name_of(k);
+    if name.count == 19 && name.is(b"TimeZoneInformation") && name_of(parent_of(k)).is(b"Control") { crate::k_text::zone_values(s, k); }
+    Ok(k)
 }
 
 /// A handle to a key, with the rights that the caller asks for.
