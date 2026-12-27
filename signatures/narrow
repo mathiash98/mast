@@ -2329,3 +2329,12 @@ AuthzCachedAccessCheck = shared
 dll dxva2.dll
 GetPhysicalMonitorsFromHMONITOR = shared
 DestroyPhysicalMonitors = shared
+
+dll rasapi32.dll
+RasEnumConnectionsA = shared
+RasEnumConnectionsW = shared
+
+dll imagehlp.dll
+MapAndLoad = shared
+UnMapAndLoad = shared
+ImageUnload = shared
