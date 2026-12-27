@@ -32,6 +32,19 @@ static void failing(void) {
     CHECK(!LoadLibraryA("refuses.dll") && GetLastError() == ERROR_DLL_INIT_FAILED);
     CHECK(!GetModuleHandleA("refuses.dll") && !GetModuleHandleA("base.dll"));
 }
+// A path with a folder that doesn't say from where is looked for beside the program first, wherever the current folder is.
+static void beside(void) {
+    char home[MAX_PATH], at[MAX_PATH];
+    GetCurrentDirectoryA(MAX_PATH, home);
+    CHECK(SetCurrentDirectoryA("C:\\Windows"));
+    HMODULE m = LoadLibraryA("plug\\apart");
+    CHECK(m && GetModuleFileNameA(m, at, MAX_PATH) && strstr(at, "\\plug\\apart.dll") && LoadLibraryA("plug/apart.dll") == m);
+    HMODULE data = LoadLibraryExA("plug\\behind.dll", NULL, LOAD_LIBRARY_AS_DATAFILE);
+    CHECK(data && FreeLibrary(data));
+    CHECK(!LoadLibraryA("plug\\nowhere.dll") && GetLastError() == ERROR_MOD_NOT_FOUND);
+    // And from the current one, if the program has none.
+    CHECK(SetCurrentDirectoryA(home) && SetCurrentDirectoryA("current") && (m = LoadLibraryA("inner\\base.dll")) && FreeLibrary(m));
+}
 // A program that wipes its own header, so that nobody copies it from memory: threads still get their variables, and unwinding its tables.
 static DWORD WINAPI reads(void *p) { return *mine(); }
 static void wiped(void) {
@@ -48,7 +61,7 @@ static void wiped(void) {
 }
 // The process ends with one that needs another, which goes last.
 static void ending(void) { CHECK(LoadLibraryA("user.dll")); }
-static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "wiped", wiped }, { "ending", ending } };
+static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "beside", beside }, { "wiped", wiped }, { "ending", ending } };
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IONBF, 0);
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; i++) if (n > 1 && !strcmp(a[1], parts[i].name)) parts[i].run();

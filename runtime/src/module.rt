@@ -335,6 +335,32 @@ fn search<S: Sys>(s: &S, wanted: Wide, from: Wide) -> Option<Wide> {
     match side_by_side(s, wanted) { Some(at) => Some(at), None => wrong }
 }
 
+/// A path with a folder that doesn't say from where, as `plugins\\one.dll`: LoadLibrary's page has it looked for as a name alone is, so from
+/// the program's folder first and from the current one near the end. Where the first such file is, or what it was.
+fn placed<S: Sys>(s: &S, wanted: Wide) -> Wide {
+    let first = wanted.get(0);
+    if wanted.count < 2 || first == 92 || first == 47 || wanted.get(1) == 58 || (wanted.find(92) == wanted.count && wanted.find(47) == wanted.count) { return wanted; }
+    let name = with_extension(s, wanted);
+    let exe = full_path(nth(s, 0));
+    let mut wrong = None;
+    let try_in = |folder: Wide, wrong: &mut Option<Wide>| -> Option<Wide> { let at = path::full(s, join(s, folder, name)); if folder.count != 0 && fits(s, at, wrong) { Some(at) } else { None } };
+    if let Some(at) = try_in(exe.first(exe.after_last(92)), &mut wrong) { return at; }
+    let mut k = 0u64;
+    while let Some(folder) = crate::system::folders(s, k) { if let Some(at) = try_in(folder, &mut wrong) { return at; } k += 1; }
+    for folder in [path::system_folder(s), ascii(s, b"C:\\Windows"), Wide { at: s.p(CURRENT_FOLDER), count: s.p(CURRENT_FOLDER + 8) }].iter() {
+        if let Some(at) = try_in(*folder, &mut wrong) { return at; }
+    }
+    if let Some(list) = crate::process::variable(s, ascii(s, b"PATH")) {
+        let mut rest = list;
+        while rest.count != 0 {
+            let n = rest.find(59);
+            if let Some(at) = try_in(rest.first(n), &mut wrong) { return at; }
+            rest = rest.from(n + 1);
+        }
+    }
+    match wrong { Some(at) => at, None => wanted }
+}
+
 fn say<S: Sys>(s: &S, parts: &[(&[u8], Wide)]) {
     let mut b = Buffer::new(s);
     for (words, name) in parts.iter() {
@@ -1058,6 +1084,7 @@ pub fn begin<S: Sys>(s: &S, m: u64) -> Result<u64, Fault> {
 /// LoadLibraryEx for the data alone: the file is mapped, for any processor, and neither what it imports is loaded nor any
 /// of its code run. No other name leads to it. One that is loaded as a module is given as that.
 pub fn load_data<S: Sys>(s: &S, wanted: Wide) -> Result<u64, u64> {
+    let wanted = placed(s, wanted);
     match loaded(s, wanted) { Some(m) => { poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } None => {} }
     let wanted = with_extension(s, wanted);
     let Some(at) = search(s, wanted, NONE) else { return Err(DLL_NOT_FOUND); };
@@ -1078,7 +1105,7 @@ pub fn caller<S: Sys>(s: &S) -> u64 { if s.narrow() { s.r32(s.t(RSP)).unwrap_or(
 pub fn load<S: Sys>(s: &S, wanted: Wide) -> Result<Result<u64, u64>, Fault> {
     let before = s.p(MODULE_COUNT);
     match containing(s, caller(s)) { Some(m) => if peek(m + ENGINE) != 0 { s.set_t(ASKING, m); }, None => {} }
-    let m = match bring(s, wanted, NONE, 0) { Ok(m) => m, Err(e) => return Ok(Err(e)) };
+    let m = match bring(s, placed(s, wanted), NONE, 0) { Ok(m) => m, Err(e) => return Ok(Err(e)) };
     let r = match settle(s, before)? { Ok(()) => if start(s, m, false)? { return Ok(Ok(m)); } else { DLL_INIT_FAILED }, Err(e) => e };
     unload(s, m)?;
     Ok(Err(r))
