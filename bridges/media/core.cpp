@@ -395,7 +395,8 @@ bool Scaler::convert(const AVFrame *f, const Picture &to, uint8_t *at, int strid
         }
         return true;
     }
-    context = the.sws_getCachedContext(context, all.width, all.height, format, to.width, to.height, to.format, all.width == to.width && all.height == to.height ? SWS_POINT | SWS_ACCURATE_RND : SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
+    // Without a change of size there are quick converters, some eight times as fast, which SWS_ACCURATE_RND rules out for a difference of three at most.
+    context = the.sws_getCachedContext(context, all.width, all.height, format, to.width, to.height, to.format, all.width == to.width && all.height == to.height ? SWS_POINT : SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
     if (!context) return false;
     // What isn't said is as usual: BT.601 for small pictures, BT.709 for large ones, and video's range.
     int space = f->colorspace == AVCOL_SPC_UNSPECIFIED || f->colorspace == AVCOL_SPC_RGB ? (f->height > 576 ? SWS_CS_ITU709 : SWS_CS_ITU601) : f->colorspace;
