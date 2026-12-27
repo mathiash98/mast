@@ -109,6 +109,15 @@ pub fn _ungetch<S: Sys>(s: &S, c: u64) -> Answer {
     crt::set_c(s, BACK, SET | (c & 0xFF));
     Ok(c & 0xFF)
 }
+/// What a scanf looked at and left, for the next one or _getch, and that back for a scanf.
+pub fn keep<S: Sys>(s: &S, c: u64, unit: u64) { crt::set_c(s, if unit == 1 { BACK } else { WIDE_BACK }, SET | (c & 0xFFFF)); }
+pub fn kept<S: Sys>(s: &S, unit: u64) -> Option<u64> {
+    let field = if unit == 1 { BACK } else { WIDE_BACK };
+    let back = crt::c(s, field);
+    if back & SET == 0 { return None; }
+    crt::set_c(s, field, 0);
+    Some(back & 0xFFFF)
+}
 pub fn _ungetwch<S: Sys>(s: &S, c: u64) -> Answer {
     let c = c & 0xFFFF;
     if c == 0xFFFF || crt::c(s, WIDE_BACK) & SET != 0 { return Ok(0xFFFF); }

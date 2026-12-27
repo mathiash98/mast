@@ -63,6 +63,25 @@ static void text(void) {
     CHECK(!strcmp(_strnset(strcpy(b, "abcd"), 'z', 2), "zzcd") && _mbsnbcnt((unsigned char *)"abc", 2) == 2 && _mbsinc((unsigned char *)b) == (unsigned char *)b + 1);
     CHECK(_ismbcalpha('a') && !_ismbcdigit('a') && !_ismbblead('a') && _mbctoupper('a') == 'A' && _mbclen((unsigned char *)"a") == 1);
     CHECK(towctrans(L'a', wctrans("toupper")) == L'A' && iswctype(L'1', wctype("digit")));
+    // The keys of strxfrm have the order of strcoll, in "C" and in a language.
+    static const char *some[] = {"", "a", "B", "b", "A", "ab", "aB", "Zebra", "zebra", "z", "a b", "a-b", "1", "10", "été", "ete", "etf", "Été"};
+    for (int english = 0; english < 2; english++) {
+        CHECK(setlocale(LC_ALL, english ? "" : "C") != 0);
+        for (int i = 0; i < 18; i++) for (int j = 0; j < 18; j++) {
+            char x[100], y[100];
+            wchar_t p[20], q[20], u[100], v[100];
+            for (int k = 0; k < 20; k++) { p[k] = (unsigned char)some[i][k]; if (!some[i][k]) break; }
+            for (int k = 0; k < 20; k++) { q[k] = (unsigned char)some[j][k]; if (!some[j][k]) break; }
+            size_t m = strxfrm(x, some[i], 100), n = strxfrm(y, some[j], 100);
+            CHECK(m == strlen(x) && n == strlen(y) && strxfrm(0, some[i], 0) == m);
+            int a = strcoll(some[i], some[j]), b = strcmp(x, y);
+            CHECK((a > 0) - (a < 0) == (b > 0) - (b < 0));
+            CHECK(wcsxfrm(u, p, 100) == wcslen(u) && wcsxfrm(v, q, 100) == wcslen(v));
+            a = wcscoll(p, q); b = wcscmp(u, v);
+            CHECK((a > 0) - (a < 0) == (b > 0) - (b < 0));
+        }
+    }
+    setlocale(LC_ALL, "C");
     done("wide text");
 }
 
@@ -175,6 +194,7 @@ static void old(void) {
     GET(int, _snprintf_l, char *, size_t, const char *, void *, ...);
     GET(int, _snprintf_s_l, char *, size_t, size_t, const char *, void *, ...);
     GET(int, _sprintf_p, char *, size_t, const char *, ...);
+    GET(int, _swprintf_p, wchar_t *, size_t, const wchar_t *, ...);
     GET(int, _sprintf_s_l, char *, size_t, const char *, void *, ...);
     GET(int, _scprintf_l, const char *, void *, ...);
     GET(int, _swprintf_c, wchar_t *, size_t, const wchar_t *, ...);
@@ -197,6 +217,16 @@ static void old(void) {
     long long q;
     CHECK(_snprintf_c(b, 4, "%d", 12345) == -1 && !strcmp(b, "123") && _snprintf_l(b, 60, "%d %s", 0, 1, "l") == 3 && !strcmp(b, "1 l"));
     CHECK(_snprintf_s_l(b, 4, (size_t)-1, "%s", 0, "abcdef") == -1 && !strcmp(b, "abc") && _sprintf_p(b, 60, "%I64d", 5000000000ll) == 10);
+#if defined _WIN64
+    // Games of 2013 and 2014 call it as they start.
+    if (!strcmp(RUNTIME, "msvcr120.dll")) { int (__cdecl *fma)(int) = (void *)GetProcAddress(m, "_set_FMA3_enable"); CHECK(fma && fma(0) == 0); }
+#endif
+    // Arguments by their places, which translated texts are written with.
+    CHECK(_sprintf_p(b, 60, "%2$d %1$d", 11, 22) == 5 && !strcmp(b, "22 11"));
+    CHECK(_sprintf_p(b, 60, "%1$d times %1$d is %2$I64d 100%%", 10, 100ll) == 23 && !strcmp(b, "10 times 10 is 100 100%"));
+    CHECK(_sprintf_p(b, 60, "%3$*5$f %2$.*4$f %1$*4$.*5$f", 0.1, 2.22, 333.3333, 2, 3) == 21 && !strcmp(b, "333.333300 2.22 0.100"));
+    CHECK(_sprintf_p(b, 60, "%3$s|%2$-5.1f|%1$#x", 255, 2.5, "text") == 15 && !strcmp(b, "text|2.5  |0xff"));
+    CHECK(_swprintf_p(w, 60, L"%2$s %1$s", L"November", L"10") == 11 && !wcscmp(w, L"10 November"));
     CHECK(_sprintf_s_l(b, 60, "%s%d", 0, "s", 2) == 2 && _scprintf_l("%d", 0, 1234) == 4);
     CHECK(_swprintf_c(w, 60, L"%s", L"wide") == 4 && _swprintf_s_l(w, 60, L"%s%d", 0, L"w", 9) == 2 && !wcscmp(w, L"w9"));
     CHECK(_snwprintf_s(w, 4, (size_t)-1, L"%d", 12345) == -1 && !wcscmp(w, L"123") && swprintf(w, L"%s-%I64d", L"x", 7ll) == 3 && !wcscmp(w, L"x-7"));
@@ -205,8 +235,7 @@ static void old(void) {
     CHECK(_sscanf_l("4 5000000000", "%d %I64d", 0, &j, &q) == 2 && j == 4 && q == 5000000000ll && _swscanf_s_l(L"ab 6", L"%s %d", 0, w, 60, &i) == 2 && i == 6);
     wchar_t t[] = L"p,q;r";
     CHECK(!wcscmp(wcstok(t, L",;"), L"p") && !wcscmp(wcstok(0, L",;"), L"q") && !wcscmp(wcstok(0, L",;"), L"r") && !wcstok(0, L",;"));
-#ifndef _WIN64
-    // Their numbers have exponents of three digits, and words of their own for what isn't one. Mast has that for 32-bit programs alone.
+    // Their numbers have exponents of three digits, and words of their own for what isn't one.
     volatile double none = 0.0;
     char *e[] = {"1.500000e+010", "2.5e-007", "1e+100", "1.#INF00", "-1.#J", "1.#INF", "-1.#IND"};
     sprintf(b, "%e", 1.5e10); CHECK(!strcmp(b, e[0]) && _scprintf("%e", 1.5e10) == 13);
@@ -216,7 +245,6 @@ static void old(void) {
     sprintf(b, "%.2f", -1 / none); CHECK(!strcmp(b, e[4]));
     sprintf(b, "%g", 1 / none); CHECK(!strcmp(b, e[5]));
     sprintf(b, "%g", none / none); CHECK(!strcmp(b, e[6]));
-#endif
 #else
     printf("printed 2 wide last\n");
 #endif

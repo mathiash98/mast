@@ -291,7 +291,10 @@ pub fn throw<S: Sys>(s: &S, object: u64, what: u64) -> Answer {
     if object == 0 && what == 0 {
         let current = peek(mine + CURRENT);
         return match thrown(s, current)? {
-            Some((object, what)) => exception::raise(s, CPP, 1, &[0x19930520, object, what]),
+            Some((object, what)) => {
+                poke32(mine + crt::UNCAUGHT, peek32(mine + crt::UNCAUGHT) + 1);
+                exception::raise(s, CPP, 1, &[0x19930520, object, what])
+            }
             None => crt::terminate(s),
         };
     }

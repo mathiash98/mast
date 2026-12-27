@@ -150,13 +150,16 @@ pub fn link<S: Sys>(s: &S, m: u64) {
 }
 /// Its code runs from now on: the third list has the order.
 pub fn started<S: Sys>(s: &S, m: u64) { let e = peek(m + module::LINKS32); if e != 0 { append(s.p(PEB) + LOADER_AT + 0x1C, e + 0x10); } }
+/// It refused to start.
+pub fn stopped<S: Sys>(s: &S, m: u64) { let e = peek(m + module::LINKS32); if e != 0 { take_out(s, e + 0x10); poke(e + 0x10, 0); } }
+fn take_out<S: Sys>(s: &S, part: u64) {
+    let (next, last) = (peek32(part), peek32(part + 4));
+    if next != 0 && last != 0 && s.span(next, 8, WRITE).is_ok() && s.span(last, 8, WRITE).is_ok() { poke32(last, next); poke32(next + 4, last); }
+}
 pub fn unlink<S: Sys>(s: &S, m: u64) {
     let e = peek(m + module::LINKS32);
     if e == 0 { return; }
-    for part in [e, e + 8, e + 0x10].iter() {
-        let (next, last) = (peek32(*part), peek32(*part + 4));
-        if next != 0 && last != 0 && s.span(next, 8, WRITE).is_ok() && s.span(last, 8, WRITE).is_ok() { poke32(last, next); poke32(next + 4, last); }
-    }
+    for part in [e, e + 8, e + 0x10].iter() { take_out(s, *part); }
     crate::heap::free(s, s.p(HEAP), e);
 }
 fn unicode(at: u64, text: u64, count: u64) { poke16(at, 2 * count); poke16(at + 2, 2 * count + 2); poke32(at + 4, text); }

@@ -394,7 +394,49 @@ pub fn RtlCaptureStackBackTrace<S: Sys>(s: &S, skip: u64, count: u64, to: u64, h
     if hash != 0 { let (mut h, mut i) = (0u64, 0u64); while i < n { h = h.wrapping_add(s.r64(to + 8 * i)?); i += 1; } s.w32(hash, h)?; }
     Ok(n)
 }
-/// A list of vectored handlers: the next, unused, and the function.
+/// How many walks are under way over lists of the program's functions, among the settings of `k_process`, and after it the first of the
+/// records that were taken off meanwhile.
+const WALKS: u64 = 2144;
+pub fn walk_begins<S: Sys>(s: &S) { let at = crate::k_process::kept(s, WALKS); poke(at, peek(at) + 1); }
+/// A function that never returns, as with longjmp, leaves its walk under way, and then what is taken off stays in memory.
+pub fn walk_ends<S: Sys>(s: &S) {
+    let at = crate::k_process::kept(s, WALKS);
+    poke(at, peek(at) - 1);
+    if peek(at) != 0 { return; }
+    let mut r = peek(at + 8);
+    poke(at + 8, 0);
+    while r != 0 { let next = peek(r + 8); give_back(r); r = next; }
+}
+/// Takes a record off a list of functions: the next, one that is used here, and the function. A walk may stand on it, in this
+/// thread or another, so it stays then with its way on, but has no function any more.
+pub fn take_off<S: Sys>(s: &S, list: u64, record: u64) -> bool {
+    let mut link = list;
+    while peek(link) != 0 && peek(link) != record { link = peek(link); }
+    if peek(link) == 0 || record == 0 { return false; }
+    poke(link, peek(record));
+    let at = crate::k_process::kept(s, WALKS);
+    if peek(at) == 0 { give_back(record); return true; }
+    poke(record + 16, 0);
+    poke(record + 8, peek(at + 8));
+    poke(at + 8, record);
+    true
+}
+/// Asks the functions of a list of vectored handlers. True if one says that the program goes on.
+pub fn ask_each<S: Sys>(s: &S, list: u64, pointers: u64) -> Result<bool, Fault> {
+    if peek(list) == 0 { return Ok(false); }
+    walk_begins(s);
+    let mut v = peek(list);
+    let mut r = Ok(false);
+    while v != 0 {
+        if peek(v + 16) != 0 {
+            match s.call(peek(v + 16), &[pointers]) { Ok(a) => if a & 0xFFFFFFFF == 0xFFFFFFFF { r = Ok(true); break; }, Err(e) => { r = Err(e); break; } }
+        }
+        v = peek(v);
+    }
+    walk_ends(s);
+    r
+}
+/// A list of vectored handlers: the next, one that `take_off` uses, and the function.
 pub fn RtlAddVectoredExceptionHandler<S: Sys>(s: &S, first: u64, function: u64) -> Answer {
     let v = keep(24);
     poke(v + 16, function);
@@ -405,12 +447,7 @@ pub fn RtlAddVectoredExceptionHandler<S: Sys>(s: &S, first: u64, function: u64) 
     Ok(v)
 }
 pub fn RtlRemoveVectoredExceptionHandler<S: Sys>(s: &S, handle: u64) -> Answer {
-    let mut link = s.t(PROCESS) + VECTORED;
-    while peek(link) != 0 && peek(link) != handle { link = peek(link); }
-    if peek(link) == 0 || handle == 0 { return Ok(0); }
-    poke(link, peek(handle));
-    give_back(handle);
-    Ok(1)
+    Ok(if take_off(s, s.t(PROCESS) + VECTORED, handle) { 1 } else { 0 })
 }
 /// The process's cookie, in KUSER_SHARED_DATA, which is made when the page is first needed: a pointer encoded
 /// before that must not have used a cookie of 0.
@@ -478,8 +515,8 @@ pub fn LdrGetDllHandle<S: Sys>(s: &S, _path: u64, _flags: u64, name: u64, out: u
 }
 pub fn LdrGetProcedureAddress<S: Sys>(s: &S, base: u64, name: u64, number: u64, out: u64) -> Answer {
     let Some(m) = module::at_base(s, base) else { return Ok(DLL_NOT_FOUND); };
-    let r = if name != 0 { let size = s.r16(name)?; module::by_name(s, m, s.span(s.r64(name + 8)?, size, READ)?, size, 0) } else { module::by_number(s, m, number, 0) };
-    match r { Ok(at) => { s.w64(out, at)?; Ok(SUCCESS) } Err(e) => Ok(e) }
+    let asked = if name != 0 { let size = s.r16(name)?; module::Asked { name: s.span(s.r64(name + 8)?, size, READ)?, count: size, number: 0 } } else { module::Asked { name: 0, count: 0, number } };
+    match crate::loader_lock::address(s, m, asked)? { Ok(at) => { s.w64(out, at)?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }
 pub fn LdrUnloadDll<S: Sys>(s: &S, base: u64) -> Answer { match module::at_base(s, base) { Some(m) => { crate::loader_lock::unload(s, m)?; Ok(SUCCESS) } None => Ok(DLL_NOT_FOUND) } }
 pub fn __C_specific_handler<S: Sys>(s: &S, record: u64, frame: u64, context: u64, own: u64) -> Answer { exception::c_handler(s, record, frame, context, own) }

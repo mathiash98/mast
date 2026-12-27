@@ -412,6 +412,7 @@ pub fn CtrlRoutine<S: Sys>(s: &S, event: u64) -> Answer {
         let handler = peek(s.p(CTRL_HANDLERS) + 8 * i);
         if s.call(handler, &[event])? & 0xFFFFFFFF != 0 { return Ok(0); }
     }
+    if crate::crt::interrupted(s, event)? { return Ok(0); }
     crate::process::exit(s, CONTROL_C_EXIT)
 }
 

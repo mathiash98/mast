@@ -12,10 +12,12 @@ use crate::format;
 use crate::k_base::narrow_in;
 use crate::k_files;
 use crate::object::{self, FILE};
+use crate::process::guest_keep;
 use crate::own::{Buffer, Wide, copy, give_back, keep, scratch};
 use crate::rtl::{last_error, set_last_error};
 use crate::state::*;
 use crate::status::*;
+use crate::sync;
 use crate::text;
 
 const END: u64 = 0xFFFFFFFFFFFFFFFF;
@@ -266,7 +268,9 @@ const BUFFERING: u64 = 0x48;
 const NEXT: u64 = 0x50;
 /// The program's FILE that shows how the stream stands, or 0: old 32-bit programs look at it themselves.
 const SHOWN: u64 = 0x58;
-const STREAM_SIZE: u64 = 0x60;
+/// The critical section that _lock_file enters, once it was called for the stream.
+const LOCK: u64 = 0x60;
+const STREAM_SIZE: u64 = 0x68;
 
 const READS: u64 = 1;
 const WRITES: u64 = 2;
@@ -301,7 +305,19 @@ fn state_shown(f: u64) {
     poke32(at + 12, (state & (READS | WRITES)) | (state & (AT_END | FAILED)) << 2);
     poke32(at + 16, peek(f + FD));
 }
+/// The stream of a FILE, when no other thread has it to itself by _lock_file.
 fn of<S: Sys>(s: &S, place: u64) -> Option<u64> {
+    loop {
+        let f = named(s, place)?;
+        let lock = peek(f + LOCK);
+        // Nobody gives it back once the process ends and the other threads with it.
+        if lock == 0 || s.p(EXITING) != 0 { return Some(f); }
+        match sync::section_owner(s, lock) { Ok(who) => if who == 0 || who == s.t(THREAD_ID) { return Some(f); }, Err(_) => return Some(f) }
+        // It may be closed when the wait is over, so it is looked for again.
+        if sync::section_enter(s, lock, false).is_err() || sync::section_leave(s, lock).is_err() { return named(s, place); }
+    }
+}
+fn named<S: Sys>(s: &S, place: u64) -> Option<u64> {
     // The old runtime's three, 0x30 bytes apart or 0x20 in a 32-bit program, are the same streams as the Universal one's.
     let old = old_files(s);
     let one = if s.narrow() { 0x20 } else { 0x30 };
@@ -510,6 +526,9 @@ pub fn fclose<S: Sys>(s: &S, at: u64) -> Answer {
         let mut link = crt::record(s) + crt::STREAMS;
         while peek(link) != f { link = peek(link) + NEXT; }
         poke(link, peek(f + NEXT));
+        let lock = peek(f + LOCK);
+        // One that another thread is about to get stays in memory.
+        if lock != 0 && !sync::section_wanted(s, lock)? { crt::guest_free(s, lock); }
         give_back(f);
         crt::guest_free(s, at);
     }
@@ -705,8 +724,19 @@ pub fn fwrite<S: Sys>(s: &S, from: u64, size: u64, count: u64, at: u64) -> Answe
 }
 /// For `perror`.
 pub fn put_error<S: Sys>(s: &S, at: u64, n: u64) { match of(s, shared(s) + crt::STANDARD_FILES + 0x80) { Some(f) => { put_bytes(s, f, at, n); settle(s, f); } None => {} } }
-pub fn _lock_file<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(0) }
-pub fn _unlock_file<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(0) }
+/// The stream is this thread's alone until as many _unlock_file: a function of another's that names the stream waits, see `of`.
+pub fn _lock_file<S: Sys>(s: &S, at: u64) -> Answer {
+    let Some(f) = of(s, at) else { return Ok(0); };
+    if peek(f + LOCK) == 0 { let lock = crt::new_lock(s)?; poke(f + LOCK, lock); }
+    if peek(f + LOCK) != 0 { sync::section_enter(s, peek(f + LOCK), false)?; }
+    Ok(0)
+}
+pub fn _unlock_file<S: Sys>(s: &S, at: u64) -> Answer {
+    let Some(f) = named(s, at) else { return Ok(0); };
+    let lock = peek(f + LOCK);
+    if lock != 0 && sync::section_owner(s, lock)? == s.t(THREAD_ID) { sync::section_leave(s, lock)?; }
+    Ok(0)
+}
 pub fn _setmaxstdio<S: Sys>(s: &S, n: u64) -> Answer { let n = n & 0xFFFFFFFF; if n < 3 || n > 8192 { return invalid(s, EINVAL, END); } Ok(n) }
 pub fn _getmaxstdio<S: Sys>(_s: &S) -> Answer { Ok(512) }
 pub fn _fgetchar<S: Sys>(s: &S) -> Answer { getchar(s) }
@@ -717,18 +747,119 @@ pub fn _fputchar<S: Sys>(s: &S, v: u64) -> Answer { putchar(s, v) }
 /// The option that the count of what doesn't fit is told.
 pub const COUNTED: u64 = 2;
 /// Mast's own option, for the functions of msvcrt.dll and of Visual C++ 2005 to 2013: numbers as those write them, see
-/// `format::OLD_NUMBERS`. Only 32-bit programs get them so for now.
+/// `format::OLD_NUMBERS`.
 pub const OLD: u64 = 0x100;
 /// The same for their wide functions, whose %s is wide.
 pub const OLD_WIDE: u64 = OLD | 4;
 
+/// Mast's own too, for the functions with `_p`: a format may say which argument it means, as in `%2$s`.
+pub const PLACES: u64 = 0x200;
+/// How many arguments such a format can have.
+const MOST_PLACES: u64 = 128;
+
+/// The place that a format says at `i`, `2$` for one, which moves behind it.
+fn said_place(f: Wide, i: &mut u64) -> Option<u64> {
+    let (n, used) = text::number(f.from(*i), 10);
+    if used == 0 || f.get(*i + used) != 36 { return None; }
+    *i += used + 1;
+    Some(n)
+}
+/// A format with places as one without, and a list of its arguments in the order in which it takes them, in the guest's memory
+/// as every list. The list is 0 for a format that has no places, and `None` is for one that is wrong: some without a place, or
+/// an argument that nothing uses, as its size isn't known then.
+/// https://learn.microsoft.com/en-us/cpp/c-runtime-library/printf-p-positional-parameters
+fn placed<S: Sys>(s: &S, f: Wide, list: u64) -> Result<Option<(Wide, u64)>, Fault> {
+    let thin = format::thin(s, list);
+    // For each argument the size of its slot, and in the order of the format which one it takes.
+    let sizes = scratch(s, 8 * MOST_PLACES);
+    let taken = scratch(s, 8 * f.count + 8);
+    let (mut used, mut highest, mut plain) = (0u64, 0u64, false);
+    let mut i = 0u64;
+    while i < MOST_PLACES { poke(sizes + 8 * i, 0); i += 1; }
+    let mut b = Buffer::new(s);
+    let mut take = |n: u64, size: u64| -> bool {
+        if n == 0 || n > MOST_PLACES { return false; }
+        let at = sizes + 8 * (n - 1);
+        if peek(at) != 0 && peek(at) != size { return false; }
+        poke(at, size);
+        poke(taken + 8 * used, n - 1);
+        used += 1;
+        if n > highest { highest = n; }
+        true
+    };
+    let small = if thin { 4 } else { 8 };
+    let mut i = 0u64;
+    while i < f.count {
+        let c = f.get(i);
+        b.unit(c);
+        i += 1;
+        if c != 37 { continue; }
+        if f.get(i) == 37 { b.unit(37); i += 1; continue; }
+        let Some(which) = said_place(f, &mut i) else { plain = true; continue; };
+        // Flags, width and precision.
+        let mut long = false;
+        loop {
+            let c = f.get(i);
+            match c {
+                42 => { b.unit(c); i += 1; let Some(n) = said_place(f, &mut i) else { return Ok(None); }; if !take(n, small) { return Ok(None); } }
+                32 | 35 | 43 | 45 | 46 | 48..=57 => { b.unit(c); i += 1; }
+                _ => break,
+            }
+        }
+        // The argument's length, and the letter.
+        loop {
+            let c = f.get(i);
+            match c {
+                104 | 119 | 84 | 122 | 116 | 76 => {}
+                106 => long = true,
+                108 => if f.get(i + 1) == 108 { long = true; },
+                73 => {
+                    let size = if f.get(i + 1) == 54 && f.get(i + 2) == 52 { 64 } else if f.get(i + 1) == 51 && f.get(i + 2) == 50 { 32 } else { 0 };
+                    if size != 0 { b.unit(c); b.unit(f.get(i + 1)); i += 2; }
+                    if size == 64 { long = true; }
+                }
+                _ => break,
+            }
+            b.unit(f.get(i));
+            i += 1;
+        }
+        let real = match f.get(i) { 97 | 65 | 101..=103 | 69..=71 => true, _ => false };
+        if !take(which, if long || real { 8 } else { small }) { return Ok(None); }
+    }
+    let w = b.done();
+    if used == 0 { return Ok(Some((f, 0))); }
+    if plain { return Ok(None); }
+    // Where each argument is, in the place of its size.
+    let (mut at, mut i) = (list, 0u64);
+    while i < highest {
+        let size = peek(sizes + 8 * i);
+        if size == 0 { return Ok(None); }
+        poke(sizes + 8 * i, at << 4 | size);
+        at += size;
+        i += 1;
+    }
+    let to = guest_keep(s, 8 * used);
+    if to == 0 { return Ok(None); }
+    let (mut at, mut i) = (to, 0u64);
+    while i < used {
+        let v = peek(sizes + 8 * peek(taken + 8 * i));
+        let (from, size) = (v >> 4, v & 15);
+        if size == 8 { s.w64(at, s.r64(from)?)?; } else { s.w32(at, s.r32(from)?)?; }
+        at += size;
+        i += 1;
+    }
+    Ok(Some((w, to)))
+}
 /// The text that a format and its arguments make, in 16-bit units, which are bytes for the narrow functions.
 fn formatted<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Result<Option<Wide>, Fault> {
     if f == 0 { invalid(s, EINVAL, 0)?; return Ok(None); }
     let w = if unit == 2 { s.wide(f)? } else { bytes_wide(s, f)? };
     let flags = if unit == 1 { format::NARROW_STRINGS } else if options & 4 != 0 { 0 } else { format::STANDARD };
-    let flags = if options & OLD == 0 || !s.narrow() { flags } else { flags | format::OLD_NUMBERS | if c(s, crt::OUTPUT_FORMAT) & 1 != 0 { format::SHORT_EXPONENTS } else { 0 } };
-    let r = format::print(s, w, list, flags, page(s))?;
+    let flags = if options & OLD == 0 { flags } else { flags | format::OLD_NUMBERS | if c(s, crt::OUTPUT_FORMAT) & 1 != 0 { format::SHORT_EXPONENTS } else { 0 } };
+    let (w, own) = if options & PLACES == 0 { (w, 0) } else { match placed(s, w, list)? { Some(v) => v, None => { invalid(s, EINVAL, 0)?; return Ok(None); } } };
+    let r = format::print(s, w, if own == 0 { list } else { own }, flags, page(s));
+    crt::guest_free(s, own);
+    let r = r?;
     if r == None { invalid(s, EINVAL, 0)?; }
     Ok(r)
 }
@@ -761,7 +892,8 @@ pub fn print_text<S: Sys>(s: &S, options: u64, to: u64, room: u64, f: u64, list:
     if to == 0 { return Ok(w.count); }
     if w.count < room { give_units(s, to, w, w.count, unit)?; crate::crt_text::put(s, to + w.count * unit, unit, 0)?; return Ok(w.count); }
     if room == 0 { return Ok(if options & 2 != 0 { w.count } else { END }); }
-    if options & 2 != 0 { give_units(s, to, w, room - 1, unit)?; crate::crt_text::put(s, to + (room - 1) * unit, unit, 0)?; return Ok(w.count); }
+    // The old functions, and the new runtime's that stand for them with option 1, leave out the zero. swprintf of the C standard ends every text.
+    if options & 2 != 0 || options & (OLD | 1) == 0 { give_units(s, to, w, room - 1, unit)?; crate::crt_text::put(s, to + (room - 1) * unit, unit, 0)?; return Ok(if options & 2 != 0 { w.count } else { END }); }
     give_units(s, to, w, room, unit)?;
     Ok(if w.count == room { room } else { END })
 }
@@ -874,16 +1006,24 @@ pub fn __stdio_common_vsnwprintf_s<S: Sys>(s: &S, o: u64, to: u64, room: u64, li
 
 // scanf.
 
-/// Where the characters come from: a stream, or text of the guest's.
+/// Where the characters come from: a stream, the console's keys, or text of the guest's.
 struct Source { stream: u64, at: u64, left: u64, unit: u64, taken: u64 }
+/// The stream of a Source that is the console, which has none.
+const KEYS: u64 = 1;
+/// A key, shown as it is typed. One that was looked at and left was shown then.
+fn key<S: Sys>(s: &S, unit: u64) -> Answer {
+    if let Some(v) = crate::conio::kept(s, unit) { return Ok(v); }
+    if unit == 1 { let v = crate::conio::_getche(s)?; Ok(if v == 0xFFFFFFFF { END } else { v }) } else { let v = crate::conio::_getwche(s)?; Ok(if v == 0xFFFF { END } else { v }) }
+}
 fn take<S: Sys>(s: &S, r: &mut Source) -> Answer {
+    if r.stream == KEYS { let v = key(s, r.unit)?; if v != END { r.taken += 1; } return Ok(v); }
     let v = if r.stream != 0 { if r.unit == 1 { get_byte(s, r.stream) } else { get_unit(s, r.stream) } } else if r.left == 0 { END } else { let v = crate::crt_text::get(s, r.at, r.unit)?; if v == 0 { END } else { r.at += r.unit; r.left -= 1; v } };
     if v != END { r.taken += 1; }
     Ok(v)
 }
-fn untake(r: &mut Source, v: u64) { if v == END { return; } r.taken -= 1; if r.stream != 0 { put_back(r.stream, v); } else { r.at -= r.unit; r.left += 1; } }
+fn untake<S: Sys>(s: &S, r: &mut Source, v: u64) { if v == END { return; } r.taken -= 1; if r.stream == KEYS { crate::conio::keep(s, v, r.unit); } else if r.stream != 0 { put_back(r.stream, v); } else { r.at -= r.unit; r.left += 1; } }
 fn blank(v: u64) -> bool { v == 32 || (v >= 9 && v <= 13) }
-fn skip<S: Sys>(s: &S, r: &mut Source) -> Result<bool, Fault> { loop { let v = take(s, r)?; if v == END { return Ok(false); } if !blank(v) { untake(r, v); return Ok(true); } } }
+fn skip<S: Sys>(s: &S, r: &mut Source) -> Result<bool, Fault> { loop { let v = take(s, r)?; if v == END { return Ok(false); } if !blank(v) { untake(s, r, v); return Ok(true); } } }
 
 /// Whether a character is in the set that starts at `i` in the format, behind its bracket.
 fn in_set(f: Wide, start: u64, end: u64, v: u64) -> bool {
@@ -911,7 +1051,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
             if letter == 37 { i += 1; skip(s, &mut r)?; }
             let v = take(s, &mut r)?;
             if v == END { return nothing(done); }
-            if v != letter { untake(&mut r, v); return Ok(done); }
+            if v != letter { untake(s, &mut r, v); return Ok(done); }
             continue;
         }
         let quiet = f.get(i) == 42;
@@ -948,7 +1088,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                 }
                 if base == 0 { base = 10; }
                 while left > 0 && v != END && digit(v) < base { value = value.wrapping_mul(base).wrapping_add(digit(v)); any = true; left -= 1; v = take(s, &mut r)?; }
-                untake(&mut r, v);
+                untake(s, &mut r, v);
                 if !any { return Ok(done); }
                 if quiet { continue; }
                 if less { value = minus(value); }
@@ -981,7 +1121,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                             let low = if v >= 65 && v <= 90 { v + 32 } else { v };
                             !digits && !dot && ((k < 8 && word[k as usize] as u64 == low && (start || peek8(b.at + b.size - k) == 105)) || (k < 3 && other[k as usize] as u64 == low && (start || peek8(b.at + b.size - k) == 110)))
                         };
-                    if !ok { untake(&mut r, v); break; }
+                    if !ok { untake(s, &mut r, v); break; }
                     // The letters are kept small, so that the tests above need one form.
                     b.byte(if v >= 65 && v <= 90 { v + 32 } else { v });
                     left -= 1;
@@ -1015,7 +1155,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                     let v = take(s, &mut r)?;
                     if v == END { ended = true; break; }
                     let ok = if single_chars { true } else if kind == 91 { in_set(f, start + if not { 1 } else { 0 }, end, v) != not } else { !blank(v) };
-                    if !ok { untake(&mut r, v); break; }
+                    if !ok { untake(s, &mut r, v); break; }
                     b.unit(v);
                 }
                 let w = b.done();
@@ -1046,6 +1186,10 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
 fn scan_stream<S: Sys>(s: &S, o: u64, at: u64, f: u64, list: u64, unit: u64) -> Answer { let Some(stream) = of(s, at) else { return no_stream(s, END); }; scan(s, o, Source { stream, at: 0, left: 0, unit, taken: 0 }, f, list) }
 pub fn __stdio_common_vfscanf<S: Sys>(s: &S, o: u64, at: u64, f: u64, _l: u64, list: u64) -> Answer { scan_stream(s, o, at, f, list, 1) }
 pub fn __stdio_common_vfwscanf<S: Sys>(s: &S, o: u64, at: u64, f: u64, _l: u64, list: u64) -> Answer { scan_stream(s, o, at, f, list, 2) }
+/// _cscanf's: from the keys.
+pub fn scan_console<S: Sys>(s: &S, o: u64, f: u64, list: u64, unit: u64) -> Answer { scan(s, o, Source { stream: KEYS, at: 0, left: 0, unit, taken: 0 }, f, list) }
+pub fn __conio_common_vcscanf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { scan_console(s, o, f, list, 1) }
+pub fn __conio_common_vcwscanf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { scan_console(s, o, f, list, 2) }
 pub fn __stdio_common_vsscanf<S: Sys>(s: &S, o: u64, at: u64, count: u64, f: u64, _l: u64, list: u64) -> Answer { if at == 0 { return invalid(s, EINVAL, END); } scan(s, o, Source { stream: 0, at, left: count, unit: 1, taken: 0 }, f, list) }
 pub fn __stdio_common_vswscanf<S: Sys>(s: &S, o: u64, at: u64, count: u64, f: u64, _l: u64, list: u64) -> Answer { if at == 0 { return invalid(s, EINVAL, END); } scan(s, o, Source { stream: 0, at, left: count, unit: 2, taken: 0 }, f, list) }
 
@@ -1086,7 +1230,7 @@ pub fn _wchdir<S: Sys>(s: &S, name: u64) -> Answer { let w = s.wide(name)?; let 
 pub fn give_path<S: Sys>(s: &S, w: Wide, to: u64, room: u64, unit: u64) -> Answer {
     let (at, n) = if unit == 1 { let (at, n, _) = text::narrow(s, crt::text_page(s), w, 63); (at, n) } else { (w.at, w.count) };
     if to != 0 && n >= room { return bad(s, ERANGE, 0); }
-    let to = if to != 0 { to } else { crt::malloc(s, most(n + 1, room) * unit)? };
+    let to = if to != 0 { to } else { crt::given(s, most(n + 1, room) * unit)? };
     if to == 0 { return Ok(0); }
     s.give(to, at, n * unit)?;
     crate::crt_text::put(s, to + n * unit, unit, 0)?;
@@ -1260,6 +1404,12 @@ fn to_console<S: Sys>(s: &S, from: u64, n: u64, narrow: bool) -> Result<bool, Fa
     object::close(s, h);
     Ok(r != 0)
 }
+pub fn __conio_common_vcprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o | PLACES, f, list, 1) }
+pub fn __conio_common_vcwprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
+pub fn __conio_common_vcwprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
+pub fn __conio_common_vcwprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o | PLACES, f, list, 2) }
 /// _cprintf's: a format's text at the console.
 pub fn print_console<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Answer {
     let Some(w) = formatted(s, options, f, list, unit)? else { return Ok(END); };

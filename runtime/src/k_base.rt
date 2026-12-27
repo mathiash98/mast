@@ -679,11 +679,11 @@ pub fn GetModuleFileNameA<S: Sys>(s: &S, base: u64, to: u64, room: u64) -> Answe
 }
 pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
     let m = match if base == 0 { Some(module::nth(s, 0)) } else { module::at_base(s, base) } { Some(m) => m, None => return fail(s, ERROR_MOD_NOT_FOUND) };
-    let r = if name >> 16 == 0 { module::by_number(s, m, name, 0) } else {
+    let asked = if name >> 16 == 0 { module::Asked { name: 0, count: 0, number: name } } else {
         let n = s.length(name, 1)?;
-        module::by_name(s, m, s.span(name, n + 1, READ)?, n, 0)
+        module::Asked { name: s.span(name, n + 1, READ)?, count: n, number: 0 }
     };
-    match r {
+    match crate::loader_lock::address(s, m, asked)? {
         Ok(at) => Ok(at),
         Err(_) => {
             // With MAST_TRACE set, the name that isn't there is told.
@@ -703,6 +703,7 @@ pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
 }
 pub fn load_library<S: Sys>(s: &S, name: Wide, flags: u64) -> Answer {
     if name.count == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let name = if flags & 0x1F00 == 0x800 { module::of_system(s, name) } else { name };
     // DONT_RESOLVE_DLL_REFERENCES 1, LOAD_LIBRARY_AS_DATAFILE 2, _AS_IMAGE_RESOURCE 0x20 and _AS_DATAFILE_EXCLUSIVE 0x40.
     match if flags & 0x63 != 0 { module::load_data(s, name) } else { crate::loader_lock::load(s, name)? } {
         Ok(m) => Ok(peek(m + module::BASE)),

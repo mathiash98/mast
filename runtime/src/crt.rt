@@ -8,10 +8,12 @@ use crate::crt_io;
 use crate::effects::*;
 use crate::heap;
 use crate::k_base;
+use crate::module;
 use crate::own::{Buffer, Wide, ascii, copy, fill, keep, scratch};
 use crate::process;
 use crate::state::*;
 use crate::status::*;
+use crate::sync;
 use crate::text;
 
 // The runtime's record.
@@ -23,7 +25,6 @@ pub const PAGE: u64 = 0x18;
 const INVALID: u64 = 0x28;
 const NEW: u64 = 0x30;
 const NEW_MODE: u64 = 0x38;
-pub const SEED: u64 = 0x40;
 pub const TOKEN: u64 = 0x48; // and for wide text
 const ABORTS: u64 = 0x58;
 const SIGNALS: u64 = 0x60; // up to 23 of them
@@ -43,6 +44,13 @@ pub const CONSOLE_WIDE_BACK: u64 = 0x180;
 const OLD_FILE_MODE: u64 = 0x188;
 /// _set_output_format's.
 pub const OUTPUT_FORMAT: u64 = 0x190;
+/// The DLL of Mast's whose function used the program's memory last, and the one whose malloc it uses, see `replaced`. Neither ever goes.
+const CALLED: u64 = 0x198;
+const ITS_RUNTIME: u64 = 0x1A0;
+/// The critical sections of `_lock`, by their numbers, once there is one.
+const LOCKS: u64 = 0x1A8;
+/// Whether the time zone is the one that TZ says, see `crt_time`.
+pub const BY_TZ: u64 = 0x1B0;
 
 // The guest's block.
 pub const ERRNO: u64 = 0x00;
@@ -67,6 +75,10 @@ const NUMBERS: u64 = 0x150; // errno's count, then pointers to the messages
 /// How many C++ exceptions were thrown and not yet caught, see `vcrt`.
 pub const UNCAUGHT: u64 = 0x1B8;
 pub const ONE: u64 = 0x1C0; // a character for the console
+/// What rand goes on from, in the thread's block.
+pub const SEED: u64 = 0x1C8;
+/// Where the catch blocks are that run beyond the first 16, see `cxx`.
+pub const MORE_CATCHES: u64 = 0x1D0;
 /// The catch blocks that run, see `cxx`: their count, then 16 entries of 32 bytes.
 pub const ACTIVE_CATCHES: u64 = 0x480;
 /// The thread's function of _set_se_translator, then an EXCEPTION_POINTERS for it.
@@ -101,7 +113,6 @@ pub fn record<S: Sys>(s: &S) -> u64 {
     s.set_p(CRT, r);
     let g = process::guest_keep(s, SIZE);
     poke(r + SHARED, g);
-    poke(r + SEED, 1);
     poke(r + ABORTS, 3);
     poke32(g + FILE_MODE, 0x4000);
     set_locale(s, 0);
@@ -339,6 +350,18 @@ pub fn raise<S: Sys>(s: &S, n: u64) -> Answer {
     s.call(f, &[n])?;
     Ok(0)
 }
+/// Control-C and Control-Break as the signals that they are to C's library, when no handler of the console's took them: whether the
+/// program had a function for it, or ignores it. The function is called in the thread that the system made for the event.
+pub fn interrupted<S: Sys>(s: &S, event: u64) -> Result<bool, Fault> {
+    let n = match event { 0 => 2, 1 => 21, _ => return Ok(false) };
+    let at = record(s) + SIGNALS + 8 * n;
+    let f = peek(at);
+    if f == 1 { return Ok(true); }
+    if f == 0 { return Ok(false); }
+    poke(at, 0);
+    s.call(f, &[n])?;
+    Ok(true)
+}
 /// The filter around a program's start: an exception that stands for a signal goes to its handler.
 pub fn _seh_filter_exe<S: Sys>(s: &S, code: u64, pointers: u64) -> Answer {
     let n = match code & 0xFFFFFFFF { 0xC0000005 => 11, 0xC000001D | 0xC0000096 => 4, 0xC000008D | 0xC000008E | 0xC000008F | 0xC0000090 | 0xC0000091 | 0xC0000092 | 0xC0000093 => 8, _ => 0 };
@@ -507,15 +530,19 @@ pub fn __dllonexit<S: Sys>(s: &S, f: u64, begin_at: u64, end_at: u64) -> Answer 
     let w = s.word(begin_at);
     let (mut begin, mut end) = (s.rp(begin_at)?, s.rp(end_at)?);
     if begin == 0 || end < begin {
-        begin = calloc(s, 32, w)?;
+        begin = given(s, 32 * w)?;
         if begin == 0 { return Ok(0); }
+        s.clear(begin, 32 * w)?;
         end = begin;
     }
-    let room = match heap::size(s, s.p(HEAP), begin) { Some(n) => n, None => end - begin };
-    if end + w > begin + room {
+    let room = match heap::size(s, s.p(HEAP), begin) { Some(n) => n, None => 0 };
+    if room == 0 || end + w > begin + room {
+        // A DLL makes the first table itself. If that came from an allocator of the program's, only it knows the size, so each function
+        // gets a new table there.
         let used = end - begin;
-        let new = realloc(s, begin, if room < 256 { 512 } else { room * 2 })?;
+        let new = if room != 0 { realloc(s, begin, if room < 256 { 512 } else { room * 2 })? } else { given(s, used + w)? };
         if new == 0 { return Ok(0); }
+        if room == 0 { if used != 0 { s.give(new, s.span(begin, used, READ)?, used)?; } taken(s, begin)?; }
         begin = new;
         end = new + used;
     }
@@ -524,9 +551,32 @@ pub fn __dllonexit<S: Sys>(s: &S, f: u64, begin_at: u64, end_at: u64) -> Answer 
     s.wp(end_at, end + w)?;
     Ok(f)
 }
-/// Partial: the runtime's own locks. No thread of the guest runs beside another before threads come.
-pub fn _lock<S: Sys>(_s: &S, _which: u64) -> Answer { Ok(0) }
-pub fn _unlock<S: Sys>(_s: &S, _which: u64) -> Answer { Ok(0) }
+/// The runtime's own locks by their numbers, which a program enters around several calls. Mast's functions need none of them themselves.
+const LOCK_COUNT: u64 = 64;
+/// The number that `_lock_locales` has, which no program names.
+pub const LOCALES: u64 = 63;
+/// A critical section of the runtime's, in the program's memory, or 0.
+pub fn new_lock<S: Sys>(s: &S) -> Answer {
+    let at = guest(s, 40);
+    if at != 0 { sync::section_new(s, at, 0)?; }
+    Ok(at)
+}
+pub fn _lock<S: Sys>(s: &S, which: u64) -> Answer {
+    let i = which & 0xFFFFFFFF;
+    if i >= LOCK_COUNT || s.p(EXITING) != 0 { return Ok(0); }
+    if c(s, LOCKS) == 0 { set_c(s, LOCKS, keep(8 * LOCK_COUNT)); }
+    let place = c(s, LOCKS) + 8 * i;
+    if peek(place) == 0 { poke(place, new_lock(s)?); }
+    if peek(place) != 0 { sync::section_enter(s, peek(place), false)?; }
+    Ok(0)
+}
+pub fn _unlock<S: Sys>(s: &S, which: u64) -> Answer {
+    let i = which & 0xFFFFFFFF;
+    if i >= LOCK_COUNT || c(s, LOCKS) == 0 { return Ok(0); }
+    let lock = peek(c(s, LOCKS) + 8 * i);
+    if lock != 0 && sync::section_owner(s, lock)? == s.t(THREAD_ID) { sync::section_leave(s, lock)?; }
+    Ok(0)
+}
 /// Partial: the filter of the old runtime's start. It doesn't turn exceptions into signals; it lets the search go on.
 pub fn _XcptFilter<S: Sys>(_s: &S, _code: u64, _pointers: u64) -> Answer { Ok(0) }
 /// A fatal error of the runtime: its number is told, and the process ends with 255.
@@ -576,7 +626,8 @@ fn dupenv<S: Sys>(s: &S, out: u64, count: u64, name: u64, unit: u64) -> Answer {
     let at = find(s, name, unit == 1)?;
     if at == 0 { return Ok(0); }
     let n = s.length(at, unit)? + 1;
-    let to = guest(s, n * unit);
+    let to = given(s, n * unit)?;
+    if to == 0 { return Ok(ENOMEM); }
     s.give(to, at, n * unit)?;
     s.wp(out, to)?;
     s.wantp(count, n)?;
@@ -619,6 +670,38 @@ pub fn get<S: Sys>(s: &S, size: u64, zero: bool) -> Answer {
     }
 }
 pub fn malloc<S: Sys>(s: &S, size: u64) -> Answer { get(s, size, false) }
+/// The malloc or the free of the C runtime that was called, if the program has put other code there. Programs that bring an allocator of
+/// their own, such as mimalloc, change the code of malloc, free and the rest in the runtime's DLL.
+fn replaced<S: Sys>(s: &S, which: u64) -> u64 {
+    let (at, last) = (s.t(RIP), c(s, CALLED));
+    let mut m = 0u64;
+    if last != 0 && at.wrapping_sub(peek(last + module::BASE)) < peek(last + module::SIZE) { m = c(s, ITS_RUNTIME); } else {
+        let here = module::containing(s, at);
+        match here { Some(own) => if peek(own + module::MALLOC) != 0 { m = own; }, None => {} }
+        // A DLL without a malloc, such as vcruntime140, has ucrtbase's.
+        if m == 0 { match module::loaded(s, ascii(s, b"ucrtbase.dll")) { Some(other) => { m = other; } None => return 0 } }
+        match here { Some(own) => if peek(own + module::STATE) & peek(m + module::STATE) & module::SYSTEM != 0 { set_c(s, CALLED, own); set_c(s, ITS_RUNTIME, m); }, None => {} }
+    }
+    let f = peek(m + which);
+    if f == 0 { return 0; }
+    match s.r64(f) { Ok(code) => if code == peek(m + which + 8) { 0 } else { f }, Err(_) => 0 }
+}
+/// Memory that a function gives to the program, which frees it with `free`: from malloc, as the pages of these functions say, and so from
+/// the program's own if it replaced that.
+pub fn given<S: Sys>(s: &S, size: u64) -> Answer {
+    let own = replaced(s, module::MALLOC);
+    if own == 0 { return malloc(s, size); }
+    let at = s.call(own, &[size])?;
+    if at == 0 { set_errno(s, ENOMEM); }
+    Ok(at)
+}
+/// Frees what `given` gave, or the program's malloc.
+pub fn taken<S: Sys>(s: &S, at: u64) -> Answer {
+    let own = if at == 0 { 0 } else { replaced(s, module::FREE) };
+    if own == 0 { return free(s, at); }
+    s.call(own, &[at])?;
+    Ok(0)
+}
 pub fn calloc<S: Sys>(s: &S, count: u64, size: u64) -> Answer { if size != 0 && count > 0xFFFFFFFFFFFFFFE0 / size { return bad(s, ENOMEM, 0); } get(s, count * size, true) }
 pub fn free<S: Sys>(s: &S, at: u64) -> Answer { if at != 0 && !heap::free_and_stock(s, s.p(HEAP), at) { return Err(Fault::Raise(HEAP_CORRUPTION)); } Ok(0) }
 pub fn realloc<S: Sys>(s: &S, at: u64, size: u64) -> Answer {
@@ -880,10 +963,21 @@ fn publish_to<S: Sys>(s: &S, m: u64) {
     number(s, m, b"__lc_collate_cp", code);
     number(s, m, b"__mb_cur_max", if code == text::UTF8 { 4 } else { 1 });
 }
-fn publish<S: Sys>(s: &S) {
+/// The time zone, which _tzset may change.
+fn zone_to<S: Sys>(s: &S, m: u64) {
+    let zone = shared(s) + ZONE;
+    number(s, m, b"_timezone", peek32(zone));
+    number(s, m, b"_daylight", peek32(zone + 4));
+    number(s, m, b"_dstbias", peek32(zone + 8));
+    let at = crate::module::own(s, m, b"_tzname");
+    if at != 0 { copy(at, shared(s) + ZONE_NAMES, 2 * word(s)); }
+}
+fn publish<S: Sys>(s: &S) { each_old(s, false); }
+pub fn publish_zone<S: Sys>(s: &S) { each_old(s, true); }
+fn each_old<S: Sys>(s: &S, zone: bool) {
     let mut i = 0usize;
     while i < OLD_RUNTIMES.len() {
-        match crate::module::loaded(s, ascii(s, OLD_RUNTIMES[i])) { Some(m) => publish_to(s, m), None => {} }
+        match crate::module::loaded(s, ascii(s, OLD_RUNTIMES[i])) { Some(m) => if zone { zone_to(s, m) } else { publish_to(s, m) }, None => {} }
         i += 1;
     }
 }
@@ -920,14 +1014,7 @@ pub fn prepare<S: Sys>(s: &S, m: u64) {
     // The errors' messages, which are a list here and not a pointer to one.
     if let Ok(list) = __sys_errlist(s) { let at = crate::module::own(s, m, b"_sys_errlist"); if at != 0 { copy(at, list, 44 * word(s)); } }
     number(s, m, b"_sys_nerr", 43);
-    // The time zone.
-    if let Ok(zone) = crate::crt_time::__timezone(s) {
-        number(s, m, b"_timezone", peek32(zone));
-        number(s, m, b"_daylight", peek32(zone + 4));
-        number(s, m, b"_dstbias", peek32(zone + 8));
-        let at = crate::module::own(s, m, b"_tzname");
-        if at != 0 { copy(at, shared(s) + ZONE_NAMES, 2 * word(s)); }
-    }
+    if let Ok(_) = crate::crt_time::__timezone(s) { zone_to(s, m); }
     // What each character is: a pointer to character 0, and a table from -1 on.
     let kinds = shared(s) + KINDS;
     point(s, m, b"_pctype", kinds + 256);

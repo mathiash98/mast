@@ -40,7 +40,8 @@ const D_DATA: u64 = 0x38;
 // that frame's state while it runs, the thrown object and the exception's record.
 const ACTIVE: u64 = crate::crt::ACTIVE_CATCHES;
 const ENTRY: u64 = 32;
-const MOST: u64 = 16;
+// So many have their place in the thread's block, and more are in memory of the runtime's: for how many there is room, then those.
+const FEW: u64 = 16;
 
 /// A function's FuncInfo, read.
 struct Info { base: u64, states: u64, unwind_map: u64, tries: u64, try_map: u64, ips: u64, ip_map: u64, flags: u64 }
@@ -109,6 +110,33 @@ fn is_cleanup<S: Sys>(s: &S, f: &Info, begin: u64) -> Result<bool, Fault> {
 // The thread's catches.
 
 fn active<S: Sys>(s: &S) -> u64 { crate::crt::mine(s) + ACTIVE }
+/// The place of one of the catches.
+fn entry_of(a: u64, i: u64) -> u64 { if i < FEW { a + 8 + ENTRY * i } else { peek(a - ACTIVE + crate::crt::MORE_CATCHES) + 8 + ENTRY * (i - FEW) } }
+/// A place for one more, which is counted already.
+fn another<S: Sys>(s: &S) -> u64 {
+    let a = active(s);
+    let n = peek(a);
+    if n >= FEW {
+        let link = a - ACTIVE + crate::crt::MORE_CATCHES;
+        let old = peek(link);
+        let room = if old == 0 { 0 } else { peek(old) };
+        if n - FEW >= room {
+            let new = crate::own::keep(8 + ENTRY * (2 * room + FEW));
+            poke(new, 2 * room + FEW);
+            if old != 0 { crate::own::copy(new + 8, old + 8, ENTRY * room); crate::own::give_back(old); }
+            poke(link, new);
+        }
+    }
+    poke(a, n + 1);
+    entry_of(a, n)
+}
+/// So many are left. What more than a few needed goes back with the last of them.
+fn leave<S: Sys>(s: &S, n: u64) {
+    let a = active(s);
+    poke(a, n);
+    let link = a - ACTIVE + crate::crt::MORE_CATCHES;
+    if n <= FEW && peek(link) != 0 { crate::own::give_back(peek(link)); poke(link, 0); }
+}
 /// The state of a frame whose catch block runs.
 fn active_state<S: Sys>(s: &S, frame: u64) -> Option<i64> {
     let a = active(s);
@@ -116,7 +144,7 @@ fn active_state<S: Sys>(s: &S, frame: u64) -> Option<i64> {
     let mut i = n;
     while i > 0 {
         i -= 1;
-        let e = a + 8 + ENTRY * i;
+        let e = entry_of(a, i);
         if peek(e) == frame { return Some(peek(e + 8) as i64); }
     }
     None
@@ -126,23 +154,19 @@ fn held<S: Sys>(s: &S, object: u64) -> bool {
     if object == 0 { return false; }
     let a = active(s);
     let mut i = 0u64;
-    while i < peek(a) { if peek(a + 8 + ENTRY * i + 16) == object { return true; } i += 1; }
+    while i < peek(a) { if peek(entry_of(a, i) + 16) == object { return true; } i += 1; }
     false
 }
 /// The same list for a 32-bit program, where `key` stands for a catch block that runs.
 pub fn begin_catch<S: Sys>(s: &S, key: u64, object: u64, record: u64) {
-    let a = active(s);
-    let n = peek(a);
-    if n >= MOST { return; }
-    let e = a + 8 + ENTRY * n;
+    let e = another(s);
     poke(e, key); poke(e + 8, 0); poke(e + 16, object); poke(e + 24, record);
-    poke(a, n + 1);
 }
 /// Takes it away, with those begun after it, and says whether none is left that has the object.
 pub fn end_catch<S: Sys>(s: &S, key: u64, object: u64) -> bool {
     let a = active(s);
     let mut i = 0u64;
-    while i < peek(a) { if peek(a + 8 + ENTRY * i) == key { poke(a, i); } i += 1; }
+    while i < peek(a) { if peek(entry_of(a, i)) == key { leave(s, i); } i += 1; }
     !held(s, object)
 }
 /// The thrown object of the C++ exception that a record is, or that a consolidation of this runtime's catches.
@@ -162,21 +186,21 @@ fn end_catches<S: Sys>(s: &S, going: u64, below: u64, at: u64) {
     let mut i = 0u64;
     let mut kept = 0u64;
     let n = peek(a);
-    let gone = crate::own::scratch(s, 8 * MOST + 8);
+    let gone = crate::own::scratch(s, 8 * n + 8);
     let mut g = 0u64;
     while i < n {
-        let e = a + 8 + ENTRY * i;
+        let e = entry_of(a, i);
         let f = peek(e);
         if f < below || f == at {
             poke(gone + 8 * g, peek(e + 24));
             g += 1;
         } else {
-            if kept != i { crate::own::copy(a + 8 + ENTRY * kept, e, ENTRY); }
+            if kept != i { crate::own::copy(entry_of(a, kept), e, ENTRY); }
             kept += 1;
         }
         i += 1;
     }
-    poke(a, kept);
+    leave(s, kept);
     let going_object = object_of(s, going);
     let mut k = 0u64;
     while k < g {
@@ -354,16 +378,12 @@ pub fn MastCallCatch<S: Sys>(s: &S, record: u64) -> Answer {
     // A catch that ran for this frame is over: this one takes its place.
     end_catches(s, record, 0, frame);
     let a = active(s);
-    let n = peek(a);
     let object = object_of(s, exception);
-    if n < MOST {
-        let e = a + 8 + ENTRY * n;
-        poke(e, frame);
-        poke(e + 8, state);
-        poke(e + 16, object);
-        poke(e + 24, exception);
-        poke(a, n + 1);
-    }
+    let e = another(s);
+    poke(e, frame);
+    poke(e + 8, state);
+    poke(e + 16, object);
+    poke(e + 24, exception);
     let mine = crate::crt::mine(s);
     let (before, before_context) = (peek(mine + 0x1A0), peek(mine + 0x1A8));
     poke(mine + 0x1A0, exception);
@@ -375,7 +395,7 @@ pub fn MastCallCatch<S: Sys>(s: &S, record: u64) -> Answer {
     poke(mine + 0x1A8, before_context);
     // Its entry is the last, unless the catch block ended others.
     let m = peek(a);
-    if m > 0 && peek(a + 8 + ENTRY * (m - 1)) == frame { poke(a, m - 1); }
+    if m > 0 && peek(entry_of(a, m - 1)) == frame { leave(s, m - 1); }
     if object != 0 && !held(s, object) { crate::vcrt::__DestructExceptionObject(s, exception)?; }
     Ok(next)
 }

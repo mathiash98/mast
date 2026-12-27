@@ -17,6 +17,9 @@ macro
 11 places
 12 real
 13 threads
-14 processes
+14 locks
+15 processes
+16 allocator
+17 interrupts
 end 1
 end 2
