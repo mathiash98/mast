@@ -62,7 +62,7 @@ AFTER = [
     ('runtime/src/xml', 'ole'), ('runtime/src/ole', 'ole'), ('runtime/src/typelib', 'ole'), ('runtime/src/narrow', 'narrow both'),
     ('runtime/src/shell', 'gui launching'), ('runtime/src/print', 'printing'), ('runtime/src/dbg', 'debug crash'), ('runtime/src/debug', 'debug debugserver'),
     ('runtime/src/launch', 'launching framework'), ('runtime/src/translations', 'framework processes'), ('runtime/src/certs', 'both setups'),
-    ('runtime/src/winbase', 'winrt'), ('runtime/src/winclasses', 'winrt'), ('runtime/src/winfacts', 'winrt'), ('runtime/src/winids', 'winrt'),
+    ('runtime/src/winbase', 'winrt'), ('runtime/src/winthin', 'winrt'), ('runtime/src/winclasses', 'winrt'), ('runtime/src/winfacts', 'winrt'), ('runtime/src/winids', 'winrt'),
     ('runtime/src/winpads', 'winrt'), ('runtime/src/winqueue', 'winrt'), ('runtime/src/winrt', 'winrt'), ('runtime/src/winstreams', 'winrt'),
     ('bridges/', 'audio64 drawing64 gdiplus64 input64 media64 net64 services64'), ('bridges/ddraw', 'ddraw'),
     ('bridges/audio', 'audio64 audio32'), ('bridges/drawing', 'drawing64 drawing32'), ('bridges/gdiplus', 'gdiplus64 gdiplus32'), ('bridges/input', 'input64 input32'), ('bridges/media', 'media64 media32'), ('bridges/net', 'net64 net32'), ('bridges/services', 'services64 services32'),

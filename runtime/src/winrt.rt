@@ -257,7 +257,7 @@ pub fn RoGetActivationFactory<S: Sys>(s: &S, name: u64, iid: u64, to: u64) -> An
     let w = text(s, name)?;
     let f = factory_function(s, w);
     if f == 0 {
-        let own = if s.narrow() { 0 } else { crate::winclasses::factory(s, w) };
+        let own = crate::winclasses::factory(s, w);
         return if own == 0 { Ok(NOT_REGISTERED) } else { query_at(s, own, iid, to) };
     }
     let r = room(s, 8);

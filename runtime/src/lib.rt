@@ -312,6 +312,7 @@ pub mod winevents;
 pub mod winrt;
 pub mod winids;
 pub mod winclasses;
+pub mod winthin;
 pub mod winpads;
 pub mod winbase;
 pub mod winfacts;

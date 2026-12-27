@@ -219,6 +219,11 @@ RoRegisterActivationFactories i32(in:ptr*2,in:ptr*2,u32,out:ptr)
 RoGetActivationFactory i32(ptr,ptr,out:ptr)
 RoActivateInstance i32(ptr,out:ptr)
 
+dll wintypes.dll
+DllGetActivationFactory i32(ptr,out:ptr)
+dll coremessaging.dll
+CreateDispatcherQueueController i32(u32,u32,u32,out:ptr)
+
 dll shell32.dll
 # ITaskbarList4.
 MastTaskbar_QueryInterface i32(ptr,ptr,out:ptr)

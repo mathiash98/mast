@@ -147,6 +147,22 @@ static void test_memory() {
     OK(c.ask(m, I_CLOSABLE)); OK(call(c, 6)); IS(call(m, 6, r.to()), CLOSED);
     CHECK(same[99] == 7);
 }
+static const GUID WEAK_SOURCE = { 0x38, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, WEAK = { 0x37, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static void test_weak() {
+    P set; OK(make(L"Windows.Foundation.Collections.PropertySet", set));
+    P source, weak, again, same, u, v; OK(source.ask(set, WEAK_SOURCE)); OK(call(source, 3, weak.to())); OK(call(source, 3, again.to())); CHECK(weak.p == again.p);
+    OK(u.ask(source, IID_IUnknown)); OK(v.ask(set, IID_IUnknown)); CHECK(u.p == v.p);
+    OK(call(weak, 3, &MAP_OBJECT, same.to())); IS(get<UINT32>(same, 7), 0); IS(call(weak, 3, &MAP_STRING, same.to()), E_NOINTERFACE); CHECK(!same.p);
+    IS(u.ask(weak, INSPECTABLE), E_NOINTERFACE); OK(u.ask(weak, WEAK));
+    // It keeps nothing: the object goes with its last own reference, and the weak one then leads to nothing, which is no failure.
+    Handler h; P map; OK(map.ask(set, MAP_OBJECT)); bool there; OK(call(map, 10, (Text)T(L"a"), &h, &there)); IS(h.count, 2);
+    for (P *p : { &source, &u, &v, &map }) { release(p->p); p->p = NULL; }
+    LAST(set); IS(h.count, 1);
+    void *none = (void *)1; OK(call(weak, 3, &IID_IUnknown, &none)); CHECK(!none);
+    // The other way round: the object is asked again after its weak reference went.
+    release(weak.p); weak.p = NULL; LAST(again);
+    OK(make(L"Windows.Foundation.Collections.PropertySet", set)); OK(source.ask(set, WEAK_SOURCE)); OK(call(source, 3, weak.to())); LAST(weak); OK(call(source, 3, weak.to())); OK(call(weak, 3, &IID_IUnknown, u.to())); CHECK(u.p);
+}
 
-static const Test tests[] = { { "classes", test_classes }, { "boxes", test_boxes }, { "arrays", test_arrays }, { "uri", test_uri }, { "maps", test_maps }, { "deferral", test_deferral }, { "memory", test_memory } };
+static const Test tests[] = { { "weak", test_weak }, { "classes", test_classes }, { "boxes", test_boxes }, { "arrays", test_arrays }, { "uri", test_uri }, { "maps", test_maps }, { "deferral", test_deferral }, { "memory", test_memory } };
 MAIN_RT(tests)

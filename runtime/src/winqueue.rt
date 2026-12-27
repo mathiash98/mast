@@ -197,13 +197,12 @@ fn dedicated<S: Sys>(s: &S, apartment: u64, to: u64) -> Answer {
     controller(s, q, to)
 }
 /// The options are a structure of 12 bytes: by its address, or to an ARM64 program's callee in two registers. A 32-bit
-/// program's has them one by one, and gets nothing: see `winclasses`.
+/// program's has them one by one.
 pub fn CreateDispatcherQueueController<S: Sys>(s: &S, a: u64, b: u64, c: u64, d: u64) -> Answer {
-    if s.narrow() { s.want32(d, 0)?; return Ok(E_NOTIMPL); }
-    let to = if s.arm() { c } else { b };
+    let to = if s.narrow() { d } else if s.arm() { c } else { b };
     if to == 0 { return Ok(E_POINTER); }
     s.w64(to, 0)?;
-    let (size, kind, apartment) = if s.arm() { (a & 0xFFFFFFFF, a >> 32, b & 0xFFFFFFFF) } else { (s.r32(a)?, s.r32(a + 4)?, s.r32(a + 8)?) };
+    let (size, kind, apartment) = if s.narrow() { (a & 0xFFFFFFFF, b & 0xFFFFFFFF, c & 0xFFFFFFFF) } else if s.arm() { (a & 0xFFFFFFFF, a >> 32, b & 0xFFFFFFFF) } else { (s.r32(a)?, s.r32(a + 4)?, s.r32(a + 8)?) };
     if size != 12 || apartment > 2 { return Ok(E_INVALIDARG); }
     if kind == 1 { return dedicated(s, apartment, to); }
     if kind != 2 { return Ok(E_INVALIDARG); }

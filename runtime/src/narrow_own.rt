@@ -110,3 +110,47 @@ pub fn WSAStartup<S: Sys>(s: &S, at: u64) -> Answer {
     poke32(p + 390, peek32(wide + 4));
     Ok(0)
 }
+
+// The methods of the Windows Runtime's classes by their places, see `winthin`.
+pub fn MastRt_3<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 3, at) }
+pub fn MastRt_4<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 4, at) }
+pub fn MastRt_5<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 5, at) }
+pub fn MastRt_6<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 6, at) }
+pub fn MastRt_7<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 7, at) }
+pub fn MastRt_8<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 8, at) }
+pub fn MastRt_9<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 9, at) }
+pub fn MastRt_10<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 10, at) }
+pub fn MastRt_11<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 11, at) }
+pub fn MastRt_12<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 12, at) }
+pub fn MastRt_13<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 13, at) }
+pub fn MastRt_14<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 14, at) }
+pub fn MastRt_15<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 15, at) }
+pub fn MastRt_16<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 16, at) }
+pub fn MastRt_17<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 17, at) }
+pub fn MastRt_18<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 18, at) }
+pub fn MastRt_19<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 19, at) }
+pub fn MastRt_20<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 20, at) }
+pub fn MastRt_21<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 21, at) }
+pub fn MastRt_22<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 22, at) }
+pub fn MastRt_23<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 23, at) }
+pub fn MastRt_24<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 24, at) }
+pub fn MastRt_25<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 25, at) }
+pub fn MastRt_26<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 26, at) }
+pub fn MastRt_27<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 27, at) }
+pub fn MastRt_28<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 28, at) }
+pub fn MastRt_29<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 29, at) }
+pub fn MastRt_30<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 30, at) }
+pub fn MastRt_31<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 31, at) }
+pub fn MastRt_32<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 32, at) }
+pub fn MastRt_33<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 33, at) }
+pub fn MastRt_34<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 34, at) }
+pub fn MastRt_35<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 35, at) }
+pub fn MastRt_36<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 36, at) }
+pub fn MastRt_37<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 37, at) }
+pub fn MastRt_38<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 38, at) }
+pub fn MastRt_39<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 39, at) }
+pub fn MastRt_40<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 40, at) }
+pub fn MastRt_41<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 41, at) }
+pub fn MastRt_42<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 42, at) }
+pub fn MastRt_43<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 43, at) }
+pub fn MastRt_44<S: Sys>(s: &S, at: u64) -> Answer { crate::winthin::call(s, 44, at) }

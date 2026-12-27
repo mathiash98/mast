@@ -1022,10 +1022,9 @@ What these programs needed is of use to others too:
 
 ### Windows Runtime classes
 
-`RoGetActivationFactory` finds 33 classes that are Windows' own, in `wintypes.dll`, for x86-64 and ARM64 programs. Games and engines ask
-for them and do without where they aren't there. **For every other class the answer is as before, `REGDB_E_CLASSNOTREG`**, and so it is for
-all of them in a 32-bit program: a method takes its arguments off the stack itself there, which the shared functions behind these
-objects can't do.
+`RoGetActivationFactory` finds 33 classes that are Windows' own, in `wintypes.dll`, for ARM64, x86-64 and 32-bit programs. Games and engines ask
+for them and do without where they aren't there. **For every other class the answer is as before, `REGDB_E_CLASSNOTREG`**. In a 32-bit
+program a method takes its arguments off the stack itself, so `winthin.rt` has the shape of each.
 
 | Namespace | Classes | What to know |
 | --- | --- | --- |
@@ -1051,7 +1050,6 @@ An operation such as `StoreAsync` has ended when the program gets it, and calls 
 - `UIViewSettings` and `SystemMediaTransportControls`. A desktop program gets them through an interface with a window's handle, whose
   identifier is neither in Microsoft's documentation nor in its metadata.
 - Notifications (`ToastNotificationManager`, with `XmlDocument`), files, devices, `HttpClient`, media, composition and XAML.
-- Weak references to these objects: the identifier of `IWeakReferenceSource` isn't published there either.
 
 The identifiers, the order of the methods and their types are from the metadata that Microsoft publishes, `tests/winrt` has them again, and
 what the methods do is from its documentation. `tests/winrt/run.sh` tests every class, `tests/arm/suites.sh winrt` with ARM64 programs.

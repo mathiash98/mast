@@ -10,8 +10,7 @@
 //! method at place 3 and so on. Such a function sees by the vtable where the object starts, there which type it is, and so
 //! which interface was called. So a list of anything is one type, and what it is of only says the identifiers.
 //!
-//! A 32-bit program finds no class here: a method takes its own arguments off the stack there, and one function for a place can't
-//! know how many.
+//! A 32-bit program's calls come here by `winthin`: a method takes its own arguments off the stack there.
 
 use crate::comobj::*;
 use crate::effects::*;
@@ -27,8 +26,10 @@ const ILLEGAL_DELEGATE: u64 = 0x80000018;
 pub const TYPE: u64 = 16;
 pub const KIND: u64 = 0x50;
 pub const OWN: u64 = 0x58;
-/// The most interfaces of one type.
+/// The most interfaces of one type. No type has them all, and the last one's place in the object is the weak reference to it, if
+/// anybody asked for one.
 const MOST: u64 = 8;
+const WEAK: u64 = 0x48;
 /// Where the vtables' block has the starts of this DLL's threads.
 pub const STARTS: u64 = ROOM * MOST;
 
@@ -77,11 +78,22 @@ pub const T_QUEUE: u64 = 42;
 pub const T_QUEUE_CONTROLLER: u64 = 43;
 pub const T_TIMER: u64 = 44;
 pub const T_SHUTDOWN: u64 = 45;
+/// A weak reference to an object.
+pub const T_WEAK: u64 = 46;
 /// The factory of a class has this and its place in `RT_CLASSES` as its type.
 const T_FACTORY: u64 = 64;
 
-/// The interfaces of a type, the default one first.
+/// The interfaces of a type, the default one first, and IWeakReferenceSource at the end. The factories last as long as the process,
+/// so nobody needs a weak reference to one.
 fn parts(t: u64) -> [u64; 8] {
+    let mut p = own_parts(t);
+    if t >= T_FACTORY || t == T_WEAK { return p; }
+    let mut k = 0usize;
+    while p[k] != 0 { k += 1; }
+    p[k] = I_WEAK_SOURCE;
+    p
+}
+fn own_parts(t: u64) -> [u64; 8] {
     if t >= T_FACTORY { let c = RT_CLASSES[(t - T_FACTORY) as usize]; return [I_FACTORY, c.1, c.2, c.3, 0, 0, 0, 0]; }
     match t {
         T_VIEW => [I_VIEW, I_ITERABLE, 0, 0, 0, 0, 0, 0],
@@ -128,6 +140,7 @@ fn parts(t: u64) -> [u64; 8] {
         T_QUEUE_CONTROLLER => [I_QUEUE_CONTROLLER, 0, 0, 0, 0, 0, 0, 0],
         T_TIMER => [I_TIMER, 0, 0, 0, 0, 0, 0, 0],
         T_SHUTDOWN => [I_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0],
+        T_WEAK => [I_WEAK, 0, 0, 0, 0, 0, 0, 0],
         _ => [0, 0, 0, 0, 0, 0, 0, 0],
     }
 }
@@ -219,6 +232,7 @@ fn name<S: Sys>(s: &S, o: u64) -> Wide {
 /// The identifier of one of an object's interfaces.
 fn iid_of(o: u64, i: u64) -> (u64, u64) {
     if i < I_GENERIC { return IIDS[(i - 1) as usize]; }
+    if i >= I_WEAK_SOURCE { return (if i == I_WEAK { 0x37 } else { 0x38 }, C0); }
     let e = peek(o + KIND);
     let t = peek(o + TYPE);
     // What a map goes through is its pairs.
@@ -240,8 +254,9 @@ fn iid_of(o: u64, i: u64) -> (u64, u64) {
 pub fn part_place(class: u64) -> u64 { if class == WRT { 0 } else { TYPE + 8 * (class - WRT) } }
 /// Which class an object gives for an IID. IInspectable is AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90.
 pub fn offers(o: u64, iid: (u64, u64)) -> u64 {
-    if iid == (0x4C6AB12DAF86E2E0, 0x901E1065AAD75A9C) || iid == crate::marshal::IAGILEOBJECT { return WRT; }
-    let p = parts(peek(o + TYPE));
+    let t = peek(o + TYPE);
+    if (iid == (0x4C6AB12DAF86E2E0, 0x901E1065AAD75A9C) && t != T_WEAK) || iid == crate::marshal::IAGILEOBJECT { return WRT; }
+    let p = parts(t);
     let mut k = 0u64;
     while k < MOST && p[k as usize] != 0 {
         if iid_of(o, p[k as usize]) == iid { return WRT + k; }
@@ -252,7 +267,10 @@ pub fn offers(o: u64, iid: (u64, u64)) -> u64 {
 /// What an object lets go of with its last reference.
 pub fn gone<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
     let t = peek(o + TYPE);
+    // First, as what follows may call the program: a weak reference to it leads to nothing from now on.
+    if peek(o + WEAK) != 0 { poke(peek(o + WEAK) + R_TARGET, 0); poke(o + WEAK, 0); }
     match t {
+        T_WEAK => if peek(o + R_TARGET) != 0 { poke(peek(o + R_TARGET) + WEAK, 0); },
         T_VIEW | T_DECODER => drop_items(s, o)?,
         T_ITERATOR => { release(s, peek(o + IT_LIST))?; }
         T_ASYNC | T_ASYNC_PROGRESS => { let e = peek(o + KIND); release(s, peek(o + O_DONE))?; release(s, peek(o + O_PROGRESS))?; if e == A_READ { release(s, peek(o + O_RESULT))?; } }
@@ -328,7 +346,6 @@ pub fn factory<S: Sys>(s: &S, class: Wide) -> u64 {
 pub fn DllGetActivationFactory<S: Sys>(s: &S, class: u64, to: u64) -> Answer {
     if to == 0 { return Ok(E_INVALIDARG); }
     s.wp(to, 0)?;
-    if s.narrow() { return Ok(NOT_AVAILABLE); }
     let w = text(s, class)?;
     let f = factory(s, w);
     if f == 0 { return Ok(NOT_AVAILABLE); }
@@ -374,14 +391,20 @@ pub fn real<S: Sys>(s: &S, place: u64, n: u64) -> u64 { if s.arm() { s.t(A_V + 1
 
 // The methods.
 
-/// One method of any object: the pointer that it was called with, the method's place, and its arguments.
-fn method<S: Sys>(s: &S, slot: u64, p: u64, a: &[u64]) -> Answer {
+/// The object and the interface that a pointer is of, if it is an object of a class here.
+pub fn called<S: Sys>(s: &S, p: u64) -> Result<Option<(u64, u64)>, Fault> {
     let class = class_of(s, p)?;
-    if class < WRT || class >= WRT + MOST { return Ok(E_UNEXPECTED); }
+    if class < WRT || class >= WRT + MOST { return Ok(None); }
     let o = p - part_place(class);
+    Ok(Some((o, parts(peek(o + TYPE))[(class - WRT) as usize])))
+}
+/// One method of any object: the pointer that it was called with, the method's place, and its arguments.
+pub fn method<S: Sys>(s: &S, slot: u64, p: u64, a: &[u64]) -> Answer {
+    let Some((o, i)) = called(s, p)? else { return Ok(E_UNEXPECTED); };
     let t = peek(o + TYPE);
-    let i = parts(t)[(class - WRT) as usize];
     if i == I_BUFFER_BYTES || i == I_MEMORY_BYTES { return crate::winstreams::bytes_of(s, o, i, slot, a); }
+    if i == I_WEAK_SOURCE { return if slot == 3 { weak_of(s, o, a[0]) } else { Ok(E_NOTIMPL) }; }
+    if i == I_WEAK { return if slot == 3 { resolved(s, o, a[0], a[1]) } else { Ok(E_NOTIMPL) }; }
     match slot {
         3 => return iids(s, o, a[0], a[1]),
         4 => { let w = name(s, o); return give_text(s, a[0], w); }
@@ -409,7 +432,7 @@ fn iids<S: Sys>(s: &S, o: u64, count: u64, to: u64) -> Answer {
     if count == 0 || to == 0 { return Ok(E_POINTER); }
     let p = parts(peek(o + TYPE));
     let mut n = 0u64;
-    while n < MOST && p[n as usize] != 0 { n += 1; }
+    while n < MOST && p[n as usize] != 0 && p[n as usize] != I_WEAK_SOURCE { n += 1; }
     let r = room(s, 16 * n);
     if r == 0 { return Ok(E_OUTOFMEMORY); }
     let mut k = 0u64;
@@ -419,12 +442,32 @@ fn iids<S: Sys>(s: &S, o: u64, count: u64, to: u64) -> Answer {
     Ok(S_OK)
 }
 
+// Weak references: an object has one at most, which everybody who asks shares, and each knows of the other as long as both are there.
+
+const R_TARGET: u64 = 0x58;
+/// IWeakReferenceSource::GetWeakReference.
+fn weak_of<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let old = peek(o + WEAK);
+    if old != 0 { add_ref(s, old)?; return give64(s, to, old); }
+    let w = made(s, T_WEAK, 0, 0x60);
+    if w != 0 { poke(w + R_TARGET, o); poke(o + WEAK, w); }
+    give_object(s, to, w)
+}
+/// IWeakReference::Resolve: an object that has gone is no failure, and gives no pointer.
+fn resolved<S: Sys>(s: &S, w: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 || iid == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let o = peek(w + R_TARGET);
+    if o == 0 { Ok(S_OK) } else { query_at(s, o, iid, to) }
+}
+
 // Lists. They don't change, and what they are of is 8 bytes: an HSTRING or an object, each with a reference.
 
 pub const V_COUNT: u64 = 0x58;
 pub const V_ITEMS: u64 = 0x60;
 pub const V_SIZE: u64 = 0x68;
-const IT_LIST: u64 = 0x58;
+pub const IT_LIST: u64 = 0x58;
 const IT_AT: u64 = 0x60;
 
 /// A list with room for what `set_item` puts there. 0 without memory.
