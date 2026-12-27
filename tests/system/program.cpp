@@ -1662,6 +1662,7 @@ static DWORD WINAPI listens(void *ready) {
 static void CALLBACK old_timer(HWND, UINT, UINT_PTR, DWORD) { old_ones++; }
 static void CALLBACK busy_timer(HWND, UINT, UINT_PTR, DWORD) { busy_ones++; Sleep(15); }
 static SIZE_T in_use() { PROCESS_MEMORY_COUNTERS c = { sizeof c }; GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c); return c.PagefileUsage; }
+static DWORD WINAPI opens(void *) { return OpenClipboard(NULL); }
 static void messages() {
     WNDCLASSW c = {};
     c.lpfnWndProc = listener; c.hInstance = GetModuleHandleW(NULL); c.lpszClassName = L"MastListener";
@@ -1728,7 +1729,7 @@ static void messages() {
     SIZE_T before = in_use();
     for (int i = 0; i < 60000; i++) SendMessageW(over_there, WM_APP, 0, 0);
     SIZE_T after = in_use();
-    CHECK(after < before + 8 * 1024 * 1024);
+    CHECK(after < before + 640 * 1024);
     // To all windows without waiting for a thread that is busy, and with a text of the sender's that it changes at once.
     PostMessageW(over_there, WM_APP + 2, 0, 0);
     Sleep(50);
@@ -1758,6 +1759,15 @@ static void messages() {
         neighbour = NULL;
         for (HWND x : w) if (IsWindow(x)) DestroyWindow(x);
     }
+    // A thread that ends with the clipboard open leaves it to the others.
+    t = CreateThread(NULL, 0, opens, NULL, 0, NULL);
+    IS(WaitForSingleObject(t, 10000), WAIT_OBJECT_0);
+    DWORD opened = 0;
+    CHECK(GetExitCodeThread(t, &opened) && opened == TRUE);
+    CHECK(OpenClipboard(h)); IS(GetOpenClipboardWindow(), h); CHECK(CloseClipboard());
+    HWND brief = lonely(L"MastListener");
+    CHECK(OpenClipboard(brief)); DestroyWindow(brief); IS(GetOpenClipboardWindow(), NULL); CHECK(CloseClipboard());
+    CloseHandle(t);
     // Two modules have a class of the same name.
     HINSTANCE me = c.hInstance, dll = GetModuleHandleW(L"kernel32.dll");
     WNDCLASSW d = {}, got;
@@ -1784,6 +1794,72 @@ static void messages() {
     CHECK(UnregisterClassW(L"MastForAll", me)); CHECK(UnregisterClassW(L"MastListener", me));
 }
 
+// What a program sets for the system it finds again, and nothing is said to be there that wasn't written. The display's configuration.
+static void settings() {
+    int mouse[3] = { -1, -1, -1 };
+    CHECK(SystemParametersInfoW(SPI_GETMOUSE, 0, mouse, 0)); CHECK(mouse[0] >= 0 && mouse[1] >= 0 && mouse[2] >= 0);
+    int raw[3] = { 0, 0, 0 }, back[3] = { 9, 9, 9 };
+    CHECK(SystemParametersInfoW(SPI_SETMOUSE, 0, raw, 0)); CHECK(SystemParametersInfoW(SPI_GETMOUSE, 0, back, 0)); CHECK(!memcmp(raw, back, sizeof raw));
+    CHECK(SystemParametersInfoW(SPI_SETMOUSE, 0, mouse, 0));
+    int speed = 0;
+    CHECK(SystemParametersInfoW(SPI_GETMOUSESPEED, 0, &speed, 0)); IS(speed, 10);
+    CHECK(SystemParametersInfoW(SPI_SETMOUSESPEED, 0, (void *)(INT_PTR)4, 0)); CHECK(SystemParametersInfoA(SPI_GETMOUSESPEED, 0, &speed, 0)); IS(speed, 4);
+    FAILS(SystemParametersInfoW(SPI_SETMOUSESPEED, 0, (void *)(INT_PTR)21, 0), ERROR_INVALID_PARAMETER);
+    IS(GetDoubleClickTime(), 500);
+    CHECK(SetDoubleClickTime(300)); IS(GetDoubleClickTime(), 300);
+    CHECK(SystemParametersInfoW(SPI_SETDOUBLECLICKTIME, 9000, NULL, 0)); IS(GetDoubleClickTime(), 5000);
+    CHECK(SetDoubleClickTime(0)); IS(GetDoubleClickTime(), 500);
+    // Games switch these keys off and put them back as they were.
+    STICKYKEYS sticky = { sizeof sticky, 0xAAAAAAAA }, off = { sizeof off, 0 }, now = { sizeof now, 0xAAAAAAAA };
+    CHECK(SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof sticky, &sticky, 0)); IS(sticky.dwFlags & SKF_STICKYKEYSON, 0);
+    CHECK(SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof off, &off, 0)); CHECK(SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof now, &now, 0)); IS(now.dwFlags, 0);
+    CHECK(SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof sticky, &sticky, 0));
+    FILTERKEYS filter = { sizeof filter, 0xAAAAAAAA, 7, 7, 7, 7 };
+    CHECK(SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof filter, &filter, 0)); IS(filter.dwFlags & FKF_FILTERKEYSON, 0);
+    TOGGLEKEYS toggle = { sizeof toggle, 0xAAAAAAAA };
+    CHECK(SystemParametersInfoW(SPI_GETTOGGLEKEYS, sizeof toggle, &toggle, 0)); IS(toggle.dwFlags & TKF_TOGGLEKEYSON, 0);
+    toggle.cbSize = 4; FAILS(SystemParametersInfoW(SPI_GETTOGGLEKEYS, 4, &toggle, 0), ERROR_INVALID_PARAMETER);
+    int some[8] = { 77 };
+    FAILS(SystemParametersInfoW(0x2FFE, 0, some, 0), ERROR_INVALID_PARAMETER); FAILS(SystemParametersInfoW(0x7777, 0, some, 0), ERROR_INVALID_PARAMETER); IS(some[0], 77);
+    IS(GetSystemMetrics(SM_CONVERTIBLESLATEMODE), 1);
+    // When somebody last did something: never later than now, and what the program sends counts.
+    LASTINPUTINFO last = { sizeof last, 0 };
+    CHECK(GetLastInputInfo(&last)); CHECK((int)(GetTickCount() - last.dwTime) >= -20);
+    Sleep(200);
+    DWORD before = GetTickCount();
+    keybd_event(VK_F13, 0, 0, 0); keybd_event(VK_F13, 0, KEYEVENTF_KEYUP, 0);
+    CHECK(GetLastInputInfo(&last)); CHECK((int)(last.dwTime - before) >= -20);
+    last.cbSize = 4; CHECK(!GetLastInputInfo(&last));
+
+    UINT32 paths = 0, modes = 0;
+    IS(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes), ERROR_SUCCESS);
+    IS(GetDisplayConfigBufferSizes(0, &paths, &modes), ERROR_INVALID_PARAMETER);
+    CHECK(paths > 0 && modes == 2 * paths);
+    std::vector<DISPLAYCONFIG_PATH_INFO> p(paths); std::vector<DISPLAYCONFIG_MODE_INFO> q(modes);
+    DISPLAYCONFIG_TOPOLOGY_ID topology = (DISPLAYCONFIG_TOPOLOGY_ID)0;
+    IS(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, p.data(), &modes, q.data(), &topology), ERROR_INVALID_PARAMETER);
+    IS(QueryDisplayConfig(QDC_DATABASE_CURRENT, &paths, p.data(), &modes, q.data(), NULL), ERROR_INVALID_PARAMETER);
+    IS(QueryDisplayConfig(QDC_DATABASE_CURRENT, &paths, p.data(), &modes, q.data(), &topology), ERROR_SUCCESS); CHECK(topology != 0);
+    IS(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, p.data(), &modes, q.data(), NULL), ERROR_SUCCESS);
+    auto &signal = q[p[0].targetInfo.modeInfoIdx].targetMode.targetVideoSignalInfo;
+    DISPLAYCONFIG_TARGET_PREFERRED_MODE best = {};
+    best.header = { DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE, sizeof best, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    IS(DisplayConfigGetDeviceInfo(&best.header), ERROR_SUCCESS);
+    auto &b = best.targetMode.targetVideoSignalInfo;
+    IS(b.activeSize.cx, best.width); IS(b.activeSize.cy, best.height); CHECK(best.width >= 640 && best.height >= 480);
+    CHECK(b.vSyncFreq.Denominator == 1 && b.vSyncFreq.Numerator >= 24 && b.vSyncFreq.Numerator <= 1000);
+    IS(b.pixelRate, (UINT64)best.width * best.height * b.vSyncFreq.Numerator); IS(b.scanLineOrdering, signal.scanLineOrdering);
+    best.header.size = 40; IS(DisplayConfigGetDeviceInfo(&best.header), ERROR_INSUFFICIENT_BUFFER);
+    // Nobody can switch the display's advanced color from here, which is said.
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color = {};
+    color.header = { DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof color, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    IS(DisplayConfigGetDeviceInfo(&color.header), ERROR_SUCCESS);
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE set = {};
+    set.header = { DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, sizeof set, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    set.enableAdvancedColor = !color.advancedColorEnabled; IS(DisplayConfigSetDeviceInfo(&set.header), ERROR_NOT_SUPPORTED);
+    set.enableAdvancedColor = color.advancedColorEnabled; IS(DisplayConfigSetDeviceInfo(&set.header), ERROR_SUCCESS);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     char t[MAX_PATH];
@@ -1797,7 +1873,7 @@ int main(int argc, char **argv) {
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
-        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "messages", messages },
+        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "messages", messages }, { "settings", settings },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;
