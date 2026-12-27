@@ -34,8 +34,8 @@ one() { # NAME BRIDGE PROGRAM TITLE CHECKS [ARGUMENTS...]
   MAST_INPUT_SCRIPT="$out/$name.script" timeout 120 "$mast" run ${MAST_RUN_OPTIONS:-} "$program" "$@" > "$out/$name.txt" 2>&1 & local run=$!
   # What draws with these is a game, whose windows belong to the helper that Game Mode knows. Others may still translate for
   # programs that ran before.
-  local helper=none i
-  for i in 1 2 3 4 5 6 7 8; do sleep 0.5; helper=$(for p in $(pgrep -x mast-host); do ps -o args= -p "$p" | grep -qF "$program" || continue; lsof -a -p "$p" -d txt -Fn 2>/dev/null; done | grep -F "$framework/" | grep -o "mast-host[a-z-]*\.app" | head -1 || true); [ -z "$helper" ] || break; done
+  local helper=none i real; real=$(cd "$(dirname "$program")" && pwd -P)/$(basename "$program")
+  for i in 1 2 3 4 5 6 7 8; do sleep 0.5; helper=$(for p in $(pgrep -x mast-host); do ps -o args= -p "$p" | grep -qF -e "$program" -e "$real" || continue; lsof -a -p "$p" -d txt -Fn 2>/dev/null; done | grep -F "$framework/" | grep -o "mast-host[a-z-]*\.app" | head -1 || true); [ -z "$helper" ] || break; done
   wait $run || code=$?
   # The Direct3D 8 program loads its DLL while it runs, so nothing says beforehand that it is one.
   if [ "$checks" != picture ] && [[ $name != dxvk-d3d8* ]] && [ "$helper" != mast-host-game.app ]; then echo "  it ran in '$helper', not in mast-host-game.app"; code=${code/#0/1}; fi

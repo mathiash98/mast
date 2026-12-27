@@ -110,3 +110,13 @@ regsvr=3
 regsvr=0
 regsvr=0
 rundll=0
+--- dxdiag
+dxdiag=0
+Processor ok
+Available OS Memory ok
+DirectX Version ok
+Dedicated Memory ok
+Current Mode ok
+Driver Version ok
+
+---------- DX.TXT: 1

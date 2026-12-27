@@ -4184,6 +4184,7 @@ mast_theme_DwmTetherContact runtime::api::theme_DwmTetherContact iiii>i
 mast_theme_DwmRenderGesture runtime::api::theme_DwmRenderGesture iiiii>i
 mast_theme_DwmUnregisterThumbnail runtime::api::theme_DwmUnregisterThumbnail ii>i
 mast_theme_DwmUpdateThumbnailProperties runtime::api::theme_DwmUpdateThumbnailProperties iii>i
+mast_tools_DxdiagStart runtime::api::tools_DxdiagStart ii>i
 mast_mfdevice_DXVA2CreateDirect3DDeviceManager9 runtime::api::mfdevice_DXVA2CreateDirect3DDeviceManager9 iii>i
 mast_mfdevice_DXVA2CreateVideoService runtime::api::mfdevice_DXVA2CreateVideoService iiii>i
 mast_mfdevice_MastDxva_ResetDevice runtime::api::mfdevice_MastDxva_ResetDevice iiii>i

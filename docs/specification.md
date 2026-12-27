@@ -1198,7 +1198,7 @@ through without a question, with exit code 0, in both widths where they have bot
 | --- | --- |
 | `inf.rt`, `infrun.rt`, `advpack.rt` | INF files: reading, file queues, registry, services, `rundll32 advpack.dll,LaunchINFSection` |
 | `fusion.rt` | The .NET assembly cache in `C:\Windows\assembly`. Mono finds what is in it through `MONO_GAC_PREFIX`, after its own assemblies |
-| `tools.rt`, `filetools.rt`, `regtools.rt` | `regsvr32`, `rundll32`, `reg`, `regedit`, `sc`, `net`, `netsh`, `timeout`, `choice`, `ping`, `tasklist`, `whoami`, `hostname`, `chcp`, `where`, `xcopy`, `attrib`, `find`, `findstr` |
+| `tools.rt`, `filetools.rt`, `regtools.rt` | `regsvr32`, `rundll32`, `reg`, `regedit`, `sc`, `net`, `netsh`, `timeout`, `choice`, `ping`, `tasklist`, `whoami`, `hostname`, `dxdiag /t`, `chcp`, `where`, `xcopy`, `attrib`, `find`, `findstr` |
 
 Mast's own DLLs stay in front of installed ones of the same name, so a setup can't put Microsoft's XInput or XAudio in their
 place. What Mast doesn't have, such as d3dx9, is the installed one. The Visual C++ runtimes are the exception: an installed one

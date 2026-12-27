@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Programs of Windows that installers, games and batch files start, by Microsoft's pages on its commands: regsvr32, rundll32,
-//! sc, net, netsh, timeout, choice, ping, tasklist, whoami, hostname and chcp. Those for the registry are in regtools.rt, those
+//! sc, net, netsh, timeout, choice, ping, tasklist, whoami, hostname, chcp and dxdiag. Those for the registry are in regtools.rt, those
 //! for files and text in filetools.rt. As with cmd.exe an image has only an entry point, and the runtime is the program.
 
 use crate::comobj::call_as;
@@ -12,7 +12,8 @@ use crate::k_files as files;
 use crate::k_memory::{free_guest, guest_narrow, guest_wide};
 use crate::msi_db::NOTHING;
 use crate::msi_main::{command_line, word};
-use crate::own::{Buffer, Wide, ascii, keep_wide, scratch};
+use crate::own::{Buffer, Wide, ascii, fill, keep_wide, scratch};
+use crate::registry;
 use crate::services;
 use crate::shellapi::{guest_alloc, guest_free, join};
 use crate::state::*;
@@ -560,5 +561,103 @@ pub fn ChcpStart<S: Sys>(s: &S, _peb: u64) -> Answer {
     let mut b = Buffer::new(s);
     b.ascii(b"Active code page: "); b.number(page, true); b.ascii(b"\r\n");
     print(s, 1, b.done());
+    crate::process::exit(s, 0)
+}
+
+/// A value of the registry as text, or a number's MB, or nothing.
+fn told<S: Sys>(s: &S, key: &[u8], name: &[u8], megabytes: bool) -> Wide {
+    let Ok(k) = registry::open(s, 0, ascii(s, key)) else { return NOTHING; };
+    let Ok(v) = registry::get(k, ascii(s, name)) else { return NOTHING; };
+    let (at, size) = (peek(v + registry::DATA), peek(v + registry::SIZE));
+    let mut b = Buffer::new(s);
+    if megabytes { if size == 8 { b.number(peek(at) >> 20, true); } } else { b.wide(Wide { at, count: size / 2 }.trim()); }
+    b.done()
+}
+/// What dxdiag.exe knows, in the form of its text file: a heading for each part, and in each line a name, a colon and what it is. Engines
+/// look for the names, as Unreal's hardware survey does.
+fn dxdiag<S: Sys>(s: &S) -> Result<Wide, Fault> {
+    let mut b = Buffer::new(s);
+    let head = |b: &mut Buffer<S>, t: &[u8]| { let rule = |b: &mut Buffer<S>| { for _ in 0..t.len() { b.ascii(b"-"); } b.ascii(b"\r\n"); }; rule(b); b.ascii(t); b.ascii(b"\r\n"); rule(b); };
+    let line = |b: &mut Buffer<S>, width: u64, name: &[u8], w: Wide| { for _ in name.len() as u64..width { b.unit(32); } b.ascii(name); b.ascii(b": "); b.wide(w); b.ascii(b"\r\n"); };
+    let g = guest_alloc(s, 1024);
+    head(&mut b, b"System Information");
+    crate::k_text::GetLocalTime(s, g)?;
+    let mut t = Buffer::new(s);
+    // SYSTEMTIME: year, month, weekday, day, hour, minute, second.
+    let two = |t: &mut Buffer<S>, n: u64| { t.unit(48 + n / 10 % 10); t.unit(48 + n % 10); };
+    t.number(s.r16(g + 2)?, true); t.ascii(b"/"); t.number(s.r16(g + 6)?, true); t.ascii(b"/"); t.number(s.r16(g)?, true); t.ascii(b", ");
+    two(&mut t, s.r16(g + 8)?); t.ascii(b":"); two(&mut t, s.r16(g + 10)?); t.ascii(b":"); two(&mut t, s.r16(g + 12)?);
+    line(&mut b, 25, b"Time of this report", t.done());
+    line(&mut b, 25, b"Machine name", computer(s)?);
+    let version: &[u8] = b"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion";
+    let mut t = Buffer::new(s);
+    t.wide(told(s, version, b"ProductName", false)); t.ascii(b" 64-bit (10.0, Build "); t.wide(told(s, version, b"CurrentBuild", false)); t.ascii(b")");
+    line(&mut b, 25, b"Operating System", t.done());
+    let model: &[u8] = b"\\Registry\\Machine\\Hardware\\Description\\System\\BIOS";
+    line(&mut b, 25, b"System Manufacturer", told(s, model, b"SystemManufacturer", false));
+    line(&mut b, 25, b"System Model", told(s, model, b"SystemProductName", false));
+    let mut t = Buffer::new(s);
+    t.wide(told(s, b"\\Registry\\Machine\\Hardware\\Description\\System\\CentralProcessor\\0", b"ProcessorNameString", false)); t.ascii(b" ("); t.number(s.processors(), true); t.ascii(b" CPUs)");
+    line(&mut b, 25, b"Processor", t.done());
+    let mut t = Buffer::new(s);
+    t.number(s.memory() >> 20, true); t.ascii(b"MB RAM");
+    let all = t.done();
+    line(&mut b, 25, b"Memory", all);
+    line(&mut b, 25, b"Available OS Memory", all);
+    line(&mut b, 25, b"Windows Dir", ascii(s, b"C:\\Windows"));
+    line(&mut b, 25, b"DirectX Version", ascii(s, b"DirectX 12"));
+    b.ascii(b"\r\n");
+    head(&mut b, b"Display Devices");
+    let card: &[u8] = b"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000";
+    let mut n = 0u64;
+    loop {
+        // DISPLAY_DEVICEW and DEVMODEW, each with its size first.
+        fill(s.span(g, 1024, WRITE)?, 0, 1024);
+        s.w32(g, 840)?;
+        if crate::monitors::EnumDisplayDevicesW(s, 0, n, g, 0)? == 0 { break; }
+        let (name, what) = (keep_wide(s.wide(g + 4)?), keep_wide(s.wide(g + 68)?));
+        let device = guest_wide(s, name)?;
+        fill(s.span(g, 1024, WRITE)?, 0, 1024);
+        s.w16(g + 68, 220)?;
+        let there = crate::display::EnumDisplaySettingsW(s, device, 0xFFFFFFFF, g)? != 0;
+        free_guest(s, device);
+        line(&mut b, 21, b"Card name", what);
+        line(&mut b, 21, b"Manufacturer", told(s, card, b"ProviderName", false));
+        line(&mut b, 21, b"Chip type", told(s, card, b"HardwareInformation.ChipType", false));
+        line(&mut b, 21, b"DAC type", told(s, card, b"HardwareInformation.DacType", false));
+        let mut t = Buffer::new(s);
+        t.wide(told(s, card, b"HardwareInformation.qwMemorySize", true)); t.ascii(b" MB");
+        let own = t.done();
+        line(&mut b, 21, b"Display Memory", own);
+        line(&mut b, 21, b"Dedicated Memory", own);
+        let mut t = Buffer::new(s);
+        if there { t.number(s.r32(g + 172)?, true); t.ascii(b" x "); t.number(s.r32(g + 176)?, true); t.ascii(b" ("); t.number(s.r32(g + 168)?, true); t.ascii(b" bit) ("); t.number(s.r32(g + 184)?, true); t.ascii(b"Hz)"); }
+        line(&mut b, 21, b"Current Mode", t.done());
+        line(&mut b, 21, b"Driver Version", told(s, card, b"DriverVersion", false));
+        line(&mut b, 21, b"Driver Date/Size", told(s, card, b"DriverDate", false));
+        b.ascii(b"\r\n");
+        n += 1;
+    }
+    guest_free(s, g);
+    Ok(b.done())
+}
+/// dxdiag.exe: with /t and a name it writes what it knows to that file, and else shows it. /whql, /dontskip and /64bit change nothing here.
+/// Partial: /x, the same as XML, writes nothing, and there are neither the parts for sound, input and drives nor tests.
+pub fn DxdiagStart<S: Sys>(s: &S, _peb: u64) -> Answer {
+    let a = words(s);
+    let w = dxdiag(s)?;
+    let mut i = 0u64;
+    while i < a.n {
+        let word = a.get(i);
+        i += 1;
+        if is(word, b"/x") { return end(s, 2, b"dxdiag: Mast writes no XML.\r\n", 1); }
+        if !begins(word, b"/t") { continue; }
+        // The name may stand right behind the letter.
+        let name = if word.count > 2 { word.from(2) } else { a.get(i) };
+        if name.count == 0 { return crate::process::exit(s, 1); }
+        let (at, size, _) = text::narrow(s, text::UTF8, w, 63);
+        return crate::process::exit(s, if crate::msi_db::write_file(s, crate::path::full(s, name), at, size) { 0 } else { 1 });
+    }
+    message(s, b"DirectX Diagnostic Tool", w, 0)?;
     crate::process::exit(s, 0)
 }

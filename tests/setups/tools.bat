@@ -68,3 +68,13 @@ regsvr32 /s C:\Windows\SysWOW64\ole32.dll
 echo regsvr=%errorlevel%
 rundll32 user32.dll,MessageBeep
 echo rundll=%errorlevel%
+echo --- dxdiag
+dxdiag /whql:off /t dx.txt
+echo dxdiag=%errorlevel%
+findstr /r /c:"^ *Processor: ..*" dx.txt >nul && echo Processor ok
+findstr /r /c:"^ *Available OS Memory: [0-9][0-9]*MB RAM" dx.txt >nul && echo Available OS Memory ok
+findstr /r /c:"^ *DirectX Version: DirectX 12" dx.txt >nul && echo DirectX Version ok
+findstr /r /c:"^ *Dedicated Memory: [0-9][0-9]* MB" dx.txt >nul && echo Dedicated Memory ok
+findstr /r /c:"^ *Current Mode: [0-9][0-9]* x [0-9][0-9]* " dx.txt >nul && echo Current Mode ok
+findstr /r /c:"^ *Driver Version: [0-9]" dx.txt >nul && echo Driver Version ok
+find /c "Display Devices" dx.txt

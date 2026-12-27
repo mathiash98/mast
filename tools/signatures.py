@@ -476,7 +476,7 @@ def image(library, code, place=None, tables32=None, arm=False, libraries=None):
 
 def subsystem(name):
     """What a program of the system is: one with windows 2, or one for the console 3."""
-    return 2 if name in ('regsvr32.exe', 'rundll32.exe', 'regedit.exe') else 3
+    return 2 if name in ('regsvr32.exe', 'rundll32.exe', 'regedit.exe', 'dxdiag.exe') else 3
 
 
 def narrowed(library, code):
