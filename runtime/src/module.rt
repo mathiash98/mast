@@ -37,7 +37,11 @@ pub const ENGINE: u64 = 112;
 /// Its file on the Mac: the number and the volume, or 0.
 const FILE_ID: u64 = 128;
 const FILE_VOLUME: u64 = 136;
-const RECORD: u64 = 144;
+/// Where a C runtime of Mast's has its malloc, and the eight bytes that it began with before any code of the program's ran, then
+/// the same of its free, see `crt::given`. 0 in every other module.
+pub const MALLOC: u64 = 144;
+pub const FREE: u64 = 160;
+const RECORD: u64 = 176;
 const MOST: u64 = 1024;
 
 const STARTED: u64 = 1;
@@ -526,6 +530,10 @@ fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, 
         }
     };
     poke(m + REFERENCES, 1);
+    if peek(m + STATE) & SYSTEM != 0 && (name(m).is(b"ucrtbase.dll") || name(m).is(b"msvcrt.dll")) {
+        let (get, free) = (own(s, m, b"malloc"), own(s, m, b"free"));
+        if get != 0 && free != 0 { poke(m + MALLOC, get); poke(m + MALLOC + 8, peek(get)); poke(m + FREE, free); poke(m + FREE + 8, peek(free)); }
+    }
     match bind(s, m, depth + 1) {
         Ok(()) => Ok(m),
         Err(e) => { drop(s, m); Err(e) }

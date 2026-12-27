@@ -582,7 +582,7 @@ pub fn _tempnam<S: Sys>(s: &S, folder: u64, prefix: u64) -> Answer {
         b.wide(front);
         b.number(s.id() * 100 + n, true);
         let w = b.done();
-        if crate::k_files::found(s, w).is_err() { return crate::k_memory::guest_narrow(s, w); }
+        if crate::k_files::found(s, w).is_err() { return crt_io::give_path(s, w, 0, 0, 1); }
         n += 1;
         if n > 0x7FFF { return Ok(0); }
     }

@@ -4,6 +4,7 @@
 // tests/narrow/crt.c: the C runtime as 32-bit and 64-bit programs see it: tables of pointers, structures, whole numbers of 64
 // bits, times, real results and streams. tests/narrow/crt.sh builds it for each runtime, and it always prints crt.txt.
 #include <ctype.h>
+#include <direct.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -477,6 +478,68 @@ static void threads(void) {
     done("threads");
 }
 
+// A program that puts an allocator of its own into the runtime's malloc and free, as mimalloc does, gets from it all that it will free.
+static char pool[1 << 16];
+static size_t used;
+static int strangers;
+static void *own_malloc(size_t n) { void *p = pool + used; used += (n + 31) & ~(size_t)15; return p; }
+static void own_free(void *p) { if (p && ((char *)p < pool || (char *)p >= pool + sizeof pool)) strangers++; }
+static BYTE code[2][16];
+static void patch(HMODULE m, const char *name, void *to, int i) {
+    BYTE *p = (BYTE *)(void *)GetProcAddress(m, name), jump[16] = {0xFF, 0x25};        // jmp [the address behind it]
+    DWORD old;
+#ifdef _WIN64
+    int behind = 0;
+#else
+    int behind = (int)(p + 6);
+#endif
+    memcpy(jump + 2, &behind, 4);
+    memcpy(jump + 6, &to, sizeof to);
+    VirtualProtect(p, 16, PAGE_EXECUTE_READWRITE, &old);
+    if (to) { memcpy(code[i], p, 16); memcpy(p, jump, 16); } else memcpy(p, code[i], 16);
+    VirtualProtect(p, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 16);
+}
+static int own(const void *p) { return (const char *)p >= pool && (const char *)p < pool + sizeof pool; }
+typedef int (__cdecl *Exit)(void);
+typedef Exit (__cdecl *AddExit)(Exit, Exit **, Exit **);
+static void allocator(void) {
+    HMODULE m = GetModuleHandleA(strcmp(RUNTIME, "ucrt.dll") ? RUNTIME : "ucrtbase.dll");
+    patch(m, "malloc", own_malloc, 0);
+    patch(m, "free", own_free, 1);
+    void *p = malloc(10);
+    CHECK(own(p));
+    char *a = _strdup("hello"), *b = _fullpath(0, "x.txt", 0), *c = _getcwd(0, 0), *d = _getdcwd(0, 0, 10), *e = _tempnam("C:\\", "x");
+    CHECK(own(a) && !strcmp(a, "hello") && own(b) && strstr(b, "\\x.txt") && own(c) && own(d) && !strcmp(c, d) && own(e));
+    wchar_t *f = _wcsdup(L"wide"), *g = _wfullpath(0, L"x.txt", 0), *h = _wgetcwd(0, 0), *i = _wgetdcwd(0, 0, 10);
+    CHECK(own(f) && !wcscmp(f, L"wide") && own(g) && wcsstr(g, L"\\x.txt") && own(h) && own(i) && !wcscmp(h, i));
+#ifdef SECURE
+    char *v = 0;
+    wchar_t *w = 0;
+    size_t n = 0;
+    CHECK(_dupenv_s(&v, &n, "PATH") == 0 && own(v) && strlen(v) + 1 == n);
+    CHECK(_wdupenv_s(&w, &n, L"PATH") == 0 && own(w) && wcslen(w) + 1 == n);
+#endif
+    const char *texts[] = {"_Getdays", "_Getmonths", "_Gettnames"};
+    for (int k = 0; k < 3; k++) { void *(__cdecl *get)(void) = (void *)GetProcAddress(m, texts[k]); CHECK(!get || own(get())); }
+    // A DLL's own table of functions for its end, which it made with malloc.
+    AddExit add = (void *)GetProcAddress(m, "__dllonexit");
+    if (add) {
+        Exit *begin = 0, *end = 0;
+        CHECK(add((Exit)1, &begin, &end) == (Exit)1 && own(begin) && end == begin + 1);
+        begin = end = malloc(32 * sizeof *begin);
+        for (size_t k = 1; k <= 40; k++) add((Exit)k, &begin, &end);
+        CHECK(own(begin) && end == begin + 40 && begin[0] == (Exit)1 && begin[39] == (Exit)40);
+    }
+    CHECK(strangers == 0);
+    patch(m, "malloc", 0, 0);
+    patch(m, "free", 0, 1);
+    a = _strdup("again");
+    CHECK(!own(a) && !strcmp(a, "again"));
+    free(a);
+    done("allocator");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) return atoi(argv[1]);
     start(argc, argv);
@@ -497,5 +560,6 @@ int main(int argc, char **argv) {
     const char *again[] = {"crt", "43", 0};
     CHECK(_spawnv(_P_WAIT, argv[0], again) == 43);
     done("processes");
+    allocator();
     return 7;
 }

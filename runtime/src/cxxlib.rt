@@ -135,7 +135,7 @@ fn throw<S: Sys>(s: &S, k: u64, text: &[u8]) -> Answer {
     let m = runtime(s);
     if m == 0 { return crt::terminate(s); }
     let object = crt::malloc(s, size(s))?;
-    let words = crt::malloc(s, text.len() as u64 + 1)?;
+    let words = crt::given(s, text.len() as u64 + 1)?;
     if object == 0 || words == 0 { return crt::terminate(s); }
     let mut i = 0usize;
     while i < text.len() { s.w8(words + i as u64, text[i] as u64)?; i += 1; }
@@ -171,7 +171,7 @@ fn say<S: Sys>(s: &S, this: u64, text: u64, copied: bool) -> Result<(), Fault> {
 }
 fn end<S: Sys>(s: &S, this: u64) -> Answer {
     let w = s.word(this);
-    if s.r8(this + 2 * w)? != 0 { let text = s.rp(this + w)?; crt::free(s, text)?; }
+    if s.r8(this + 2 * w)? != 0 { let text = s.rp(this + w)?; crt::taken(s, text)?; }
     s.wp(this + w, 0)?;
     s.wp(this + 2 * w, 0)?;
     Ok(0)
@@ -198,18 +198,18 @@ fn delete<S: Sys>(s: &S, this: u64, flags: u64, size: u64, ends: bool) -> Answer
         let count = s.rp(this - w)?;
         let mut i = count;
         while i > 0 { i -= 1; if ends { let _ = end(s, this + size * i)?; } }
-        if flags & 1 != 0 { crt::free(s, this - w)?; }
+        if flags & 1 != 0 { crt::taken(s, this - w)?; }
         return Ok(this - w);
     }
     if ends { let _ = end(s, this)?; }
-    if flags & 1 != 0 { crt::free(s, this)?; }
+    if flags & 1 != 0 { crt::taken(s, this)?; }
     Ok(this)
 }
 fn made<S: Sys>(s: &S, this: u64, k: u64, text: u64, copied: bool) -> Answer { begin(s, this, k)?; say(s, this, text, copied)?; Ok(this) }
 /// A constructor's default text, which it keeps as it is.
 fn made_default<S: Sys>(s: &S, this: u64, k: u64, text: &[u8]) -> Answer {
     begin(s, this, k)?;
-    let words = crt::malloc(s, text.len() as u64 + 1)?;
+    let words = crt::given(s, text.len() as u64 + 1)?;
     if words == 0 { return Ok(this); }
     let mut i = 0usize;
     while i < text.len() { s.w8(words + i as u64, text[i] as u64)?; i += 1; }
@@ -292,14 +292,14 @@ fn same<S: Sys>(s: &S, a: u64, b: u64) -> Result<bool, Fault> {
 pub fn operator_new<S: Sys>(s: &S, size: u64) -> Answer {
     let n = if size == 0 { 1 } else { size };
     loop {
-        let p = crt::malloc(s, n)?;
+        let p = crt::given(s, n)?;
         if p != 0 { return Ok(p); }
         if crt::_callnewh(s, n)? == 0 { return throw(s, BAD_ALLOC, b"bad allocation"); }
     }
 }
 pub fn operator_new_debug<S: Sys>(s: &S, size: u64, _kind: u64, _file: u64, _line: u64) -> Answer { operator_new(s, size) }
-pub fn operator_delete<S: Sys>(s: &S, p: u64) -> Answer { crt::free(s, p) }
-pub fn operator_delete_sized<S: Sys>(s: &S, p: u64, _size: u64) -> Answer { crt::free(s, p) }
+pub fn operator_delete<S: Sys>(s: &S, p: u64) -> Answer { crt::taken(s, p) }
+pub fn operator_delete_sized<S: Sys>(s: &S, p: u64, _size: u64) -> Answer { crt::taken(s, p) }
 
 // Run-time type information.
 /// The complete object locator of a polymorphic object, from the vftable that `at` points to.

@@ -123,7 +123,7 @@ fn token_s<S: Sys>(s: &S, text: u64, set: u64, context: u64, unit: u64) -> Answe
     s.wp(context, next)?;
     Ok(at)
 }
-fn duplicate<S: Sys>(s: &S, at: u64, unit: u64) -> Answer { if at == 0 { return Ok(0); } let n = (s.length(at, unit)? + 1) * unit; let to = crt::malloc(s, n)?; if to != 0 { s.give(to, s.span(at, n, READ)?, n)?; } Ok(to) }
+fn duplicate<S: Sys>(s: &S, at: u64, unit: u64) -> Answer { if at == 0 { return Ok(0); } let n = (s.length(at, unit)? + 1) * unit; let to = crt::given(s, n)?; if to != 0 { s.give(to, s.span(at, n, READ)?, n)?; } Ok(to) }
 fn recase_all<S: Sys>(s: &S, at: u64, limit: u64, unit: u64, up: bool) -> Answer {
     let mut p = at;
     while p < limit {

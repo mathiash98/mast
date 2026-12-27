@@ -99,7 +99,7 @@ pub fn __std_exception_copy<S: Sys>(s: &S, from: u64, to: u64) -> Answer {
     s.w8(to + w, if new != 0 { 1 } else { 0 })?;
     Ok(0)
 }
-pub fn __std_exception_destroy<S: Sys>(s: &S, at: u64) -> Answer { let w = s.word(at); if s.r8(at + w)? != 0 { let p = s.rp(at)?; crt::free(s, p)?; } s.clear(at, w + 1)?; Ok(0) }
+pub fn __std_exception_destroy<S: Sys>(s: &S, at: u64) -> Answer { let w = s.word(at); if s.r8(at + w)? != 0 { let p = s.rp(at)?; crt::taken(s, p)?; } s.clear(at, w + 1)?; Ok(0) }
 /// type_info's own part: the name that it made, then the compiler's name.
 pub fn __std_type_info_compare<S: Sys>(s: &S, a: u64, b: u64) -> Answer { if a == b { return Ok(0); } let w = s.word(a); crate::crt_text::strcmp(s, a + w + 1, b + w + 1) }
 pub fn __std_type_info_hash<S: Sys>(s: &S, at: u64) -> Answer {

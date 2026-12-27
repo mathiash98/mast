@@ -1086,7 +1086,7 @@ pub fn _wchdir<S: Sys>(s: &S, name: u64) -> Answer { let w = s.wide(name)?; let 
 pub fn give_path<S: Sys>(s: &S, w: Wide, to: u64, room: u64, unit: u64) -> Answer {
     let (at, n) = if unit == 1 { let (at, n, _) = text::narrow(s, crt::text_page(s), w, 63); (at, n) } else { (w.at, w.count) };
     if to != 0 && n >= room { return bad(s, ERANGE, 0); }
-    let to = if to != 0 { to } else { crt::malloc(s, most(n + 1, room) * unit)? };
+    let to = if to != 0 { to } else { crt::given(s, most(n + 1, room) * unit)? };
     if to == 0 { return Ok(0); }
     s.give(to, at, n * unit)?;
     crate::crt_text::put(s, to + n * unit, unit, 0)?;

@@ -261,7 +261,7 @@ fn names<S: Sys>(s: &S, list: &[&[u8]], wide: bool) -> Answer {
     for name in list.iter() { b.byte(58); b.text(name); }
     let size = b.size;
     let unit = if wide { 2 } else { 1 };
-    let to = crt::malloc(s, (size + 1) * unit)?;
+    let to = crt::given(s, (size + 1) * unit)?;
     if to == 0 { return Ok(0); }
     let mut i = 0u64;
     while i < size {
@@ -277,8 +277,8 @@ pub fn _Getmonths<S: Sys>(s: &S) -> Answer { names(s, &MONTHS, false) }
 pub fn _W_Getdays<S: Sys>(s: &S) -> Answer { names(s, &DAYS, true) }
 pub fn _W_Getmonths<S: Sys>(s: &S) -> Answer { names(s, &MONTHS, true) }
 /// The locale's time data, which only _Strftime and _Wcsftime read and Mast's don't: a block that free takes back.
-pub fn _Gettnames<S: Sys>(s: &S) -> Answer { crt::calloc(s, 1, 0x400) }
-pub fn _W_Gettnames<S: Sys>(s: &S) -> Answer { crt::calloc(s, 1, 0x400) }
+pub fn _Gettnames<S: Sys>(s: &S) -> Answer { let to = crt::given(s, 0x400)?; if to != 0 { s.clear(to, 0x400)?; } Ok(to) }
+pub fn _W_Gettnames<S: Sys>(s: &S) -> Answer { _Gettnames(s) }
 pub fn _Strftime<S: Sys>(s: &S, to: u64, room: u64, f: u64, at: u64, _data: u64) -> Answer { crate::crt_time::strftime(s, to, room, f, at) }
 pub fn _Wcsftime<S: Sys>(s: &S, to: u64, room: u64, f: u64, at: u64, _data: u64) -> Answer { crate::crt_time::wcsftime(s, to, room, f, at) }
 pub fn _lock_locales<S: Sys>(_s: &S) -> Answer { Ok(0) }

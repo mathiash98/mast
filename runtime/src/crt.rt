@@ -8,6 +8,7 @@ use crate::crt_io;
 use crate::effects::*;
 use crate::heap;
 use crate::k_base;
+use crate::module;
 use crate::own::{Buffer, Wide, ascii, copy, fill, keep, scratch};
 use crate::process;
 use crate::state::*;
@@ -43,6 +44,9 @@ pub const CONSOLE_WIDE_BACK: u64 = 0x180;
 const OLD_FILE_MODE: u64 = 0x188;
 /// _set_output_format's.
 pub const OUTPUT_FORMAT: u64 = 0x190;
+/// The DLL of Mast's whose function used the program's memory last, and the one whose malloc it uses, see `replaced`. Neither ever goes.
+const CALLED: u64 = 0x198;
+const ITS_RUNTIME: u64 = 0x1A0;
 
 // The guest's block.
 pub const ERRNO: u64 = 0x00;
@@ -507,15 +511,19 @@ pub fn __dllonexit<S: Sys>(s: &S, f: u64, begin_at: u64, end_at: u64) -> Answer 
     let w = s.word(begin_at);
     let (mut begin, mut end) = (s.rp(begin_at)?, s.rp(end_at)?);
     if begin == 0 || end < begin {
-        begin = calloc(s, 32, w)?;
+        begin = given(s, 32 * w)?;
         if begin == 0 { return Ok(0); }
+        s.clear(begin, 32 * w)?;
         end = begin;
     }
-    let room = match heap::size(s, s.p(HEAP), begin) { Some(n) => n, None => end - begin };
-    if end + w > begin + room {
+    let room = match heap::size(s, s.p(HEAP), begin) { Some(n) => n, None => 0 };
+    if room == 0 || end + w > begin + room {
+        // A DLL makes the first table itself. If that came from an allocator of the program's, only it knows the size, so each function
+        // gets a new table there.
         let used = end - begin;
-        let new = realloc(s, begin, if room < 256 { 512 } else { room * 2 })?;
+        let new = if room != 0 { realloc(s, begin, if room < 256 { 512 } else { room * 2 })? } else { given(s, used + w)? };
         if new == 0 { return Ok(0); }
+        if room == 0 { if used != 0 { s.give(new, s.span(begin, used, READ)?, used)?; } taken(s, begin)?; }
         begin = new;
         end = new + used;
     }
@@ -576,7 +584,8 @@ fn dupenv<S: Sys>(s: &S, out: u64, count: u64, name: u64, unit: u64) -> Answer {
     let at = find(s, name, unit == 1)?;
     if at == 0 { return Ok(0); }
     let n = s.length(at, unit)? + 1;
-    let to = guest(s, n * unit);
+    let to = given(s, n * unit)?;
+    if to == 0 { return Ok(ENOMEM); }
     s.give(to, at, n * unit)?;
     s.wp(out, to)?;
     s.wantp(count, n)?;
@@ -619,6 +628,38 @@ pub fn get<S: Sys>(s: &S, size: u64, zero: bool) -> Answer {
     }
 }
 pub fn malloc<S: Sys>(s: &S, size: u64) -> Answer { get(s, size, false) }
+/// The malloc or the free of the C runtime that was called, if the program has put other code there. Programs that bring an allocator of
+/// their own, such as mimalloc, change the code of malloc, free and the rest in the runtime's DLL.
+fn replaced<S: Sys>(s: &S, which: u64) -> u64 {
+    let (at, last) = (s.t(RIP), c(s, CALLED));
+    let mut m = 0u64;
+    if last != 0 && at.wrapping_sub(peek(last + module::BASE)) < peek(last + module::SIZE) { m = c(s, ITS_RUNTIME); } else {
+        let here = module::containing(s, at);
+        match here { Some(own) => if peek(own + module::MALLOC) != 0 { m = own; }, None => {} }
+        // A DLL without a malloc of its own, such as vcruntime140, has ucrtbase's.
+        if m == 0 { match module::loaded(s, ascii(s, b"ucrtbase.dll")) { Some(other) => { m = other; } None => return 0 } }
+        match here { Some(own) => if peek(own + module::STATE) & peek(m + module::STATE) & module::SYSTEM != 0 { set_c(s, CALLED, own); set_c(s, ITS_RUNTIME, m); }, None => {} }
+    }
+    let f = peek(m + which);
+    if f == 0 { return 0; }
+    match s.r64(f) { Ok(code) => if code == peek(m + which + 8) { 0 } else { f }, Err(_) => 0 }
+}
+/// Memory that a function gives to the program, which frees it with `free`: from malloc, as the pages of these functions say, and so from
+/// the program's own if it replaced that.
+pub fn given<S: Sys>(s: &S, size: u64) -> Answer {
+    let own = replaced(s, module::MALLOC);
+    if own == 0 { return malloc(s, size); }
+    let at = s.call(own, &[size])?;
+    if at == 0 { set_errno(s, ENOMEM); }
+    Ok(at)
+}
+/// Frees what `given` gave, or the program's malloc.
+pub fn taken<S: Sys>(s: &S, at: u64) -> Answer {
+    let own = if at == 0 { 0 } else { replaced(s, module::FREE) };
+    if own == 0 { return free(s, at); }
+    s.call(own, &[at])?;
+    Ok(0)
+}
 pub fn calloc<S: Sys>(s: &S, count: u64, size: u64) -> Answer { if size != 0 && count > 0xFFFFFFFFFFFFFFE0 / size { return bad(s, ENOMEM, 0); } get(s, count * size, true) }
 pub fn free<S: Sys>(s: &S, at: u64) -> Answer { if at != 0 && !heap::free_and_stock(s, s.p(HEAP), at) { return Err(Fault::Raise(HEAP_CORRUPTION)); } Ok(0) }
 pub fn realloc<S: Sys>(s: &S, at: u64, size: u64) -> Answer {
