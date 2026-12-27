@@ -430,6 +430,9 @@ pub trait Children: Place {
     fn served(&self, name: u64) -> bool;
     /// Takes the next one that connected to a socket, waiting without the runtime's lock.
     fn take(&self, socket: u64) -> Done;
+    /// The same if one waits already, and else Err(35) at once. The runtime's lock stays with the thread, so that of several that look only
+    /// one gets it.
+    fn take_waiting(&self, socket: u64) -> Done;
     /// The process id of the other end of a socket, or 0.
     fn peer(&self, file: u64) -> u64;
     /// Ends both ways of a socket, which wakes whatever waits on it.

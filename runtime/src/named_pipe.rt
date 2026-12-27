@@ -685,21 +685,23 @@ pub fn work(record: u64) -> u64 {
         let there = peek(record + W_STAGE) == GIVEN_UP || s.readable(fd, LOOK);
         s.take_lock();
         if peek(record + W_STAGE) == GIVEN_UP { break; }
+        if what == DO_ACCEPT {
+            // A thread that uses the pipe meanwhile may have met the client, see `meet`, and another instance's may have taken it.
+            let mut met = peek(o + P_STATE) & CONNECTED != 0;
+            if !met && there { match s.take_waiting(fd) { Ok(f) => { connected(o, f); met = true; } Err(35) => {} Err(e) => { status = from_host(e); met = true; } } }
+            if met { poke(record + W_STAGE, AT_WORK); break; }
+            s.let_lock_go();
+            if there { s.sleep(10000); }
+            continue;
+        }
         // Reads end in their order.
-        let first = what == DO_ACCEPT || peek(o + P_REQUESTS) == record;
-        // Another instance's thread may have taken the client.
-        if there && first && (what == DO_ACCEPT || peek(o + P_STATE) & READING == 0) && s.readable(fd, 0) { poke(record + W_STAGE, AT_WORK); break; }
+        let first = peek(o + P_REQUESTS) == record;
+        if there && first && peek(o + P_STATE) & READING == 0 && s.readable(fd, 0) { poke(record + W_STAGE, AT_WORK); break; }
         s.let_lock_go();
         if there { s.sleep(10000); }
     }
     if peek(record + W_STAGE) == AT_WORK {
-        if what == DO_WRITE {
-        } else if what == DO_ACCEPT {
-            match s.take(fd) {
-                // Unless the pipe got a client otherwise.
-                Ok(f) => if peek(o + FD) == NONE_FD { connected(o, f); } else { s.close(f); status = PIPE_BROKEN; },
-                Err(e) => status = from_host(e),
-            }
+        if what == DO_WRITE || what == DO_ACCEPT {
         } else if peek(o + FD) != fd {
             status = PIPE_BROKEN;
         } else {
@@ -814,8 +816,7 @@ fn connected(o: u64, fd: u64) {
 fn meet<S: Sys>(s: &S, o: u64) {
     if peek(o + P_STATE) & (SERVER | CONNECTED | ENDED) != SERVER || peek(o + FD) != NONE_FD { return; }
     let socket = peek(peek(o + P_SERVER) + R_SOCKET);
-    if !s.readable(socket, 0) { return; }
-    if let Ok(fd) = s.take(socket) { connected(o, fd); }
+    if let Ok(fd) = s.take_waiting(socket) { connected(o, fd); }
 }
 
 // The server's side.
@@ -829,9 +830,8 @@ pub fn ConnectNamedPipe<S: Sys>(s: &S, h: u64, overlapped: u64) -> Answer {
     // Disconnected by the client, and not yet by the server.
     if peek(o + FD) != NONE_FD { return fail(s, ERROR_NO_DATA); }
     let socket = peek(peek(o + P_SERVER) + R_SOCKET);
-    if s.readable(socket, 0) {
+    if let Ok(fd) = s.take_waiting(socket) {
         // A client came before: Windows says so with an error.
-        let fd = match s.take(socket) { Ok(fd) => fd, Err(e) => return refuse(s, from_host(e)) };
         connected(o, fd);
         // No port hears of it, as the call failed.
         if overlapped != 0 {
@@ -843,9 +843,12 @@ pub fn ConnectNamedPipe<S: Sys>(s: &S, h: u64, overlapped: u64) -> Answer {
     }
     if overlapped != 0 && state & OVERLAPPED != 0 { return pending(s, begin(s, o, DO_ACCEPT, 0, 0, by_overlapped(s, overlapped), 0, 0)?); }
     if state & NOWAIT != 0 { return fail(s, ERROR_PIPE_LISTENING); }
-    let fd = match s.take(socket) { Ok(fd) => fd, Err(e) => return refuse(s, from_host(e)) };
-    if peek(o + FD) != NONE_FD { s.close(fd); return refuse(s, PIPE_BROKEN); }
-    connected(o, fd);
+    // Another thread that uses the pipe meanwhile may meet the client first, see `meet`, which ends the wait as well.
+    while peek(o + P_STATE) & CONNECTED == 0 {
+        s.readable(socket, LOOK);
+        if peek(o + P_STATE) & CONNECTED != 0 { break; }
+        match s.take_waiting(socket) { Ok(fd) => connected(o, fd), Err(35) => {} Err(e) => return refuse(s, from_host(e)) }
+    }
     k_files::finished(s, o, overlapped, SUCCESS, 0)?;
     Ok(1)
 }

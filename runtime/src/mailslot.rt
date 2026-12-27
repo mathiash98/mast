@@ -73,8 +73,7 @@ pub fn open<S: Sys>(s: &S, name: Wide, access: u64, flags: u64) -> Option<Result
 /// Takes in who connected and what they wrote.
 fn gather<S: Sys>(s: &S, o: u64) {
     let (m, socket) = (peek(o + P_SIZES), peek(peek(o + P_SERVER) + R_SOCKET));
-    while s.readable(socket, 0) {
-        let Ok(fd) = s.take(socket) else { break; };
+    while let Ok(fd) = s.take_waiting(socket) {
         let w = keep(16);
         poke(w + 8, fd);
         poke(w, 0);

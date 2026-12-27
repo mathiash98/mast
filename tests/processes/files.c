@@ -427,6 +427,62 @@ static DWORD WINAPI reads(void *unused) {
     free(m);
     return 0;
 }
+// Several threads that write to a pipe at once, whose server never called ConnectNamedPipe: the first of them meets the client, and the
+// others don't wait for one more, or hear that nobody listens.
+static DWORD WINAPI says(void *go) {
+    DWORD n;
+    WaitForSingleObject(go, INFINITE);
+    return WriteFile(near_end, "abcd", 4, &n, NULL) && n == 4;
+}
+static void first_writers(void) {
+    int late = 0, lost = 0;
+    for (int k = 0; k < 60; k++) {
+        near_end = pipe_pair("\\\\.\\pipe\\files first", PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 0, &far_end);
+        HANDLE go = CreateEventA(NULL, TRUE, FALSE, NULL), w[4];
+        for (int i = 0; i < 4; i++) w[i] = CreateThread(NULL, 0, says, go, 0, NULL);
+        Sleep(1);
+        SetEvent(go);
+        if (WaitForMultipleObjects(4, w, TRUE, 5000) != WAIT_OBJECT_0) { late++; break; }
+        for (int i = 0; i < 4; i++) { DWORD ok = 0, n; char b[8]; GetExitCodeThread(w[i], &ok); if (ok) ReadFile(far_end, b, sizeof b, &n, NULL); else lost++; CloseHandle(w[i]); }
+        CloseHandle(go); CloseHandle(near_end); CloseHandle(far_end);
+    }
+    check(!late && !lost, "the first writers of a pipe");
+    if (late || lost) printf("  %d never ended, %d failed\n", late, lost);
+}
+// A client that goes, and the next one: the server lets the first go and waits again, with a thread and with an event.
+static DWORD WINAPI visits(void *name) {
+    for (int k = 0; k < 40; k++) {
+        HANDLE h;
+        DWORD n;
+        while ((h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) Sleep(1);
+        char c = (char)k, back = 0;
+        if (!WriteFile(h, &c, 1, &n, NULL) || !ReadFile(h, &back, 1, &n, NULL) || back != c) InterlockedIncrement(&spoiled);
+        CloseHandle(h);
+    }
+    return 0;
+}
+static void visitors(DWORD flags) {
+    char name[] = "\\\\.\\pipe\\files visitors";
+    HANDLE s = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | flags, 0, 1, 4096, 4096, 0, NULL), e = CreateEventA(NULL, TRUE, FALSE, NULL);
+    spoiled = 0;
+    HANDLE t = CreateThread(NULL, 0, visits, name, 0, NULL);
+    int wrong = 0;
+    for (int k = 0; k < 40; k++) {
+        OVERLAPPED o = { .hEvent = e }, r = { .hEvent = e };
+        DWORD n = 0;
+        char c = 99;
+        if (!ConnectNamedPipe(s, flags ? &o : NULL) && GetLastError() != ERROR_PIPE_CONNECTED && (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(s, &o, &n, TRUE))) wrong++;
+        if (!ReadFile(s, &c, 1, flags ? NULL : &n, flags ? &r : NULL) && (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(s, &r, &n, TRUE))) wrong++;
+        if (c != k) wrong++;
+        if (!WriteFile(s, &c, 1, flags ? NULL : &n, flags ? &r : NULL) && (GetLastError() != ERROR_IO_PENDING || !GetOverlappedResult(s, &r, &n, TRUE))) wrong++;
+        FlushFileBuffers(s);
+        DisconnectNamedPipe(s);
+    }
+    check(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0 && !wrong && !spoiled, flags ? "one client after the other, with an event" : "one client after the other");
+    if (wrong || spoiled) printf("  %d wrong here, %ld there\n", wrong, (long)spoiled);
+    spoiled = 0;
+    CloseHandle(t); CloseHandle(e); CloseHandle(s);
+}
 static void messages(void) {
     near_end = pipe_pair("\\\\.\\pipe\\files messages", PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 0, &far_end);
     HANDLE w[3], r[2];
@@ -667,6 +723,9 @@ int main(int argc, char **argv) {
     locks(name);
     views(name);
     overlapped(name);
+    first_writers();
+    visitors(0);
+    visitors(FILE_FLAG_OVERLAPPED);
     messages();
     told(folder);
     check(DeleteFileA(name), "nothing has it any more");

@@ -908,15 +908,29 @@ impl Children for Mac {
         !free
     }
     fn take(&self, socket: u64) -> Done {
+        let one = scratch(self, 8);
         let apart = self.t(LOCKS) != 0;
         if apart { host::mast_runtime_unlock(); }
         let r = loop {
-            let r = done32(host::accept(socket, 0, 0));
-            if r != Err(4) { break r; }
+            match done32(host::accept(socket, 0, 0)) {
+                Err(4) => {}
+                // It is one that `take_waiting` looked at. POLLIN.
+                Err(35) => { poke32(one, socket); poke32(one + 4, 1); host::poll(one, 1, 0xFFFFFFFF); }
+                r => break r,
+            }
         };
         if apart { host::mast_runtime_lock(); }
         let fd = r?;
-        prepare_socket(fd);
+        accepted(fd);
+        Ok(fd)
+    }
+    fn take_waiting(&self, socket: u64) -> Done {
+        // F_GETFL, F_SETFL and O_NONBLOCK. Another process may have the same socket and be in `take`, which knows of it.
+        let flags = host::fcntl(socket, 3, 0) & 0xFFFFFFFF;
+        if flags & 4 == 0 { host::fcntl(socket, 4, flags | 4); }
+        let r = loop { let r = done32(host::accept(socket, 0, 0)); if r != Err(4) { break r; } };
+        let fd = r?;
+        accepted(fd);
         Ok(fd)
     }
     fn peer(&self, file: u64) -> u64 {
@@ -1150,6 +1164,12 @@ fn socket_of(s: &Mac) -> Done {
     Ok(fd)
 }
 /// Not to be passed on, no SIGPIPE, and room for 64 KB each way, as Windows gives a pipe.
+/// A connection that came: on the Mac it doesn't block if the socket that it came to doesn't.
+fn accepted(fd: u64) {
+    let flags = host::fcntl(fd, 3, 0) & 0xFFFFFFFF;
+    if flags & 4 != 0 { host::fcntl(fd, 4, flags & !4); }
+    prepare_socket(fd);
+}
 fn prepare_socket(fd: u64) {
     host::fcntl(fd, 2, 1);
     let v = keep(8);

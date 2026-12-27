@@ -391,6 +391,7 @@ impl Children for Fake {
     fn reach(&self, _name: u64) -> Result<(u64, bool), u64> { Err(2) }
     fn served(&self, _name: u64) -> bool { false }
     fn take(&self, _socket: u64) -> Done { Err(9) }
+    fn take_waiting(&self, _socket: u64) -> Done { Err(9) }
     fn peer(&self, _file: u64) -> u64 { 0 }
     fn shut(&self, _file: u64) {}
     fn share(&self, _name: u64, _size: u64) -> Result<(u64, bool, u64), u64> { Err(2) }
