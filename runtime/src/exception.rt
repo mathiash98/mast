@@ -280,6 +280,7 @@ pub fn unwind_noting<S: Sys>(s: &S, kind: u64, base: u64, pc: u64, entry: u64, c
     let mut e = entry;
     let mut offset = pc - base - peek32(e);
     let mut chained = false;
+    let mut parts = 0u64;
     let mut frame = peek(context + C_RSP);
     let mut popped_pc = false;
     // In an epilogue the rest of it is simply run.
@@ -344,6 +345,9 @@ pub fn unwind_noting<S: Sys>(s: &S, kind: u64, base: u64, pc: u64, entry: u64, c
             e = s.span(at + after, 12, READ)?;
             offset = 0;
             chained = true;
+            // In a damaged program one part may lead back to another.
+            parts += 1;
+            if parts > 32 { return Err(Fault::Raise(BAD_STACK)); }
             continue;
         }
         if !popped_pc {

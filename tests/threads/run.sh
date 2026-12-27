@@ -68,6 +68,11 @@ for compiler in x86_64 i686; do
   echo "text and memory, $compiler"
   (cd "$out" && "$mast" run "text-$compiler.exe") || failed=$((failed + 1))
   (cd "$out" && MAST_INTERPRET=1 "$mast" run "text-$compiler.exe") || failed=$((failed + 1))
+  if [ $compiler = x86_64 ]; then
+    $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/tables.c -o "$out/tables.exe"
+    echo "tables of functions"
+    (cd "$out" && "$mast" run tables.exe) || failed=$((failed + 1))
+  fi
   $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/files.c -o "$out/files-$compiler.exe"
   echo "one file read by many threads, $compiler"
   (cd "$out" && "$mast" run "files-$compiler.exe") || failed=$((failed + 1))
