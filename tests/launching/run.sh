@@ -22,7 +22,7 @@ key() { plutil -extract "$2" raw "$MAST_BUNDLES/$1.app/Contents/Info.plist" 2> /
 
 build() { # NAME PRODUCT
   printf '1 ICON "%s"\n1 VERSIONINFO\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904b0"\nBEGIN\nVALUE "ProductName", "%s"\nEND\nEND\nEND\n' "$out/icon.ico" "$2" > "$out/$1.rc"
-  x86_64-w64-mingw32-windres "$out/$1.rc" "$out/$1.o" && x86_64-w64-mingw32-gcc -O2 -Wall -static -mwindows tests/launching/game.c "$out/$1.o" -o "$out/$1.exe" -ldinput8 -ldxguid || exit 1
+  x86_64-w64-mingw32-windres "$out/$1.rc" "$out/$1.o" && x86_64-w64-mingw32-gcc -O2 -Wall -static -mwindows tests/launching/game.c "$out/$1.o" -o "$out/$1.exe" -ldinput8 -ldxguid -lole32 -luuid || exit 1
 }
 python3 - "$out/icon.ico" <<'PY'
 import struct, sys, zlib
@@ -110,6 +110,21 @@ rm -r "$MAST_TRASH/$id"; mv "$out/kept-container" "$place"
 MAST_TRASH_ANSWER=keep opens "$out/setup.exe"; heard kept "^kept 0 $id"; [ -e "$place/saved.txt" ] || fail "kept, but gone"
 MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; ! grep -q "$id" "$MAST_APP_LOG" || fail "asked about the Trash twice"
 rm -r "$MAST_TRASH/Folder.app"
+
+# A selection: one that can't start doesn't keep the next from its turn, and add-ons for every program run one after another.
+opens "$out/nothing.exe
+$out/setup.exe"; heard "the second of two" "^started 0 $out/setup.exe$"
+cp -R "$redist" "$out/Second"
+MAST_SHARE_ANSWER=all opens "$redist/setup.exe
+$out/Second/setup.exe"
+[ "$(grep -E "^(started|ended)" "$MAST_APP_LOG" | cut -d' ' -f1 | tr '\n' ' ')" = "started ended started ended " ] || fail "two add-ons at once: $(cat "$MAST_APP_LOG")"
+rm -f "$MAST_CONTAINERS/shared/Windows/System32/OpenAL32.dll"
+
+# A shortcut's own folder to start in.
+"$mast" run "$out/setup.exe" /shortcut || fail "a program that makes a shortcut"
+"$mast" apps update; says "a shortcut" "Fifth Game"
+rm -f "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Fifth Game.app/Contents/MacOS/mast-stub"
+[ "$(cat "$MAST_CONTAINERS"/*/Users/Public/where.txt 2> /dev/null)" = 'C:\Games\Fifth' ] || fail "the shortcut's folder: $(cat "$MAST_CONTAINERS"/*/Users/Public/where.txt) $(cat "$MAST_APP_LOG")"
 
 # The app starts it.
 rm -f "$game.log" "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Test Game.app/Contents/MacOS/mast-stub"

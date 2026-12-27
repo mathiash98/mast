@@ -241,6 +241,15 @@ fn run(s: &Mac, path: Wide, program: u64, work: bool, arguments: u64, count: u64
     process::set_folder(s, if work { ascii(s, b"E:\\") } else if package { ascii(s, b"D:\\") } else { path.first(path.after_last(92)) });
     let spot = crate::path::resolve(s, path)?;
     let found = match crate::file::find(s, spot.drive, spot.path) { Ok(f) => f, Err(_) => give_up(s, b"there is no program at ", program, b"", OBJECT_NAME_NOT_FOUND) };
+    // A shortcut may start its program in another folder. One that isn't there any more is no reason not to start.
+    let mut e = given.environment;
+    while s.p(BIRTH) == 0 && !work && !package && peek(e) != 0 {
+        if starts(peek(e), b"MAST_START_IN=") {
+            let (w, _) = text::widen(s, text::UTF8, peek(e) + 14, length(peek(e) + 14));
+            let _ = crate::k_files::start_in(s, w);
+        }
+        e += 8;
+    }
     let file = match s.open(found.root, found.path, O_READ) { Ok(f) => f, Err(_) => give_up(s, b"the program can't be read: ", program, b"", ACCESS_DENIED) };
     let read = pe::read_headers(s, file);
     let narrow = match read { Ok((h, b)) => pe::is_narrow(s, file, &h, b), Err(_) => false };

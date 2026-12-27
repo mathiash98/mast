@@ -36,7 +36,8 @@ const E_HEIGHT: u64 = 40;
 const E_FLAGS: u64 = 48;
 const E_KEY: u64 = 56;
 const E_TYPES: u64 = 64;
-const ENTRY: u64 = 72;
+const E_START_IN: u64 = 72;
+const ENTRY: u64 = 80;
 pub const GAME: u64 = 1;
 
 fn utf8<S: Sys>(s: &S, w: Wide) -> u64 {
@@ -113,7 +114,7 @@ fn add_link<S: Sys>(s: &S, path: Wide, folder: Wide, title: Wide, list: u64) -> 
     if count >= MOST { return Ok(()); }
     let (at, size) = match crate::shelllink::read_whole(s, path)? { Some(r) => r, None => return Ok(()) };
     let link = match crate::shelllink::decode(s, at, size, folder) { Some(l) => l, None => return Ok(()) };
-    add_program(s, list, title, link.path, link.arguments, link.icon, link.icon_index, path)
+    add_program(s, list, title, link.path, link.arguments, link.icon, link.icon_index, path, link.folder)
 }
 
 /// The value of a line `name=` of a shortcut to a link, or empty.
@@ -166,13 +167,13 @@ fn add_internet_shortcut<S: Sys>(s: &S, path: Wide, title: Wide, list: u64) -> R
             i += 1;
         }
         let arguments = keep_wide(b.done());
-        return add_program(s, list, title, keep_wide(program), arguments, Wide { at: 0, count: 0 }, 0, path);
+        return add_program(s, list, title, keep_wide(program), arguments, Wide { at: 0, count: 0 }, 0, path, Wide { at: 0, count: 0 });
     }
     Ok(())
 }
 
 /// An app for a program, unless the list has it already with the same arguments.
-fn add_program<S: Sys>(s: &S, list: u64, title: Wide, target: Wide, arguments: Wide, icon: Wide, icon_index: u64, key: Wide) -> Result<(), Fault> {
+fn add_program<S: Sys>(s: &S, list: u64, title: Wide, target: Wide, arguments: Wide, icon: Wide, icon_index: u64, key: Wide, start_in: Wide) -> Result<(), Fault> {
     let count = peek(list);
     if count >= MOST { return Ok(()); }
     // Programs only: not documents, pages or uninstallers.
@@ -195,6 +196,8 @@ fn add_program<S: Sys>(s: &S, list: u64, title: Wide, target: Wide, arguments: W
     poke(e + E_PROGRAM, mac_kept);
     poke(e + E_ARGUMENTS, argument_list(s, arguments));
     poke(e + E_KEY, utf8(s, key));
+    // It may name a folder by a variable, as %ProgramFiles% does.
+    poke(e + E_START_IN, if start_in.count == 0 { 0 } else { utf8(s, crate::k_base::expand(s, start_in)) });
     poke(e + E_TYPES, document_types(s, target));
     // The icon: the shortcut's own file if it names one, else the program's.
     let icon_file = if icon.count != 0 && !has(icon, b"%") && icon_index == 0 {
@@ -363,7 +366,7 @@ fn uninstall_entries<S: Sys>(s: &S, path: Wide, list: u64) -> Result<(), Fault> 
         if has(icon, b"\\package cache\\") || has(last, b"setup") || has(last, b"install") || has(last, b"redist") || has(name, b"redistributable") { continue; }
         if has_program(s, list, icon) { continue; }
         let key = crate::registry::path_of(s, entry);
-        add_program(s, list, name, icon, Wide { at: 0, count: 0 }, Wide { at: 0, count: 0 }, 0, key)?;
+        add_program(s, list, name, icon, Wide { at: 0, count: 0 }, Wide { at: 0, count: 0 }, 0, key, Wide { at: 0, count: 0 })?;
     }
 }
 /// Whether the list has an app for the program already, with any arguments.

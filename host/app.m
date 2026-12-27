@@ -129,6 +129,8 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
     NSMutableSet<NSString *> *started, *told;
     NSString *container_id;         // the container of what was started last, where the programs that it starts are too
     NSPanel *progress;
+    BOOL installing;                // an add-on for every program runs, and these wait for its end
+    NSMutableArray<NSString *> *waiting;
 }
 - (void)start:(NSString *)path arguments:(NSArray *)arguments container:(mast_container *)container;
 @end
@@ -155,7 +157,7 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
 enum { NO_DLL = (int)0xC0000135, NO_FUNCTION = (int)0xC0000139 };
 
 - (void)listen {
-    reasons = [[NSMutableDictionary alloc] init], started = [[NSMutableSet alloc] init], told = [[NSMutableSet alloc] init];
+    reasons = [[NSMutableDictionary alloc] init], started = [[NSMutableSet alloc] init], told = [[NSMutableSet alloc] init], waiting = [[NSMutableArray alloc] init];
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s/mast-start.XXXXXX", [NSTemporaryDirectory() fileSystemRepresentation]);
     int f = mkstemp(path);
@@ -421,7 +423,7 @@ static NSString *joined(NSArray<NSString *> *words) {
 #ifndef MAST_APP_STUB
     // What it is for every program has no app. Its app is made beside it else, which the program needn't wait for.
     BOOL everybody = [container_id isEqual:@"shared"];
-    if (everybody) note("shared", [path fileSystemRepresentation], 0);
+    if (everybody) { installing = YES; note("shared", [path fileSystemRepresentation], 0); }
     NSSet *before = everybody ? [[self addedFiles:container] copy] : nil;
     mast_container *shared = NULL;
     if (everybody) mast.container_open("shared", &shared); else running++;
@@ -449,6 +451,15 @@ static NSString *joined(NSArray<NSString *> *words) {
             BOOL more = (code == 0 || code == 3010 || code == 1641) && ![[self addedFiles:shared] isSubsetOfSet:before];
             mast.container_free(shared);
             if (more) [self tellInstalled:kept];
+            self->installing = NO;
+            while (self->waiting.count && !self->installing) {
+                NSString *next = [[[self->waiting firstObject] retain] autorelease];
+                [self->waiting removeObjectAtIndex:0];
+                mast_container *all = NULL;
+                if (mast.container_open("shared", &all) != MAST_OK) continue;
+                [self start:next arguments:@[] container:all];
+                mast.container_free(all);
+            }
         }
         [before release];
 #endif
@@ -491,6 +502,9 @@ static NSString *joined(NSArray<NSString *> *words) {
         if (mast.container_grant(container, [[u path] fileSystemRepresentation], MAST_ACCESS_READ_WRITE, seen, sizeof seen) == MAST_OK)
             [arguments addObject:[NSString stringWithUTF8String:seen]];
     }
+    // "Start in" of the shortcut that the app was made for, a Windows path. Only the program that this one starts reads it.
+    NSString *start_in = info[@"MastStartIn"];
+    if (start_in.length) setenv("MAST_START_IN", [start_in UTF8String], 1);
     if (![info[@"MastKind"] isEqual:@"own"]) { [self start:program arguments:arguments container:container]; mast.container_free(container); return; }
     opened_something = YES;
     running++;
@@ -587,7 +601,12 @@ static NSString *joined(NSArray<NSString *> *words) {
     if (addon < 0) { [self quitIfIdle]; return; }
     mast_container *container = NULL;
     if ((addon == 1 ? mast.container_open("shared", &container) : mast.container_for([path fileSystemRepresentation], &container)) != MAST_OK) container = NULL;
-    if (addon == 1) { [self start:path arguments:@[] container:container]; mast.container_free(container); return; }
+    if (addon == 1) {
+        // One after another: they write the same folders and registry, and Windows runs one installer at a time too.
+        if (installing) [waiting addObject:path]; else [self start:path arguments:@[] container:container];
+        mast.container_free(container);
+        return;
+    }
     running++;
     [self prepare:path container:container go:^{
         [self start:path arguments:@[] container:container];
@@ -597,7 +616,11 @@ static NSString *joined(NSArray<NSString *> *words) {
     } no:^{ mast.container_free(container); self->running--; [self quitIfIdle]; }];
 }
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    // One that is refused, or can't start, doesn't end the app before the others had their turn.
+    running++;
     for (NSURL *u in urls) if ([u isFileURL]) [self open:[u path]];
+    running--;
+    if (opened_something) [self quitIfIdle];
 }
 - (void)choose {
     [NSApp activateIgnoringOtherApps:YES];
@@ -688,7 +711,13 @@ static BOOL into_trash(NSString *place, NSString *trash) {
         return;
     }
 #else
-    if (given && *given) { [self open:[NSString stringWithUTF8String:given]]; return; }
+    if (given && *given) {
+        // More than one, as a selection in the Finder, with a line for each.
+        NSMutableArray *urls = [NSMutableArray array];
+        for (NSString *path in [[NSString stringWithUTF8String:given] componentsSeparatedByString:@"\n"]) [urls addObject:[NSURL fileURLWithPath:path]];
+        [self application:NSApp openURLs:urls];
+        return;
+    }
 #endif
     dispatch_async(dispatch_get_main_queue(), ^{ [self chooseOrStart]; });
 }
