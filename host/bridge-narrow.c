@@ -578,17 +578,17 @@ static uint64_t beyond(uint64_t t, uint32_t slot) {
     return 0;
 }
 
-// The program called this native function. The runtime's lock is held as this begins and as it ends. It gives 0, or the
-// address of an argument on the program's stack that isn't there.
-uint64_t mast_native_narrow(uint64_t t, const Native *n) {
+// The program called this native function. The runtime's lock is held as this begins and as it ends if it is `locked`, and else not at all.
+// It gives 0, or the address of an argument on the program's stack that isn't there, or 1 if it needs the lock.
+uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked) {
     const Types *types = n->types;
-    if (__builtin_expect(n->module == past, 0)) return beyond(t, n->slot);
+    if (__builtin_expect(n->module == past, 0)) return locked ? beyond(t, n->slot) : 1;
     uint32_t at = (uint32_t)FIELD(t, RSP) + 4, last = at + 4 * types->slots - 1;
     if (types->slots) {
         if ((page(at) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ) return at;
         if ((page(last) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ) return last;
     }
-    mast_runtime_unlock();
+    if (locked) mast_runtime_unlock();
     bridge_current = t;
     Room room, *outer = room_now;
     room_begin(&room);
@@ -634,7 +634,7 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
         if (!object) {
             bridge_say("%s of %s was called for something that is no object of the bridge's: 0x%x", n->name, n->module, raw[0]);
             room_now = outer;
-            mast_runtime_lock();
+            if (locked) mast_runtime_lock();
             FIELD(t, RAX) = 0x80070057;
             return 0;
         }
@@ -742,7 +742,7 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
     }
     room_end(&room);
     room_now = outer;
-    mast_runtime_lock();
+    if (locked) mast_runtime_lock();
     if (types->result == 'f' || types->result == 'd') push_real(t, real);
     else { FIELD(t, RAX) = (uint32_t)result; if (types->result == 'l' || types->result == 'L') FIELD(t, RDX) = result >> 32; }
     return 0;

@@ -461,7 +461,7 @@ Llocked:
     cbnz x9, Ltrace
     b Lcall
 
-// A function of a bridge's, of a 64-bit program: a game makes a million such calls a second from a dozen threads, so they go
+// A function of a bridge's: a game makes a million such calls a second from a dozen threads, so they go
 // without the runtime's lock. Whoever stops a thread asks first, with SAFEPOINT, and looks at IN_GUEST after that; this
 // says first that it is in guest code again, and looks at SAFEPOINT after that. So one of the two sees the other, and if it
 // is this one, it goes the long way, with the lock.
@@ -477,12 +477,16 @@ Lfree:
     mov x9, sp
     str x9, [x19, #CPU_DIRECT_FRAME]
     ldr x9, [x19, #CPU_NARROW]
-    cbnz x9, Llocked
-    ldr x9, [sp, #DIRECT_NEXT]
+    cbz x9, 1f
+    // The mathematics of a 32-bit program has its numbers on the stack, which Lpure doesn't look at.
+    ldr w9, [x19, #RAX]
+    tbnz w9, #31, Llocked
+    b 2f
+1:  ldr x9, [sp, #DIRECT_NEXT]
     str x9, [x19, #RCX]
     ldr x10, [x19, #CPU_FLAGS]
     str x10, [x19, #0x58]
-    ldr x9, [x19, #THREAD_PROCESS]
+2:  ldr x9, [x19, #THREAD_PROCESS]
     ldr x9, [x9, #PROCESS_TRACE]
     cbnz x9, Llocked
     // With a tape the thread has the lock already.

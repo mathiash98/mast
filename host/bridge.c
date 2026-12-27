@@ -532,6 +532,11 @@ static const Types *types_of(const char *text, const void *const *refs, Scope *s
     // The frame of a call of the program's has room for so many.
     if (bridge_narrow && t->slots > 250) goto wrong;
     t->stack = (stack + 15) & ~15;
+    t->direct = !t->after && !t->windows && !bridge_narrow && !bridge_arm && strchr("viIlLpzZk", t->result) != NULL;
+    for (int i = 0; i < t->count; i++) {
+        const Argument *a = &t->a[i];
+        if (a->where || !strchr("iIlLpqzZkSWO{", a->kind) || (a->structure && !(a->ref && a->way == 'i' && a->counted == '*' && a->number < t->count))) t->direct = 0;
+    }
     t->next = there ? (Types *)*there : NULL;
     table_put(&known, key, (uint64_t)t);
     return t;
@@ -1244,19 +1249,63 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
     else FIELD(t, RAX) = result;
     return 0;
 }
+#ifndef MAST_IOS
+// The same for a function with a few numbers and pointers that go from register to register, as most methods of Direct3D are. The runtime's
+// lock isn't held. Not 0 if it has something that call_native has to look at.
+static inline __attribute__((always_inline)) uint64_t call_direct(uint64_t t, Native *n) {
+    const Types *types = n->types;
+    uint64_t v[8] = { FIELD(t, R10), FIELD(t, RDX), FIELD(t, R8), FIELD(t, R9), 0, 0, 0, 0 };
+    if (types->count > 4) {
+        const uint64_t *stack = (const uint64_t *)(FIELD(t, RSP) + 0x28);
+        uint64_t last = (uint64_t)(stack + types->count - 4) - 1;
+        if ((page_of((uint64_t)stack) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ || (page_of(last) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ) return 1;
+        for (int i = 4; i < types->count; i++) v[i] = stack[i - 4];
+    }
+#if defined(__x86_64__)
+    // What may be a function of the program's gets a door, and a door that comes back is taken away.
+    if (doors_in) return 1;
+    for (int i = 0; i < types->count; i++) if (guests(v[i]) && (page_of(v[i]) & (PAGE_EXECUTE | PAGE_WRITE)) == PAGE_EXECUTE) return 1;
+#endif
+    // Objects are the bridge's own nearly always. What stands for one of the program's needs more, also in a list.
+    if (types->before) for (int i = 0; i < types->count; i++) {
+        const Argument *a = &types->a[i];
+        if (a->kind == 'O' && guests(v[i])) return 1;
+        if (!a->structure || !v[i]) continue;
+        uint32_t many = (uint32_t)v[a->number];
+        if (many > 128) return 1;
+        for (uint32_t k = 0; k < many; k++) if (guests(((uint64_t *)v[i])[k])) return 1;
+    }
+    bridge_current = t;
+    Crossing crossing;
+    int matters = calls_matter(n->call);
+    if (matters) calls_begin(&crossing, n, v);
+    uint64_t result = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))n->function)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    if (matters) calls_end(&crossing, v);
+#if defined(__x86_64__)
+    if (doors_in) result = door_out(result);
+#endif
+    FIELD(t, RAX) = types->result == 'i' || types->result == 'I' ? (uint32_t)result : result;
+    return 0;
+}
+#endif
 // The function of this number. The runtime's lock is held as this begins and as it ends.
 uint64_t mast_native(uint64_t t, uint32_t number) {
     Native *n = native(number);
     if (!n) { FIELD(t, RAX) = 0; return 0; }
     if (__builtin_expect(mast_tape, 0)) mast_tape_engine(n->name);
-    if (__builtin_expect(bridge_narrow, 0)) return mast_native_narrow(t, n);
+    if (__builtin_expect(bridge_narrow, 0)) return mast_native_narrow(t, n, 1);
     return call_native(t, n, 1);
 }
 // The same without the lock, for mast_direct: all that a call needs is the thread's own, the tables', which have a lock, or a
 // native that never changes once it has a number. Not 0 if `mast_native` is to do it, and nothing was done.
 uint64_t mast_native_free(uint64_t t, uint32_t number) {
     Native *n = native(number);
-    return !n || bridge_narrow ? 1 : call_native(t, n, 0);
+    if (!n) return 1;
+    if (bridge_narrow) return mast_native_narrow(t, n, 0);
+#ifndef MAST_IOS
+    if (n->types->direct && !call_direct(t, n)) return 0;
+#endif
+    return call_native(t, n, 0);
 }
 
 static void stub_at(uint8_t *at, uint32_t number) {
