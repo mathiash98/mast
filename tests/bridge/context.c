@@ -98,7 +98,7 @@ static uint32_t thing_more(Thing *a) { return ++a->count; }
 static uint32_t thing_less(Thing *a) { return --a->count; }
 static const void *const thing_table[] = { thing_query, thing_more, thing_less };
 static const mbi_function thing_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 } };
-static const mbi_interface interfaces[4];
+static const mbi_interface interfaces[5];
 #define thing interfaces[0]
 #define context interfaces[1]
 #define lock interfaces[2]
@@ -117,6 +117,13 @@ static const void *const lock_table[] = { thing_query, thing_more, thing_less, s
 static Thing lock_object = { lock_table, 1 };
 static const mbi_function lock_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 }, { "SetMultithreadProtected", "ipi", 0 } };
 static const void *const to_lock[] = { &lock };
+// Something of the sound's.
+static const mbi_function sound_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 }, { "SetVolume", "ipi", 0 } };
+static const void *const to_sound[] = { &interfaces[4] };
+static int32_t set_volume(void *self, int32_t to) { (void)self; return to + 1; }
+static const void *const sound_table[] = { thing_query, thing_more, thing_less, set_volume };
+static Thing sound_object = { sound_table, 1 };
+static Thing *TheSound(void) { return &sound_object; }
 
 // Its device, which only says that several threads may use it.
 static uint32_t GetCreationFlags(void *self) { (void)self; return 0; }
@@ -143,15 +150,16 @@ static const void *const callback[] = { "v" };
 static const mbi_export exports[] = {
     { "TheContext", (void *)TheContext, "OI", to_context, 0 }, { "TheThing", (void *)TheThing, "OI", to_thing, 0 }, { "TheLock", (void *)TheLock, "O", to_lock, 0 },
     { "Refuse", (void *)Refuse, "vO", to_thing, 0 }, { "Between", (void *)Between, "vc", callback, 0 }, { "Nothing", (void *)Nothing, "i", 0, 0 }, { "Arrived", (void *)Arrived, "i", 0, 0 },
-    { "Drawn", (void *)Drawn, "I", 0, 0 }, { "Counter", (void *)Counter, "L", 0, 0 },
+    { "Drawn", (void *)Drawn, "I", 0, 0 }, { "Counter", (void *)Counter, "L", 0, 0 }, { "TheSound", (void *)TheSound, "O", to_sound, 0 },
 };
 static const mbi_module modules[] = { { "mbicontext.dll", exports, sizeof exports / sizeof *exports, 0 } };
-static const mbi_interface interfaces[4] = {
+static const mbi_interface interfaces[5] = {
     { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Buffer", thing_methods, 3 },
     { { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11DeviceContext", methods, sizeof methods / sizeof *methods },
     { { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Multithread", lock_methods, 4 },
     { { 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Device", device_methods, 4 },
+    { { 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "IAudioTest", sound_methods, 4 },
 };
 static mbi_status attach(const mbi_host *host) { (void)host; return MBI_OK; }
-static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "context", "1", "AGPL-3.0-only", modules, 1, interfaces, 4, attach, 0 };
+static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "context", "1", "AGPL-3.0-only", modules, 1, interfaces, 5, attach, 0 };
 __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_entry(void) { return &bridge; }

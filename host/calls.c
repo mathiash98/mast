@@ -134,8 +134,15 @@ static const char *const keeps[] = {
 static const char *const cuts[] = { "OMSetRenderTargets", "OMSetRenderTargetsAndUnorderedAccessViews", "CSSetUnorderedAccessViews", "SOSetTargets", NULL };
 static const char *const unknown[] = { "QueryInterface", "AddRef", "Release", NULL };
 static const char stages[6][3] = { "VS", "PS", "GS", "HS", "DS", "CS" };
+// Sound and input, which come all the time from threads of their own, and have nothing of Direct3D's.
+static int apart(const char *module) {
+    static const char *const those[] = { "IAudio", "IMMDevice", "IXAudio2", "IDirectSound", "IDirectInput", "xaudio2", "xinput", "dsound", "winmm", "mmdevapi", "x3daudio", NULL };
+    for (int i = 0; those[i]; i++) if (begins(module, those[i])) return 1;
+    return 0;
+}
 uint8_t calls_kind(const char *module, const char *name) {
     if (!module || !name) return CALL_FORGETS;
+    if (apart(module)) return CALL_KEEPS;
     if (begins(module, "ID3D11DeviceContext")) {
         for (int i = 0; i < SETS; i++) if (!strcmp(name, setters[i])) return CALL_SETS + i;
         for (int i = 0; i < DRAWS; i++) if (!strcmp(name, draws[i])) return CALL_DRAWS + i;
@@ -159,9 +166,7 @@ uint8_t calls_kind(const char *module, const char *name) {
 uint8_t calls_sight(const char *module, const char *name) {
     if (!module || !name) return SIGHT_ALL;
     if (!strcmp(name, "AddRef")) return SIGHT_NONE;
-    // Sound and input come from threads of their own, and have nothing of Direct3D's.
-    static const char *const apart[] = { "IAudio", "IMMDevice", "IXAudio2", "IDirectSound", "IDirectInput", "xaudio2", "xinput", "dsound", "winmm", "mmdevapi", "x3daudio", NULL };
-    for (int i = 0; apart[i]; i++) if (begins(module, apart[i])) return SIGHT_NONE;
+    if (apart(module)) return SIGHT_NONE;
     if (among(name, unknown)) return SIGHT_ALL;
     if (begins(module, "ID3D11DeviceContext")) return SIGHT_OWN;
     return begins(module, "ID3D11Device") && (begins(name, "Create") || begins(name, "Check")) ? SIGHT_NONE : SIGHT_ALL;

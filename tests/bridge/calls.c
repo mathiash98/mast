@@ -19,7 +19,7 @@ struct Context { struct {
 #undef M
 } *v; };
 __declspec(dllimport) Context *WINAPI TheContext(uint32_t type);
-__declspec(dllimport) Thing *WINAPI TheThing(uint32_t i), *WINAPI TheLock(void);
+__declspec(dllimport) Thing *WINAPI TheThing(uint32_t i), *WINAPI TheLock(void), *WINAPI TheSound(void);
 __declspec(dllimport) int32_t WINAPI Arrived(void), WINAPI Nothing(void);
 __declspec(dllimport) uint32_t WINAPI Drawn(void);
 __declspec(dllimport) uint64_t WINAPI Counter(void);
@@ -254,6 +254,12 @@ int main(int count, char **given) {
         for (int k = 0; k < 3; k++) set(c, 0, 0);
         check(is(c, 0, 0), "and the next one counts", i, 0);
     }
+    // Sound has nothing to do with it.
+    Thing *sound = TheSound();
+    wake(0);
+    Arrived();
+    for (int i = 0; i < 100; i++) { sound->v->SetMultithreadProtected(sound, i); set(c, 0, 0); }
+    few(Arrived(), "calls with some of the sound's in between");
     // A method of the program's own in the vtable sees every call.
     DWORD was;
     for (int round = 0; round < 2; round++) {
