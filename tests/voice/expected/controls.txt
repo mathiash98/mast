@@ -111,8 +111,6 @@ window "Voice controls"
     AXStaticText = Ready () @0,20 0x2
 focus AXSlider "Volume"
 == said
-command 34 6 Rome
-command 34 5 Rome
 command 38 1024 7
 command 38 768 7
 command 20 0 &OK
