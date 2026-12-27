@@ -22,11 +22,12 @@
 #include "build/readers/readers.h"
 
 enum { G_FILL = 1, G_BLIT, G_LINE, G_SHAPE, G_FONT_NEW, G_FONT_METRICS, G_TEXT_EXTENT, G_TEXT, G_CONVERT, G_FONT_FREE, G_FONT_NAME, G_DECODE, G_OUTLINE = 13, G_FONT_FILE, G_FONT_FILES, G_FONT_ROOT,
-    G_PATH, G_PATH_MAKE, G_PATH_ROWS, G_ARC, G_TEXT_PATH, G_BLIT_MAPPED, G_FONT_ADD, G_FONT_REMOVE, G_FAMILIES, G_FACES, G_FONT_OUTLINE, G_FONT_DATA, G_KERNING, G_GLYPHS };
+    G_PATH, G_PATH_MAKE, G_PATH_ROWS, G_ARC, G_TEXT_PATH, G_BLIT_MAPPED, G_FONT_ADD, G_FONT_REMOVE, G_FAMILIES, G_FACES, G_FONT_OUTLINE, G_FONT_DATA, G_KERNING, G_GLYPHS, G_BRING, G_CONVERT_CHANGED, G_PROFILE };
 
 // Where drawing goes: 32-bit pixels (B, G, R, then a byte GDI leaves 0), clipped to rectangles of device
-// coordinates, each left, top, right and bottom.
-typedef struct { uint64_t pixels, width, height, stride, clip_count, clips; } Target;
+// coordinates, each left, top, right and bottom. `guest` is 0, or the Layout of a DIB section's bits in another format, which
+// the pixels stand for: only what a call reads or draws on is taken from there and put back, see `bring`.
+typedef struct { uint64_t pixels, width, height, stride, clip_count, clips, guest; } Target;
 // A brush: 0 solid, 1 a pattern of pixels, 2 hatched, 3 none. The pattern repeats from the origin.
 typedef struct { uint64_t kind, color, pattern, width, height, origin_x, origin_y, hatch, background, transparent; } Brush;
 // A pen: its style (PS_SOLID 0 to PS_NULL 5), width and colour.
@@ -105,7 +106,8 @@ static inline int inside(Target *t, int64_t x, int64_t y) {
 
 // A record of G_BLIT. The destination's rectangle; the source (0 for none), its rectangle; the raster
 // operation; the brush; flags: 1 the source is monochrome, 2 the destination is, 4 transparent (TransparentBlt,
-// with `key`), 8 AlphaBlend with `blend` (BLENDFUNCTION's bytes); the text and background colours, which a
+// with `key`), 8 AlphaBlend with `blend` (BLENDFUNCTION's bytes), 16 HALFTONE, by which a source that is made smaller gives
+// the average of the pixels that come together; the text and background colours, which a
 // monochrome bitmap takes.
 typedef struct {
     int64_t x, y, w, h;
@@ -203,6 +205,34 @@ static int row_way(const Mix *m, uint32_t *paint) {
     *paint = pixel_of(m->brush->color);
     return 3;
 }
+// The averages of the blocks of a rectangle of `s` that become the pixels of one of w by h, of which the rows `from` to `to` are
+// needed. The others are left as they come.
+static uint32_t *averaged(Target *s, int64_t left, int64_t top, int64_t sw, int64_t sh, int64_t w, int64_t h, int64_t from, int64_t to) {
+    uint32_t *out = malloc((size_t)(w * h) * 4);
+    uint64_t *sums = out ? malloc((size_t)w * 24) : NULL;
+    if (!sums) { free(out); return NULL; }
+    for (int64_t y = from; y < to; y++) {
+        int64_t t = y * sh / h, b = (y + 1) * sh / h;
+        if (b <= t) b = t + 1;
+        memset(sums, 0, (size_t)w * 24);
+        for (int64_t sy = t; sy < b; sy++) {
+            const uint32_t *p = pixel_at(s, left, top + sy);
+            for (int64_t x = 0; x < w; x++) {
+                uint64_t *q = sums + 3 * x;
+                int64_t l = x * sw / w, r = (x + 1) * sw / w;
+                do { uint32_t v = p[l]; q[0] += v & 0xFF; q[1] += v >> 8 & 0xFF; q[2] += v >> 16 & 0xFF; } while (++l < r);
+            }
+        }
+        for (int64_t x = 0; x < w; x++) {
+            const uint64_t *q = sums + 3 * x;
+            int64_t wide = (x + 1) * sw / w - x * sw / w;
+            uint64_t n = (uint64_t)((wide > 0 ? wide : 1) * (b - t));
+            out[y * w + x] = (uint32_t)((q[0] + n / 2) / n | (q[1] + n / 2) / n << 8 | (q[2] + n / 2) / n << 16);
+        }
+    }
+    free(sums);
+    return out;
+}
 static void blit_now(Target *d, Blit *bl) {
     Target *s = (Target *)bl->source;
     int64_t x = bl->x, y = bl->y, w = bl->w, h = bl->h;
@@ -215,6 +245,15 @@ static void blit_now(Target *d, Blit *bl) {
     int64_t left = bl->sx, top = bl->sy;
     if (sw < 0) { mirror_x ^= 1; left += sw + (s && left < (int64_t)s->width); sw = -sw; }
     if (sh < 0) { mirror_y ^= 1; top += sh + (s && top < (int64_t)s->height); sh = -sh; }
+    // What HALFTONE makes smaller is made so first, and then drawn as it is.
+    Target less = { 0 };
+    if (s && bl->flags & 16 && !(bl->flags & 15) && (sw > w || sh > h) && left >= 0 && top >= 0 && left + sw <= (int64_t)s->width && top + sh <= (int64_t)s->height) {
+        int64_t nw = sw > w ? w : sw, nh = sh > h ? h : sh, first = y < 0 ? -y : 0, last = y + h > (int64_t)d->height ? (int64_t)d->height - y : h;
+        if (first >= last) return;
+        int64_t a = mirror_y ? h - last : first, b = mirror_y ? h - first : last;
+        less.pixels = (uint64_t)averaged(s, left, top, sw, sh, nw, nh, a * nh / h, (b * nh + h - 1) / h);
+        if (less.pixels) { less.width = (uint64_t)nw; less.height = (uint64_t)nh; less.stride = (uint64_t)nw * 4; s = &less; left = top = 0; sw = nw; sh = nh; }
+    }
     Mix how = mix_of(bl);
     uint32_t paint;
     int way = row_way(&how, &paint);
@@ -262,6 +301,7 @@ static void blit_now(Target *d, Blit *bl) {
         }
     });
     free(places);
+    free((void *)less.pixels);
 }
 
 // A record of G_BLIT_MAPPED: a blit whose destination isn't an upright rectangle, or that has a mask. `m` takes the source's
@@ -1080,6 +1120,31 @@ static void draw_text(Target *tg, Text *tx) {
 // negative stride.
 typedef struct { uint64_t bits; int64_t width, height, stride; uint64_t depth, table, colors, red, green, blue; } Layout;
 
+// Whether the masks are those of 5-6-5, or of 8-8-8 with blue first.
+static int usual(const Layout *l) {
+    if (l->depth == 16) return l->red == 0xF800 && l->green == 0x7E0 && l->blue == 0x1F;
+    return l->red == 0xFF0000 && l->green == 0xFF00 && l->blue == 0xFF;
+}
+// A pixel of 16 or 32 bits whose parts are where the masks say, and the other way round. Masks come from files too, so they may
+// be anything: empty, wider than 8 bits, or with bits that the pixel hasn't got.
+static uint32_t by_masks(const Layout *l, uint32_t v, uint32_t bits) {
+    uint32_t out = 0, masks[3] = { (uint32_t)l->blue & bits, (uint32_t)l->green & bits, (uint32_t)l->red & bits };
+    for (int c = 0; c < 3; c++) {
+        if (!masks[c]) continue;
+        uint64_t most = masks[c] >> __builtin_ctz(masks[c]), part = (v & masks[c]) >> __builtin_ctz(masks[c]);
+        out |= (uint32_t)((part * 255 + most / 2) / most) << (8 * c);
+    }
+    return out;
+}
+static uint32_t to_masks(const Layout *l, uint32_t p, uint32_t bits) {
+    uint32_t out = 0, masks[3] = { (uint32_t)l->blue & bits, (uint32_t)l->green & bits, (uint32_t)l->red & bits };
+    for (int c = 0; c < 3; c++) {
+        if (!masks[c]) continue;
+        uint64_t most = masks[c] >> __builtin_ctz(masks[c]), part = (p >> (8 * c)) & 0xFF;
+        out |= ((uint32_t)((part * most + 127) / 255) << __builtin_ctz(masks[c])) & masks[c];
+    }
+    return out;
+}
 static uint32_t read_pixel(Layout *l, int64_t x, int64_t y) {
     uint8_t *row = (uint8_t *)l->bits + y * l->stride;
     uint32_t *table = (uint32_t *)l->table;
@@ -1089,27 +1154,15 @@ static uint32_t read_pixel(Layout *l, int64_t x, int64_t y) {
     case 8: { uint32_t i = row[x]; return i < l->colors ? table[i] & 0xFFFFFF : 0; }
     case 16: {
         uint32_t v = ((uint16_t *)row)[x];
-        if (l->red) {
-            uint32_t out = 0, masks[3] = { (uint32_t)l->blue, (uint32_t)l->green, (uint32_t)l->red };
-            for (int c = 0; c < 3; c++) {
-                uint32_t m = masks[c]; if (!m) continue;
-                int shift = __builtin_ctz(m), bits = __builtin_popcount(m);
-                uint32_t part = (v & m) >> shift;
-                out |= ((part * 255 + ((1u << bits) - 1) / 2) / ((1u << bits) - 1)) << (8 * c);
-            }
-            return out;
-        }
+        if (l->red) return by_masks(l, v, 0xFFFF);
         uint32_t r = (v >> 10) & 31, g = (v >> 5) & 31, b = v & 31;
         return ((r << 3 | r >> 2) << 16) | ((g << 3 | g >> 2) << 8) | (b << 3 | b >> 2);
     }
     case 24: return row[3 * x] | (row[3 * x + 1] << 8) | (row[3 * x + 2] << 16);
     default: {
         uint32_t v = ((uint32_t *)row)[x];
-        if (l->red && l->red != 0xFF0000) {
-            uint32_t out = 0, masks[3] = { (uint32_t)l->blue, (uint32_t)l->green, (uint32_t)l->red };
-            for (int c = 0; c < 3; c++) { uint32_t m = masks[c]; if (!m) continue; out |= (((v & m) >> __builtin_ctz(m)) & 0xFF) << (8 * c); }
-            return out | (v & 0xFF000000);
-        }
+        // The byte that no mask has stays what it is.
+        if (l->red && !usual(l)) return by_masks(l, v, 0xFFFFFFFF) | (v & 0xFF000000 & ~(uint32_t)(l->red | l->green | l->blue));
         return v;
     }
     }
@@ -1133,12 +1186,12 @@ static void write_pixel(Layout *l, int64_t x, int64_t y, uint32_t p) {
     case 8: row[x] = (uint8_t)nearest(l, p); break;
     case 16: {
         uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-        if (l->green == 0x7E0) ((uint16_t *)row)[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+        if (l->red) ((uint16_t *)row)[x] = (uint16_t)to_masks(l, p, 0xFFFF);
         else ((uint16_t *)row)[x] = (uint16_t)(((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3));
         break;
     }
     case 24: row[3 * x] = p & 0xFF; row[3 * x + 1] = (p >> 8) & 0xFF; row[3 * x + 2] = (p >> 16) & 0xFF; break;
-    default: ((uint32_t *)row)[x] = p; break;
+    default: ((uint32_t *)row)[x] = l->red && !usual(l) ? to_masks(l, p, 0xFFFFFFFF) | (p & 0xFF000000 & ~(uint32_t)(l->red | l->green | l->blue)) : p; break;
     }
 }
 static void convert(Layout *from, Layout *to) {
@@ -1151,10 +1204,11 @@ static void convert(Layout *from, Layout *to) {
     // A row is pixels of 32 bits in between, unless it is that already on one side.
     static uint32_t nothing;
     uint32_t in = from->depth, out = to->depth;
-    if (in == 16 && from->red) in = from->red == 0xF800 && from->green == 0x7E0 && from->blue == 0x1F ? 17 : 0;
-    if (in == 32 && from->red && from->red != 0xFF0000) in = 0;
+    if (in == 16 && from->red) in = usual(from) ? 17 : 0;
+    if (in == 32 && from->red && !usual(from)) in = 0;
     if (in < 8) in = 0;
-    if (out == 16 && to->green == 0x7E0) out = 17;
+    if (out == 16 && to->red) out = usual(to) ? 17 : 0;
+    if (out == 32 && to->red && !usual(to)) out = 0;
     if (out < 8 || (out == 8 && to->colors > 256)) out = 0;
     size_t n = (size_t)w, table = from->colors < 256 ? from->colors : 256;
     uint32_t *between = in == 32 || out == 32 ? NULL : malloc(n * 4), *known = out == 8 ? calloc(2 * 1024, 4) : NULL;
@@ -1172,6 +1226,144 @@ static void convert(Layout *from, Layout *to) {
     }
     free(between);
     free(known);
+}
+static uint32_t *row_of(Layout *l, int64_t y) { return (uint32_t *)(l->bits + (uint64_t)(y * l->stride)); }
+// 32-bit pixels into a layout, but only those that aren't what is there already. So what wasn't drawn keeps its bits: an index
+// of a table that has the same color twice, or a bit that no color uses.
+static void convert_changed(Layout *from, Layout *to) {
+    int64_t w = from->width < to->width ? from->width : to->width, h = from->height < to->height ? from->height : to->height;
+    if (w <= 0 || h <= 0) return;
+    uint32_t *was = malloc((size_t)w * 4), seen = to->depth == 32 ? 0xFFFFFFFF : 0xFFFFFF;
+    uint32_t bits = (uint32_t)to->depth, colors = bits == 8 && to->colors <= 256 ? (uint32_t)to->colors : 0;
+    // The nearest colors of a table are worth keeping from row to row.
+    uint32_t *known = colors ? calloc(2 * 1024, 4) : NULL;
+    uint8_t *index = colors ? malloc((size_t)w) : NULL;
+    if (!was || (colors && (!known || !index))) { free(was); free(known); free(index); return; }
+    for (int64_t y = 0; y < h; y++) {
+        Layout there = *to, here = { (uint64_t)was, w, 1, w * 4, 32 };
+        there.bits = (uint64_t)row_of(to, y);
+        there.height = 1;
+        convert(&there, &here);
+        uint32_t *now = row_of(from, y);
+        int64_t first = 0, end = w;
+        while (first < end && !((was[first] ^ now[first]) & seen)) first++;
+        while (end > first && !((was[end - 1] ^ now[end - 1]) & seen)) end--;
+        if (first == end) continue;
+        if (colors) {
+            size_t n = (size_t)(end - first);
+            mast_row_match(index, n, now + first, n, (uint32_t *)to->table, colors, known, 2 * 1024);
+            for (int64_t x = first; x < end; x++) if ((was[x] ^ now[x]) & seen) ((uint8_t *)there.bits)[x] = index[x - first];
+            continue;
+        }
+        for (int64_t x = first; x < end;) {
+            if (!((was[x] ^ now[x]) & seen)) { x++; continue; }
+            int64_t n = 1;
+            while (x + n < end && ((was[x + n] ^ now[x + n]) & seen)) n++;
+            // Under 8 bits a run may begin inside a byte. Few pixels aren't worth what a row's conversion sets up.
+            if (bits < 8 || n < 16) for (int64_t i = x; i < x + n; i++) write_pixel(&there, i, 0, now[i]);
+            else {
+                Layout run = there, drawn = { (uint64_t)(now + x), n, 1, n * 4, 32 };
+                run.bits += (uint64_t)x * (bits / 8);
+                run.width = n;
+                convert(&drawn, &run);
+            }
+            x += n;
+        }
+    }
+    free(was);
+    free(known);
+    free(index);
+}
+
+// The part of a target that a call reads or draws on, device coordinates.
+typedef struct { int64_t l, t, r, b; } Box;
+static Box box_of(double l, double t, double r, double b) {
+    // Far outside of any target there is nothing to tell apart.
+    #define NEAR(V) ((V) < -1e8 ? -1e8 : (V) > 1e8 ? 1e8 : (V))
+    return (Box){ (int64_t)floor(NEAR(l)), (int64_t)floor(NEAR(t)), (int64_t)ceil(NEAR(r)), (int64_t)ceil(NEAR(b)) };
+    #undef NEAR
+}
+static int both_sides(Target *t, const Box *b, Layout *guest, Layout *own) {
+    if (b->l >= b->r || b->t >= b->b) return 0;
+    *guest = *(Layout *)t->guest;
+    guest->bits += (uint64_t)(b->t * guest->stride + b->l * (int64_t)guest->depth / 8);
+    guest->width = b->r - b->l;
+    guest->height = b->b - b->t;
+    *own = (Layout){ (uint64_t)pixel_at(t, b->l, b->t), guest->width, guest->height, (int64_t)t->stride, 32 };
+    return 1;
+}
+// Gets a part of the program's bits into the target's pixels before a call, cut to what the clip lets through; `give` puts
+// back what the call has changed there.
+static void bring(Target *t, Box *b) {
+    if (!t->guest) return;
+    Box c = { INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN };
+    const int64_t *r = (const int64_t *)t->clips;
+    for (uint64_t i = 0; i < t->clip_count; i++, r += 4) {
+        if (r[0] < c.l) c.l = r[0];
+        if (r[1] < c.t) c.t = r[1];
+        if (r[2] > c.r) c.r = r[2];
+        if (r[3] > c.b) c.b = r[3];
+    }
+    if (c.l < 0) c.l = 0;
+    if (c.t < 0) c.t = 0;
+    if (c.r > (int64_t)t->width) c.r = (int64_t)t->width;
+    if (c.b > (int64_t)t->height) c.b = (int64_t)t->height;
+    if (b->l < c.l) b->l = c.l;
+    if (b->t < c.t) b->t = c.t;
+    if (b->r > c.r) b->r = c.r;
+    if (b->b > c.b) b->b = c.b;
+    // A part begins at a whole byte.
+    if (((Layout *)t->guest)->depth < 8 && b->l > 0) b->l &= ~7ll;
+    Layout guest, own;
+    if (both_sides(t, b, &guest, &own)) convert(&guest, &own);
+}
+static void give(Target *t, const Box *b) {
+    Layout guest, own;
+    if (t->guest && both_sides(t, b, &guest, &own)) convert_changed(&own, &guest);
+}
+// The same of a source, which is read wherever its own clip is.
+static void bring_source(Target *t, Box at) {
+    int64_t all[4] = { 0, 0, (int64_t)t->width, (int64_t)t->height };
+    Target s = *t;
+    s.clip_count = 1;
+    s.clips = (uint64_t)all;
+    bring(&s, &at);
+}
+// Where a blit goes, and what it reads: a side may be negative, and one that goes to the left begins with a pixel more.
+static Box side_of(int64_t x, int64_t y, int64_t w, int64_t h) {
+    return (Box){ w < 0 ? x + w : x, h < 0 ? y + h : y, w < 0 ? x + 1 : x + w, h < 0 ? y + 1 : y + h };
+}
+static Box path_box(PathAsk *a) {
+    const PathPoint *p = (const PathPoint *)a->points;
+    double l = 1e9, t = 1e9, r = -1e9, b = -1e9, more = 1;
+    for (uint64_t i = 0; i < a->count; i++) { l = fmin(l, p[i].x); t = fmin(t, p[i].y); r = fmax(r, p[i].x); b = fmax(b, p[i].y); }
+    Stroke *s = (Stroke *)a->stroke;
+    // Half a pen's width, by its point where two lines meet or by a square end's corner.
+    if (s && !s->thin) more += s->width / 2 * fmax(s->miter, 1.5) * (hypot(s->m[0], s->m[1]) + hypot(s->m[2], s->m[3]));
+    return box_of(l + a->x - more, t + a->y - more, r + a->x + more + 1, b + a->y + more + 1);
+}
+static Box text_box(Text *tx) {
+    Font *ft = font_of(tx->font);
+    if (!ft) return (Box){ 0, 0, 0, 0 };
+    int64_t total, *ends = ends_of(tx, &total);
+    // The line's own box, with room for a glyph that leaves it a little, such as a picture; then each outline's.
+    CGFloat room = ft->height / 4 + 2;
+    CGRect all = CGRectMake(fmin(0, total), 0, llabs(total), ft->height);
+    for (uint64_t i = 0; i < tx->count; i++) {
+        int n;
+        CGGlyph g[2];
+        CTFontRef f = drawn(tx, i, &n, g);
+        if (f) {
+            CGRect r = CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, g, NULL, 1);
+            if (!CGRectIsNull(r)) all = CGRectUnion(all, CGRectMake((i ? ends[i - 1] : 0) + r.origin.x, ft->ascent - CGRectGetMaxY(r), r.size.width, r.size.height));
+            CFRelease(f);
+        }
+        i += n - 1;
+    }
+    free(ends);
+    all = CGRectApplyAffineTransform(CGRectInset(all, -room, -room), text_matrix(tx));
+    if (!tx->matrix && tx->flags & 2) all = CGRectUnion(all, CGRectMake(fmin(tx->l, tx->r), fmin(tx->t, tx->b), llabs(tx->r - tx->l), llabs(tx->b - tx->t)));
+    return box_of(CGRectGetMinX(all), CGRectGetMinY(all), CGRectGetMaxX(all), CGRectGetMaxY(all));
 }
 
 // A glyph's outline as numbers: for each part its kind, then its points in 65536ths of a pixel. A move 0, a line 1, a
@@ -1261,10 +1453,24 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     case G_FILL: {
         // a: the target; b: a rectangle (four 64-bit numbers); c: the brush; d: the binary raster operation.
         int64_t *r = (int64_t *)b;
+        Box at = { r[0], r[1], r[2], r[3] };
+        bring((Target *)a, &at);
         fill((Target *)a, r[0], r[1], r[2], r[3], (Brush *)c, d ? d : 13);
+        give((Target *)a, &at);
         return 1;
     }
-    case G_BLIT: blit((Target *)a, (Blit *)b); return 1;
+    case G_BLIT: {
+        Blit *q = (Blit *)b;
+        Box at = side_of(q->x, q->y, q->w, q->h);
+        bring((Target *)a, &at);
+        if (q->source) bring_source((Target *)q->source, side_of(q->sx, q->sy, q->sw, q->sh));
+        blit((Target *)a, q);
+        give((Target *)a, &at);
+        return 1;
+    }
+    // a: a target; b: a rectangle, whose pixels are then what the program's bits say.
+    case G_BRING: bring_source((Target *)a, *(Box *)b); return 1;
+    case G_CONVERT_CHANGED: convert_changed((Layout *)a, (Layout *)b); return 1;
     case G_OUTLINE: {
         // a: the font; b: a UTF-16 unit, or 0x10000 and a glyph; c: room for d 64-bit numbers. How many the outline takes; 0 if too many.
         Font *ft = (Font *)a;
@@ -1290,10 +1496,19 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         // that the gaps of a styled pen get, or 0 (TRANSPARENT).
         int64_t *p = (int64_t *)b;
         Pen *pen = (Pen *)c;
+        Box at = { p[0] < p[2] ? p[0] : p[2], p[1] < p[3] ? p[1] : p[3], (p[0] < p[2] ? p[2] : p[0]) + 1, (p[1] < p[3] ? p[3] : p[1]) + 1 };
+        bring((Target *)a, &at);
         draw_line((Target *)a, p[0], p[1], p[2], p[3], pen, d ? d : 13, (Brush *)e);
+        give((Target *)a, &at);
         return 1;
     }
-    case G_PATH: draw_path((Target *)a, (PathAsk *)b); return 1;
+    case G_PATH: {
+        Box at = { 0 };
+        if (((Target *)a)->guest) { at = path_box((PathAsk *)b); bring((Target *)a, &at); }
+        draw_path((Target *)a, (PathAsk *)b);
+        give((Target *)a, &at);
+        return 1;
+    }
     case G_PATH_MAKE: {
         // a: a PathAsk, whose path is widened by its stroke, or without one made of lines only; b: gets where its points are, in
         // memory of malloc's, and how many.
@@ -1338,7 +1553,16 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     case G_FONT_DATA: return a ? font_data(((Font *)a)->font, (uint32_t)b, (void **)c) : 0;
     case G_KERNING: return a ? kerning_of((Font *)a, (uint64_t **)b) : 0; // b: where they are, until the next font is asked for
     case G_FONT_OUTLINE: if (!a) return 0; font_outline((Font *)a, (int64_t *)b, (UniChar *)c); return 1;
-    case G_BLIT_MAPPED: blit_mapped((Target *)a, (Mapped *)b); return 1;
+    case G_BLIT_MAPPED: {
+        Mapped *q = (Mapped *)b;
+        const double *m = q->m;
+        Box at = box_of(m[4] + fmin(m[0], 0) + fmin(m[2], 0), m[5] + fmin(m[1], 0) + fmin(m[3], 0), m[4] + fmax(m[0], 0) + fmax(m[2], 0) + 1, m[5] + fmax(m[1], 0) + fmax(m[3], 0) + 1);
+        bring((Target *)a, &at);
+        if (q->b.source) bring_source((Target *)q->b.source, side_of(q->b.sx, q->b.sy, q->b.sw, q->b.sh));
+        blit_mapped((Target *)a, q);
+        give((Target *)a, &at);
+        return 1;
+    }
     case G_FONT_NEW: return font_new((FontAsk *)a);
     case G_FONT_FREE: {
         Font *ft = (Font *)a;
@@ -1372,7 +1596,13 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (!font_of(a)) return 0;
         return (uint64_t)extent(a, (const UniChar *)b, c, (int64_t *)d);
     }
-    case G_TEXT: draw_text((Target *)a, (Text *)b); return 1;
+    case G_TEXT: {
+        Box at = { 0 };
+        if (((Target *)a)->guest) { at = text_box((Text *)b); bring((Target *)a, &at); }
+        draw_text((Target *)a, (Text *)b);
+        give((Target *)a, &at);
+        return 1;
+    }
     case G_GLYPHS: {
         // a: the font; b: UTF-16, c: its length; d: gets the font's glyph of each unit, as its table `cmap` has them, or 0;
         // e: whether one that it lacks gets a number to be drawn by, see `lend`.

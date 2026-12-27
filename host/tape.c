@@ -1568,7 +1568,7 @@ u64 tape_gdi(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     if (off()) return mast_gdi(what, a, b, c, d, e, f);
     // The program keeps no address that these give, so a replay's fonts are its own.
     switch (what) {
-    case 1: case 2: case 3: case 5: case 8: case 9: case 10: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 12: return mast_gdi(what, a, b, c, d, e, f);
+    case 1: case 2: case 3: case 5: case 8: case 9: case 10: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 12: case 31: case 32: return mast_gdi(what, a, b, c, d, e, f);
     }
     u64 r = ANSWER(T_GDI, what, 0, mast_gdi(what, a, b, c, d, e, f));
     switch (what) {
