@@ -179,7 +179,7 @@ fn enlist<S: Sys>(s: &S, list: u64, count: u64, on: bool) {
 pub fn signal<S: Sys>(s: &S, o: u64) {
     let kind = peek(o + TYPE);
     let mut b = peek(o + WAITERS);
-    let mut last = 0u64;
+    let (mut last, mut woken) = (0u64, 0u64);
     while b != 0 {
         let t = peek(b + 8);
         let w = peek(t + WAIT_BLOCKS);
@@ -190,7 +190,7 @@ pub fn signal<S: Sys>(s: &S, o: u64) {
             if all { rouse(s, t); } else if peek32(t + WAKE) == 0 { last = t; }
         } else if kind == MUTANT {
             rouse(s, t);
-            if !all { return; }
+            if !all { woken += 1; if woken == ON_THEIR_WAY { return; } }
         } else {
             if !ready(o, 0) { return; }
             match ended(s, list, count, all, peek(t + THREAD_ID)) {
@@ -382,18 +382,18 @@ pub fn wake_key<S: Sys>(s: &S, key: u64, all: bool) -> u64 {
     n
 }
 
+/// How many threads that want a lock alone are woken when it is free. The Mac takes longer to wake one than most hold a lock, and with
+/// one more on its way the lock is free for less time: a quarter more turns with eight threads that hold it for 2 microseconds.
+const ON_THEIR_WAY: u64 = 2;
 /// Of the threads that wait for an SRW lock, wakes the first, and if that one shares it, all that do and came before one that doesn't.
 fn wake_turn<S: Sys>(s: &S, key: u64) {
     let mut t = first_of(s, key);
-    let mut first = true;
+    let (mut alone, mut sharing) = (0u64, 0u64);
     while t != 0 {
-        let alone = peek(t + KEYED_ALONE) != 0;
-        if alone && !first { return; }
+        if peek(t + KEYED_ALONE) != 0 { if sharing != 0 || alone == ON_THEIR_WAY { return; } alone += 1; } else { if alone != 0 { return; } sharing += 1; }
         let next = peek(t + KEYED_NEXT);
         unkey(s, t);
         rouse(s, t);
-        if alone { return; }
-        first = false;
         t = next_of(next, key);
     }
 }
