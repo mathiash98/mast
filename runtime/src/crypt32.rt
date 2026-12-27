@@ -32,6 +32,9 @@ const B_TWIN: u64 = 32;
 pub const CONTEXT: u64 = 40;
 pub const INFO: u64 = 80;
 const FIXED: u64 = 288;
+/// Set in B_NEXT of a certificate that was taken out of its store while somebody has it: the next one, held, so that an enumeration
+/// goes on from there.
+const OUT: u64 = 1;
 
 // A 32-bit program gets a twin of the block's CERT_CONTEXT, in its own memory and layout: a mark and the block's place, the
 // context of 20 bytes, its CERT_INFO of 112, the extensions of 16 each, and the bytes that all of them lead to. The block is
@@ -360,6 +363,7 @@ pub fn let_go<S: Sys>(s: &S, block: u64) {
     let left = peek(block + B_REFS) - 1;
     poke(block + B_REFS, left);
     if left != 0 { return; }
+    if peek(block + B_NEXT) & OUT != 0 && peek(block + B_NEXT) != OUT { let_go(s, peek(block + B_NEXT) & !OUT); }
     poke(block + B_MAGIC, 0);
     crate::chains::dropped(s, block, 0);
     let seen = peek(block + B_TWIN);
@@ -367,6 +371,24 @@ pub fn let_go<S: Sys>(s: &S, block: u64) {
     let _ = s.w64(seen - TWIN, 0);
     crate::heap::free(s, s.p(HEAP), seen - TWIN);
     give_back(block);
+}
+/// A certificate is out of its store's list, which lets go of it.
+fn take_out<S: Sys>(s: &S, block: u64) {
+    let next = peek(block + B_NEXT);
+    if peek(block + B_REFS) > 1 { if next != 0 { hold(next); } poke(block + B_NEXT, next | OUT); } else { poke(block + B_NEXT, 0); }
+    let_go(s, block);
+}
+/// The one after it in its store, also when it isn't there any more, or the next ones aren't.
+fn next_of(st: u64, block: u64) -> u64 {
+    let mut n = peek(block + B_NEXT);
+    if n & OUT == 0 { return n; }
+    while n & OUT != 0 {
+        if n == OUT { return 0; }
+        let further = peek(n - OUT + B_NEXT);
+        n = if further & OUT != 0 { further } else { n - OUT };
+    }
+    // Its store may be closed since.
+    if peek(n + B_STORE) == st { n } else { 0 }
 }
 /// The DER of a certificate: where it is and how long.
 pub fn der_of(block: u64) -> (u64, u64) { (peek(block + CONTEXT + 8), peek32(block + CONTEXT + 16)) }
@@ -443,7 +465,7 @@ pub fn CertEnumCertificatesInStore<S: Sys>(s: &S, h: u64, previous: u64) -> Answ
     let Some(st) = store_of(s, h) else { return fail(s, ERROR_INVALID_PARAMETER); };
     let next = if previous == 0 { first_of(s, st) } else {
         let Some(b) = block_of(s, previous) else { return fail(s, ERROR_INVALID_PARAMETER); };
-        let n = peek(b + B_NEXT);
+        let n = next_of(st, b);
         let_go(s, b);
         n
     };
@@ -485,8 +507,7 @@ pub fn add_to<S: Sys>(s: &S, st: u64, b: u64, how: u64, out: u64) -> Answer {
                     if how == 5 { crate::certs_lists::share(s, x, b); }
                     poke(b + B_NEXT, peek(x + B_NEXT));
                     if link == 0 { poke(st + S_FIRST, b); } else { poke(link + B_NEXT, b); }
-                    poke(x + B_NEXT, 0);
-                    let_go(s, x);
+                    take_out(s, x);
                     poke(b + B_STORE, st);
                     set_store(s, b, st)?;
                     crate::certs_stores::saved(s, st, 1, b);
@@ -540,9 +561,8 @@ pub fn CertDeleteCertificateFromStore<S: Sys>(s: &S, context: u64) -> Answer {
         while x != 0 {
             if x == b {
                 if link == 0 { poke(st + S_FIRST, peek(x + B_NEXT)); } else { poke(link + B_NEXT, peek(x + B_NEXT)); }
-                poke(x + B_NEXT, 0);
                 crate::certs_stores::removed(s, st, 1, x);
-                let_go(s, x);
+                take_out(s, x);
                 break;
             }
             link = x;
@@ -639,7 +659,7 @@ pub fn CertFindCertificateInStore<S: Sys>(s: &S, h: u64, _encoding: u64, _flags:
     let Some(st) = store_of(s, h) else { return fail(s, ERROR_INVALID_PARAMETER); };
     let mut b = if previous == 0 { first_of(s, st) } else {
         let Some(p) = block_of(s, previous) else { return fail(s, ERROR_INVALID_PARAMETER); };
-        let n = peek(p + B_NEXT);
+        let n = next_of(st, p);
         let_go(s, p);
         n
     };

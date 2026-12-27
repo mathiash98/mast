@@ -777,6 +777,18 @@ static void chains() {
     CHECK(CertDeleteCertificateFromStore(kept));
     CertFreeCertificateContext(inter);
     CertCloseStore(ca, 0);
+    // Certificates that are deleted while they are enumerated, as the page of CertDeleteCertificateFromStore shows it.
+    HCERTSTORE emptied = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    for (const char *file : { "alone.der", "inter.der", "alone.der" }) {
+        PCCERT_CONTEXT one = certificate_in(file);
+        CHECK(CertAddCertificateContextToStore(emptied, one, CERT_STORE_ADD_ALWAYS, NULL));
+        CertFreeCertificateContext(one);
+    }
+    int deleted = 0;
+    for (PCCERT_CONTEXT one = NULL; (one = CertEnumCertificatesInStore(emptied, one)) != NULL; deleted++) CHECK(CertDeleteCertificateFromStore(CertDuplicateCertificateContext(one)));
+    IS(deleted, 3);
+    CHECK(!CertEnumCertificatesInStore(emptied, NULL));
+    CertCloseStore(emptied, 0);
     CertFreeCertificateChainEngine(below);
     // One that the Mac trusts is kept there for whoever reads the store later, also after a chain that wasn't good.
     CHECK(!in_ca(STAMPS));
