@@ -3,6 +3,7 @@
 //
 // tests/narrow/crt.c: the C runtime as 32-bit and 64-bit programs see it: tables of pointers, structures, whole numbers of 64
 // bits, times, real results and streams. tests/narrow/crt.sh builds it for each runtime, and it always prints crt.txt.
+#include <conio.h>
 #include <ctype.h>
 #include <direct.h>
 #include <errno.h>
@@ -184,6 +185,16 @@ static void printing(void) {
     CHECK(i == 12 && h == -3 && q == 9876543210ll && f == 1.5f && g == 2.25 && x == 255 && strcmp(b, "word") == 0 && strcmp(c, "abc") == 0 && n == 39);
     void *p = 0;
     CHECK(sscanf("0000BEEF", "%p", &p) == 1 && p == (void *)0xBEEF);
+#ifdef _UCRT
+    // swprintf of the C standard ends the text where the room ends.
+    wchar_t few[8] = L"xxxxxxx";
+    CHECK(swprintf(few, 4, L"%d", 123456) < 0 && !wcscmp(few, L"123") && few[4] == 'x');
+#endif
+    // To the console, if there is one.
+    int went = _cprintf("%s", "");
+    CHECK(went == 0 || went == -1);
+    int (__cdecl *volatile from_keys)(const char *, ...) = _cscanf;
+    CHECK(from_keys != 0);
     done("printing");
 }
 
@@ -396,6 +407,9 @@ static void times(void) {
     CHECK(t->tm_year == 101 && t->tm_mon == 8 && t->tm_mday == 9 && t->tm_hour == 1 && t->tm_min == 46 && t->tm_sec == 40 && t->tm_wday == 0 && t->tm_yday == 251);
     char b[80];
     CHECK(strftime(b, 80, "%Y-%m-%d %H:%M:%S %a %b", t) == 27 && !strcmp(b, "2001-09-09 01:46:40 Sun Sep"));
+    // A struct tm with a time alone, whose day is 0.
+    struct tm alone = {.tm_hour = 1, .tm_min = 2};
+    CHECK(strftime(b, 80, "%H:%M:%S", &alone) == 8 && !strcmp(b, "01:02:00"));
     wchar_t w[80];
     CHECK(wcsftime(w, 80, L"%j", t) == 3 && !wcscmp(w, L"252"));
     CHECK(!strcmp(asctime(t), "Sun Sep 09 01:46:40 2001\n") || !strcmp(asctime(t), "Sun Sep  9 01:46:40 2001\n"));
@@ -463,6 +477,7 @@ static void real(void) {
 static unsigned __stdcall thread(void *p) { errno = 5; *(int *)p += 1; Sleep(1); _endthreadex(errno == 5 ? 123 : 1); return 0; }
 static HANDLE event;
 static void __cdecl simple(void *p) { *(int *)p += 1; SetEvent(event); }
+static unsigned __stdcall random(void *to) { ((int *)to)[0] = rand(); srand(7); ((int *)to)[1] = rand(); return 0; }
 static void threads(void) {
     int n = 0;
     unsigned id = 0;
@@ -474,6 +489,13 @@ static void threads(void) {
     CloseHandle(h);
     event = CreateEventW(0, 0, 0, 0);
     CHECK(_beginthread(simple, 0, &n) != (uintptr_t)-1 && WaitForSingleObject(event, 10000) == 0 && n == 2);
+    // Each thread has a row of rand's of its own.
+    int first[2] = {0}, a[2];
+    srand(5); a[0] = rand(); a[1] = rand();
+    srand(5); CHECK(rand() == a[0]);
+    h = (HANDLE)_beginthreadex(0, 0, random, first, 0, 0);
+    CHECK(h && WaitForSingleObject(h, 10000) == 0 && first[0] == 41 && first[1] == 61 && rand() == a[1]);
+    CloseHandle(h);
     CHECK(_getpid() == (int)GetCurrentProcessId());
     done("threads");
 }

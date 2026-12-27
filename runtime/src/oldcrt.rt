@@ -148,6 +148,14 @@ pub fn _cwprintf_p<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(
 pub fn _vcwprintf_p<S: Sys>(s: &S, f: u64, list: u64) -> Answer { crt_io::print_console(s, OLD_WIDE, f, list, 2) }
 pub fn _cwprintf_p_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; crt_io::print_console(s, OLD_WIDE, f, list, 2) }
 pub fn _vcwprintf_p_l<S: Sys>(s: &S, f: u64, _l: u64, list: u64) -> Answer { crt_io::print_console(s, OLD_WIDE, f, list, 2) }
+pub fn _cscanf<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(s, 1)?; crt_io::scan_console(s, 0, f, list, 1) }
+pub fn _cscanf_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; crt_io::scan_console(s, 0, f, list, 1) }
+pub fn _cscanf_s<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(s, 1)?; crt_io::scan_console(s, SECURE, f, list, 1) }
+pub fn _cscanf_s_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; crt_io::scan_console(s, SECURE, f, list, 1) }
+pub fn _cwscanf<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(s, 1)?; crt_io::scan_console(s, WIDE_TEXT, f, list, 2) }
+pub fn _cwscanf_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; crt_io::scan_console(s, WIDE_TEXT, f, list, 2) }
+pub fn _cwscanf_s<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(s, 1)?; crt_io::scan_console(s, SECURE | WIDE_TEXT, f, list, 2) }
+pub fn _cwscanf_s_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; crt_io::scan_console(s, SECURE | WIDE_TEXT, f, list, 2) }
 pub fn scanf<S: Sys>(s: &S, f: u64) -> Answer { let list = crt_io::listed(s, 1)?; let at = crt_io::__acrt_iob_func(s, 0)?; crt_io::__stdio_common_vfscanf(s, 0, at, f, 0, list) }
 pub fn vscanf<S: Sys>(s: &S, f: u64, list: u64) -> Answer { let at = crt_io::__acrt_iob_func(s, 0)?; crt_io::__stdio_common_vfscanf(s, 0, at, f, 0, list) }
 pub fn _scanf_l<S: Sys>(s: &S, f: u64, _l: u64) -> Answer { let list = crt_io::listed(s, 2)?; let at = crt_io::__acrt_iob_func(s, 0)?; crt_io::__stdio_common_vfscanf(s, 0, at, f, 0, list) }

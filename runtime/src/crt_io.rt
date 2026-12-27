@@ -790,7 +790,8 @@ pub fn print_text<S: Sys>(s: &S, options: u64, to: u64, room: u64, f: u64, list:
     if to == 0 { return Ok(w.count); }
     if w.count < room { give_units(s, to, w, w.count, unit)?; crate::crt_text::put(s, to + w.count * unit, unit, 0)?; return Ok(w.count); }
     if room == 0 { return Ok(if options & 2 != 0 { w.count } else { END }); }
-    if options & 2 != 0 { give_units(s, to, w, room - 1, unit)?; crate::crt_text::put(s, to + (room - 1) * unit, unit, 0)?; return Ok(w.count); }
+    // The old functions, and the new runtime's that stand for them with option 1, leave out the zero. swprintf of the C standard ends every text.
+    if options & 2 != 0 || options & (OLD | 1) == 0 { give_units(s, to, w, room - 1, unit)?; crate::crt_text::put(s, to + (room - 1) * unit, unit, 0)?; return Ok(if options & 2 != 0 { w.count } else { END }); }
     give_units(s, to, w, room, unit)?;
     Ok(if w.count == room { room } else { END })
 }
@@ -903,16 +904,24 @@ pub fn __stdio_common_vsnwprintf_s<S: Sys>(s: &S, o: u64, to: u64, room: u64, li
 
 // scanf.
 
-/// Where the characters come from: a stream, or text of the guest's.
+/// Where the characters come from: a stream, the console's keys, or text of the guest's.
 struct Source { stream: u64, at: u64, left: u64, unit: u64, taken: u64 }
+/// The stream of a Source that is the console, which has none.
+const KEYS: u64 = 1;
+/// A key, shown as it is typed. One that was looked at and left was shown then.
+fn key<S: Sys>(s: &S, unit: u64) -> Answer {
+    if let Some(v) = crate::conio::kept(s, unit) { return Ok(v); }
+    if unit == 1 { let v = crate::conio::_getche(s)?; Ok(if v == 0xFFFFFFFF { END } else { v }) } else { let v = crate::conio::_getwche(s)?; Ok(if v == 0xFFFF { END } else { v }) }
+}
 fn take<S: Sys>(s: &S, r: &mut Source) -> Answer {
+    if r.stream == KEYS { let v = key(s, r.unit)?; if v != END { r.taken += 1; } return Ok(v); }
     let v = if r.stream != 0 { if r.unit == 1 { get_byte(s, r.stream) } else { get_unit(s, r.stream) } } else if r.left == 0 { END } else { let v = crate::crt_text::get(s, r.at, r.unit)?; if v == 0 { END } else { r.at += r.unit; r.left -= 1; v } };
     if v != END { r.taken += 1; }
     Ok(v)
 }
-fn untake(r: &mut Source, v: u64) { if v == END { return; } r.taken -= 1; if r.stream != 0 { put_back(r.stream, v); } else { r.at -= r.unit; r.left += 1; } }
+fn untake<S: Sys>(s: &S, r: &mut Source, v: u64) { if v == END { return; } r.taken -= 1; if r.stream == KEYS { crate::conio::keep(s, v, r.unit); } else if r.stream != 0 { put_back(r.stream, v); } else { r.at -= r.unit; r.left += 1; } }
 fn blank(v: u64) -> bool { v == 32 || (v >= 9 && v <= 13) }
-fn skip<S: Sys>(s: &S, r: &mut Source) -> Result<bool, Fault> { loop { let v = take(s, r)?; if v == END { return Ok(false); } if !blank(v) { untake(r, v); return Ok(true); } } }
+fn skip<S: Sys>(s: &S, r: &mut Source) -> Result<bool, Fault> { loop { let v = take(s, r)?; if v == END { return Ok(false); } if !blank(v) { untake(s, r, v); return Ok(true); } } }
 
 /// Whether a character is in the set that starts at `i` in the format, behind its bracket.
 fn in_set(f: Wide, start: u64, end: u64, v: u64) -> bool {
@@ -940,7 +949,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
             if letter == 37 { i += 1; skip(s, &mut r)?; }
             let v = take(s, &mut r)?;
             if v == END { return nothing(done); }
-            if v != letter { untake(&mut r, v); return Ok(done); }
+            if v != letter { untake(s, &mut r, v); return Ok(done); }
             continue;
         }
         let quiet = f.get(i) == 42;
@@ -977,7 +986,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                 }
                 if base == 0 { base = 10; }
                 while left > 0 && v != END && digit(v) < base { value = value.wrapping_mul(base).wrapping_add(digit(v)); any = true; left -= 1; v = take(s, &mut r)?; }
-                untake(&mut r, v);
+                untake(s, &mut r, v);
                 if !any { return Ok(done); }
                 if quiet { continue; }
                 if less { value = minus(value); }
@@ -1010,7 +1019,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                             let low = if v >= 65 && v <= 90 { v + 32 } else { v };
                             !digits && !dot && ((k < 8 && word[k as usize] as u64 == low && (start || peek8(b.at + b.size - k) == 105)) || (k < 3 && other[k as usize] as u64 == low && (start || peek8(b.at + b.size - k) == 110)))
                         };
-                    if !ok { untake(&mut r, v); break; }
+                    if !ok { untake(s, &mut r, v); break; }
                     // The letters are kept small, so that the tests above need one form.
                     b.byte(if v >= 65 && v <= 90 { v + 32 } else { v });
                     left -= 1;
@@ -1044,7 +1053,7 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
                     let v = take(s, &mut r)?;
                     if v == END { ended = true; break; }
                     let ok = if single_chars { true } else if kind == 91 { in_set(f, start + if not { 1 } else { 0 }, end, v) != not } else { !blank(v) };
-                    if !ok { untake(&mut r, v); break; }
+                    if !ok { untake(s, &mut r, v); break; }
                     b.unit(v);
                 }
                 let w = b.done();
@@ -1075,6 +1084,10 @@ fn scan<S: Sys>(s: &S, options: u64, mut r: Source, f: u64, list: u64) -> Answer
 fn scan_stream<S: Sys>(s: &S, o: u64, at: u64, f: u64, list: u64, unit: u64) -> Answer { let Some(stream) = of(s, at) else { return no_stream(s, END); }; scan(s, o, Source { stream, at: 0, left: 0, unit, taken: 0 }, f, list) }
 pub fn __stdio_common_vfscanf<S: Sys>(s: &S, o: u64, at: u64, f: u64, _l: u64, list: u64) -> Answer { scan_stream(s, o, at, f, list, 1) }
 pub fn __stdio_common_vfwscanf<S: Sys>(s: &S, o: u64, at: u64, f: u64, _l: u64, list: u64) -> Answer { scan_stream(s, o, at, f, list, 2) }
+/// _cscanf's: from the keys.
+pub fn scan_console<S: Sys>(s: &S, o: u64, f: u64, list: u64, unit: u64) -> Answer { scan(s, o, Source { stream: KEYS, at: 0, left: 0, unit, taken: 0 }, f, list) }
+pub fn __conio_common_vcscanf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { scan_console(s, o, f, list, 1) }
+pub fn __conio_common_vcwscanf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { scan_console(s, o, f, list, 2) }
 pub fn __stdio_common_vsscanf<S: Sys>(s: &S, o: u64, at: u64, count: u64, f: u64, _l: u64, list: u64) -> Answer { if at == 0 { return invalid(s, EINVAL, END); } scan(s, o, Source { stream: 0, at, left: count, unit: 1, taken: 0 }, f, list) }
 pub fn __stdio_common_vswscanf<S: Sys>(s: &S, o: u64, at: u64, count: u64, f: u64, _l: u64, list: u64) -> Answer { if at == 0 { return invalid(s, EINVAL, END); } scan(s, o, Source { stream: 0, at, left: count, unit: 2, taken: 0 }, f, list) }
 
@@ -1289,6 +1302,12 @@ fn to_console<S: Sys>(s: &S, from: u64, n: u64, narrow: bool) -> Result<bool, Fa
     object::close(s, h);
     Ok(r != 0)
 }
+pub fn __conio_common_vcprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcwprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
+pub fn __conio_common_vcwprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
+pub fn __conio_common_vcwprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
 /// _cprintf's: a format's text at the console.
 pub fn print_console<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Answer {
     let Some(w) = formatted(s, options, f, list, unit)? else { return Ok(END); };

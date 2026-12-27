@@ -561,6 +561,14 @@ _cputs i32(str) implemented
 _cputws i32(wstr) implemented
 _putch i32(i32) implemented
 _putwch u16(u16) implemented
+__conio_common_vcprintf i32(u64,str,ptr,ptr) partial
+__conio_common_vcprintf_s i32(u64,str,ptr,ptr) partial
+__conio_common_vcprintf_p i32(u64,str,ptr,ptr) partial
+__conio_common_vcwprintf i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcwprintf_s i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcwprintf_p i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcscanf i32(u64,str,ptr,ptr) partial
+__conio_common_vcwscanf i32(u64,wstr,ptr,ptr) partial
 _fclose_nolock = ucrtbase.fclose
 _fflush_nolock = ucrtbase.fflush
 _fgetc_nolock = ucrtbase.fgetc

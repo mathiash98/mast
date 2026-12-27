@@ -202,6 +202,14 @@ _cwprintf_p i32(wstr) partial
 _vcwprintf_p i32(wstr,ptr) partial
 _cwprintf_p_l i32(wstr,ptr) partial
 _vcwprintf_p_l i32(wstr,ptr,ptr) partial
+_cscanf i32(str) partial
+_cscanf_l i32(str,ptr) partial
+_cscanf_s i32(str) partial
+_cscanf_s_l i32(str,ptr) partial
+_cwscanf i32(wstr) partial
+_cwscanf_l i32(wstr,ptr) partial
+_cwscanf_s i32(wstr) partial
+_cwscanf_s_l i32(wstr,ptr) partial
 scanf i32(str) partial
 vscanf i32(str,ptr) partial
 _scanf_l i32(str,ptr) partial

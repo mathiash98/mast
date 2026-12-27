@@ -2109,6 +2109,14 @@ pub fn crt_io__cputs(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m 
 pub fn crt_io__cputws(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_cputws(&s, a0); finish(&s, m, r) }
 pub fn crt_io__putch(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_putch(&s, a0); finish(&s, m, r) }
 pub fn crt_io__putwch(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_putwch(&s, a0); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcprintf(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcprintf(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcprintf_s(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcprintf_s(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcprintf_p(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcprintf_p(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcwprintf(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcwprintf(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcwprintf_s(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcwprintf_s(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcwprintf_p(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcwprintf_p(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcscanf(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcscanf(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn crt_io___conio_common_vcwscanf(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::__conio_common_vcwscanf(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn crt_io__fstat64i32(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_fstat64i32(&s, a0, a1); finish(&s, m, r) }
 pub fn crt_io__fstat32(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_fstat32(&s, a0, a1); finish(&s, m, r) }
 pub fn crt_io__findfirst64(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_io::_findfirst64(&s, a0, a1); finish(&s, m, r) }
@@ -2597,6 +2605,14 @@ pub fn oldcrt__cwprintf_p(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; l
 pub fn oldcrt__vcwprintf_p(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_vcwprintf_p(&s, a0, a1); finish(&s, m, r) }
 pub fn oldcrt__cwprintf_p_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cwprintf_p_l(&s, a0, a1); finish(&s, m, r) }
 pub fn oldcrt__vcwprintf_p_l(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_vcwprintf_p_l(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn oldcrt__cscanf(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cscanf(&s, a0); finish(&s, m, r) }
+pub fn oldcrt__cscanf_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cscanf_l(&s, a0, a1); finish(&s, m, r) }
+pub fn oldcrt__cscanf_s(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cscanf_s(&s, a0); finish(&s, m, r) }
+pub fn oldcrt__cscanf_s_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cscanf_s_l(&s, a0, a1); finish(&s, m, r) }
+pub fn oldcrt__cwscanf(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cwscanf(&s, a0); finish(&s, m, r) }
+pub fn oldcrt__cwscanf_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cwscanf_l(&s, a0, a1); finish(&s, m, r) }
+pub fn oldcrt__cwscanf_s(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cwscanf_s(&s, a0); finish(&s, m, r) }
+pub fn oldcrt__cwscanf_s_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_cwscanf_s_l(&s, a0, a1); finish(&s, m, r) }
 pub fn oldcrt_scanf(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::scanf(&s, a0); finish(&s, m, r) }
 pub fn oldcrt_vscanf(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::vscanf(&s, a0, a1); finish(&s, m, r) }
 pub fn oldcrt__scanf_l(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::oldcrt::_scanf_l(&s, a0, a1); finish(&s, m, r) }
