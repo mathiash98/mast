@@ -612,7 +612,7 @@ fn blob_equal<S: Sys>(s: &S, blob: u64, at: u64, n: u64) -> Result<bool, Fault> 
     Ok(crate::own::same(q, at, n))
 }
 /// Whether a certificate is one that a search asks for.
-fn matches<S: Sys>(s: &S, b: u64, kind: u64, parameter: u64) -> Result<bool, Fault> {
+fn matches<S: Sys>(s: &S, b: u64, kind: u64, flags: u64, parameter: u64) -> Result<bool, Fault> {
     let info = b + INFO;
     match kind {
         0 => Ok(true),
@@ -639,6 +639,34 @@ fn matches<S: Sys>(s: &S, b: u64, kind: u64, parameter: u64) -> Result<bool, Fau
         }
         0x60000 => blob_equal(s, s.part(parameter, 24, 12), peek(info + 128), peek32(info + 120)),
         0xF0000 => { let (k, n) = key_identifier(s, b); blob_equal(s, parameter, k, n) }
+        // A property that it has, and a private key: CERT_KEY_PROV_INFO_PROP_ID 2, CERT_KEY_CONTEXT_PROP_ID 5 and CERT_NCRYPT_KEY_HANDLE_PROP_ID 78.
+        0x50000 => Ok(crate::chains::property(s, b, s.r32(parameter)?) != 0),
+        0x150000 => Ok(crate::chains::property(s, b, 2) != 0 || crate::chains::property(s, b, 5) != 0 || crate::chains::property(s, b, 78) != 0),
+        // Enhanced uses: all that are named, or with CERT_FIND_OR_ENHKEY_USAGE_FLAG 16 one of them. One without the extension only with
+        // CERT_FIND_OPTIONAL_ENHKEY_USAGE_FLAG 1.
+        0xA0000 => {
+            if extension(b, b"2.5.29.37").is_none() { return Ok(flags & 1 != 0); }
+            if parameter == 0 { return Ok(true); }
+            let (count, names) = (s.r32(parameter)?, s.rp(parameter + s.word(parameter))?);
+            let (mut i, mut fit) = (0u64, 0u64);
+            while i < count {
+                let at = crate::layout::word_of(s, names, i)?;
+                let n = s.length(at, 1)?;
+                if crate::chains::usable(b, s.span(at, n + 1, READ)?) { fit += 1; }
+                i += 1;
+            }
+            Ok(if flags & 16 != 0 { fit != 0 } else { fit == count })
+        }
+        // A CERT_ID: the issuer and the number 1, the key's identifier 2, or the SHA-1 3.
+        0x100000 => {
+            let at = s.part(parameter, 8, 4);
+            match s.r32(parameter)? {
+                1 => Ok(blob_equal(s, at, peek(info + 56), peek32(info + 48))? && blob_equal(s, at + 2 * s.word(parameter), peek(info + 16), peek32(info + 8))?),
+                2 => { let (k, n) = key_identifier(s, b); blob_equal(s, at, k, n) }
+                3 => { let (h, n) = hash_of(s, b, 2); blob_equal(s, at, h, n) }
+                _ => Ok(false),
+            }
+        }
         _ => Ok(false),
     }
 }
@@ -654,8 +682,8 @@ fn contains_folded(hay: Wide, needle: Wide) -> bool {
     }
     false
 }
-/// CertFindCertificateInStore. Partial: searches by enhanced key usage, property and certificate id find none.
-pub fn CertFindCertificateInStore<S: Sys>(s: &S, h: u64, _encoding: u64, _flags: u64, kind: u64, parameter: u64, previous: u64) -> Answer {
+/// CertFindCertificateInStore. Partial: a certificate's uses are those of its extension, and searches by attributes find none.
+pub fn CertFindCertificateInStore<S: Sys>(s: &S, h: u64, _encoding: u64, flags: u64, kind: u64, parameter: u64, previous: u64) -> Answer {
     let Some(st) = store_of(s, h) else { return fail(s, ERROR_INVALID_PARAMETER); };
     let mut b = if previous == 0 { first_of(s, st) } else {
         let Some(p) = block_of(s, previous) else { return fail(s, ERROR_INVALID_PARAMETER); };
@@ -665,7 +693,7 @@ pub fn CertFindCertificateInStore<S: Sys>(s: &S, h: u64, _encoding: u64, _flags:
     };
     let kind = kind & 0xFFFFFFFF;
     while b != 0 {
-        if matches(s, b, kind, parameter)? { hold(b); set_store(s, b, h)?; return Ok(context_of(b)); }
+        if matches(s, b, kind, flags, parameter)? { hold(b); set_store(s, b, h)?; return Ok(context_of(b)); }
         b = peek(b + B_NEXT);
     }
     fail(s, CRYPT_E_NOT_FOUND)

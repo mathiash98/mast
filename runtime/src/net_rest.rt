@@ -484,7 +484,7 @@ fn v4(w: Wide, strict: bool) -> Option<(u64, u64)> {
     Some(((v as u32).swap_bytes() as u64, i))
 }
 /// An IPv6 address at the start into 16 bytes at `to`, and where it ends.
-fn v6(w: Wide, to: u64) -> Option<u64> {
+pub fn v6(w: Wide, to: u64) -> Option<u64> {
     let mut groups = [0u64; 8];
     let (mut n, mut gap, mut i) = (0usize, 9usize, 0u64);
     if w.get(0) == 58 { if w.count < 2 || w.get(1) != 58 { return None; } gap = 0; i = 2; }

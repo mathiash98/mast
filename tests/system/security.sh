@@ -36,7 +36,7 @@ from=$(date -u -v-2d +%y%m%d%H%M%SZ) until=$(date -u -v+30d +%y%m%d%H%M%SZ) issu
 certificate root 'basicConstraints=critical,CA:TRUE\n' $from $until -selfsign -keyfile root.key
 certificate inter 'basicConstraints=critical,CA:TRUE\n' $from $until -cert root.pem -keyfile root.key
 for name in alone:der bundled:p7c; do
-  certificate ${name%:*} "extendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:$issuers/inter.${name#*:}\n" $from $until -cert inter.pem -keyfile inter.key
+  certificate ${name%:*} "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:mast.test,IP:::1\nbasicConstraints=CA:FALSE\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:$issuers/inter.${name#*:}\n" $from $until -cert inter.pem -keyfile inter.key
 done
 mkdir issuers; mv inter.der issuers; cp issuers/inter.der .
 /usr/bin/openssl crl2pkcs7 -nocrl -certfile root.pem -certfile inter.pem -outform der -out issuers/inter.p7c

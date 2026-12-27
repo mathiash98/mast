@@ -790,6 +790,71 @@ static void chains() {
     CHECK(!CertEnumCertificatesInStore(emptied, NULL));
     CertCloseStore(emptied, 0);
     CertFreeCertificateChainEngine(below);
+    // An engine's additional stores help as CA does.
+    HCERTSTORE more = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL), roots = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    PCCERT_CONTEXT below_root = certificate_in("inter.der"), its_own = certificate_in("root.der"), named = certificate_in("alone.der");
+    CHECK(CertAddCertificateContextToStore(more, below_root, CERT_STORE_ADD_ALWAYS, NULL) && CertAddCertificateContextToStore(roots, its_own, CERT_STORE_ADD_ALWAYS, NULL));
+    CERT_CHAIN_ENGINE_CONFIG ec = { sizeof ec };
+    ec.cAdditionalStore = 1; ec.rghAdditionalStore = &more; ec.hExclusiveRoot = roots;
+    ec.dwFlags = CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL;
+    HCERTCHAINENGINE helped = NULL;
+    CHECK(CertCreateCertificateChainEngine(&ec, &helped));
+    CertCloseStore(roots, 0);
+    j = judged("alone.der", helped, NULL, 0, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    // Servers by their IPv6 address.
+    for (const wchar_t *server : { L"::1", L"[::1]", L"0:0:0:0:0:0:0:1", L"::2", L"mast.test", L"other.test" }) {
+        CERT_CHAIN_PARA para = { sizeof para };
+        PCCERT_CHAIN_CONTEXT chain = NULL;
+        CHECK(CertGetCertificateChain(helped, named, NULL, NULL, &para, 0, NULL, &chain));
+        HTTPSPolicyCallbackData https = {};
+        https.cbStruct = sizeof https; https.dwAuthType = AUTHTYPE_SERVER; https.pwszServerName = (WCHAR *)server;
+        CERT_CHAIN_POLICY_PARA pp = { sizeof pp, 0, &https };
+        CERT_CHAIN_POLICY_STATUS ps = { sizeof ps };
+        CHECK(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &pp, &ps));
+        IS(ps.dwError, wcschr(server, L'2') || *server == L'o' ? (DWORD)CERT_E_CN_NO_MATCH : 0);
+        CertFreeCertificateChain(chain);
+    }
+    // One that is in the store Disallowed is refused.
+    HCERTSTORE disallowed = CertOpenSystemStoreW(0, L"Disallowed");
+    PCCERT_CONTEXT there = NULL;
+    CHECK(CertAddCertificateContextToStore(disallowed, below_root, CERT_STORE_ADD_ALWAYS, &there));
+    j = judged("alone.der", helped, NULL, 0, 0);
+    IS(j.errors, CERT_TRUST_IS_EXPLICIT_DISTRUST);
+    IS(j.policy, (DWORD)TRUST_E_EXPLICIT_DISTRUST);
+    CHECK(CertDeleteCertificateFromStore(there));
+    IS(judged("alone.der", helped, NULL, 0, 0).errors, 0);
+    CertCloseStore(disallowed, 0);
+    CertFreeCertificateChainEngine(helped);
+    // Searches by uses, by a property and by an id.
+    CHECK(CertAddCertificateContextToStore(more, named, CERT_STORE_ADD_ALWAYS, NULL));
+    char server_use[] = szOID_PKIX_KP_SERVER_AUTH, client_use[] = szOID_PKIX_KP_CLIENT_AUTH;
+    LPSTR uses[] = { server_use, client_use };
+    CERT_ENHKEY_USAGE wanted = { 1, uses };
+    auto found = [&](DWORD flags, DWORD kind, const void *what) {
+        int n = 0;
+        for (PCCERT_CONTEXT one = NULL; (one = CertFindCertificateInStore(more, X509_ASN_ENCODING, flags, kind, what, one)) != NULL;) n++;
+        return n;
+    };
+    IS(found(0, CERT_FIND_ENHKEY_USAGE, &wanted), 1);
+    IS(found(CERT_FIND_OPTIONAL_ENHKEY_USAGE_FLAG, CERT_FIND_ENHKEY_USAGE, &wanted), 2);
+    wanted.cUsageIdentifier = 2;
+    IS(found(0, CERT_FIND_ENHKEY_USAGE, &wanted), 0);
+    IS(found(CERT_FIND_OR_ENHKEY_USAGE_FLAG, CERT_FIND_ENHKEY_USAGE, &wanted), 1);
+    DWORD friendly = CERT_FRIENDLY_NAME_PROP_ID;
+    IS(found(0, CERT_FIND_PROPERTY, &friendly), 0);
+    PCCERT_CONTEXT first = CertEnumCertificatesInStore(more, NULL);
+    CRYPT_DATA_BLOB friendly_name = { 10, (BYTE *)L"Mast" };
+    CHECK(CertSetCertificateContextProperty(first, CERT_FRIENDLY_NAME_PROP_ID, 0, &friendly_name));
+    IS(found(0, CERT_FIND_PROPERTY, &friendly), 1);
+    CERT_ID id = {};
+    id.dwIdChoice = CERT_ID_ISSUER_SERIAL_NUMBER;
+    id.IssuerSerialNumber.Issuer = first->pCertInfo->Issuer; id.IssuerSerialNumber.SerialNumber = first->pCertInfo->SerialNumber;
+    IS(found(0, CERT_FIND_CERT_ID, &id), 1);
+    CertFreeCertificateContext(first);
+    CertFreeCertificateContext(below_root); CertFreeCertificateContext(its_own); CertFreeCertificateContext(named);
+    CertCloseStore(more, 0);
     // One that the Mac trusts is kept there for whoever reads the store later, also after a chain that wasn't good.
     CHECK(!in_ca(STAMPS));
     HCERTSTORE given = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
