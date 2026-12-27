@@ -1611,12 +1611,13 @@ no entitlement for it.
 | --- | --- |
 | `mast_launch`, `mast_wait`, `mast_wait_async`, `mast_terminate`, `mast_process_stdio`, `mast_release` | Running a program |
 | `mast_inspect`, `mast_check`, `mast_report_free`, `mast_signer`, `mast_is_addon`, `mast_program_icon` | Looking at one before |
+| `mast_lacks`, `mast_lacks_free`, `mast_lacks_answer`, `mast_lack_install`, `mast_addon_name` | [What a game lacks](launching.md#a-game-that-brings-its-own-installers) and has an installer for |
 | `mast_app_add`, `mast_apps_update` | [Mac apps](launching.md) for programs and games |
 | `mast_container_for`, `_open`, `_list`, `_id`, `_name`, `_path`, `_grant`, `_delete`, `_free`, `_list_free` | Containers |
 | `mast_capabilities`, `mast_version`, `mast_strerror` | What this Mac and this Mast can do |
 
 `mast_options` has the folder, environment, container, input and output, a view to draw in, and a function that hears of events: ended,
-crashed, function missing.
+crashed, function missing, DLL missing.
 
 ### The command
 

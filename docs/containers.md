@@ -48,6 +48,10 @@ Your other files aren't visible to it.
   container** is below **For mods and problems**. The page **Storage** has **Install into it** beside every container. In Terminal:
   `mast run --container ID Setup.exe`, with the ID that `mast containers` shows.
 - **Updating Mast changes nothing in it.** Programs, logins and saved games stay.
+- **Updating, moving or copying a game changes nothing either.** Which container it has is written down with its folder. A copy made by way of
+  another computer may lose that.
+- **All programs in a game's folder share one,** unless they say that they are another product. Programs that lie loose in Downloads or on a disk have one each.
+- **With a program's app in the Trash, Mast asks once** whether its container goes there too. Until you empty the Trash, you can put it back.
 - **Deleting a container deletes all that is in it**, games and saves too. The program then starts afresh.
 - **Many containers are normal.** Each installer or program that you open by itself gets one, so ten make ten. The app's page **Storage** lists them
   with their sizes, and moves one, or all empty ones, to the Trash.

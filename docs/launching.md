@@ -19,12 +19,34 @@ Double-click the `.exe` where it lies. Mast.app opens it.
 1. **A question, once.** Before a downloaded program runs for the first time, Mast says which program downloaded it
    and who signed it: `Signed by` with the name in a signature that Mast has verified, that nobody signed it, or that
    its signature isn't good. The answer is kept with the file, so a new download is asked about again.
-2. **It runs** in a container of its own folder's.
+2. **It runs** in [a container](containers.md) of its own.
 3. **It gets an app** in `~/Applications/Mast`, with its own name and icon. From then on Spotlight, Launchpad and the
    Dock find it like any app.
 
+A program that you drop on Mast's app, or choose there with **Run a program**, is opened the same way.
+
 An installer gets no app; what it installs does, from its shortcuts. Mast knows installers by the words that Windows'
 own installer detection looks for.
+
+## A game that brings its own installers
+
+Many games need something of Microsoft's or others that Windows doesn't have by itself, and bring its installer in a folder such as `_Redist`.
+**Open the game, not the installers.** If something is missing, Mast finds the installer in the game's folder and asks once:
+
+| Answer | What happens |
+| --- | --- |
+| **Install and Open** | The installers run one after another, then the game starts |
+| **Open Anyway** | The game starts without them. Mast asks again when the game has changed |
+| **Cancel** | Nothing |
+
+- **What Mast looks for:** Visual C++, DirectX's older parts (`d3dx9_43.dll` and the like), OpenAL and PhysX.
+- **An installer whose maker's signature is good** installs for every program, so the next game has it already.
+- **One that Mast can't verify**, as OpenAL's old one, is a question of its own. It installs for this game alone, and shows its own windows.
+- **It worked if the DLL is there**, whatever the installer said. One that failed isn't run again by itself.
+- **A game of Steam's, Epic's or another launcher's** is left to the launcher, which installs these itself.
+
+**If a program can't start because a DLL is missing, an alert names it**, says what brings it, and offers the installer if there is one. In Terminal, `mast run`
+says the same and asks nothing.
 
 ## Games of launchers
 
