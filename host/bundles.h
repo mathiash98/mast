@@ -13,6 +13,7 @@ typedef struct {
     uint64_t width, height, flags;
     const char *key;
     const char *const *types;
+    const char *start_in;           // a Windows folder, or NULL
 } entry;
 
 // ~/Applications/Mast, or MAST_BUNDLES, or nil where no apps are made.

@@ -40,7 +40,7 @@ program asked for that Mast doesn't have. **Nothing is sent anywhere.** Your nam
 
 | Command | What it does |
 | --- | --- |
-| `mast check game.exe` | Lists what the program needs, and what is missing |
+| `mast check game.exe` | Lists what the program needs, and what is missing. What is installed in its container or for every program counts as there |
 | `mast trace FOLDER game.exe` | Writes each call to Windows into files in FOLDER |
 | `mast trace --only 'Create*,Reg*' FOLDER game.exe` | Only the calls named. Better for games, as a full trace is slow |
 | `mast record --to bug.tape game.exe` | Records a run |

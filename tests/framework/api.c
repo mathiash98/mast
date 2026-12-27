@@ -4,6 +4,7 @@
 // Tests include/mast.h from the outside, as an app would use it: api PROGRAMS, the folder with the programs that
 // `run.sh` built. MAST_CONTAINERS names an empty folder.
 
+#include <copyfile.h>
 #include <dispatch/dispatch.h>
 #include <mast/mast.h>
 #include <removefile.h>
@@ -31,7 +32,7 @@ static void hear(mast_process *p, const mast_event *e, void *ctx) {
     if (p != h->process || e->struct_size != sizeof *e) h->wrong_process = 1;
     char line[512];
     if (e->kind == MAST_EVENT_EXIT) snprintf(line, sizeof line, "exit %08x\n", (unsigned)e->exit_code);
-    else snprintf(line, sizeof line, "%s %s\n", e->kind == MAST_EVENT_CRASH ? "crash" : e->kind == MAST_EVENT_MISSING_EXPORT ? "missing" : "?", e->detail ? e->detail : "");
+    else snprintf(line, sizeof line, "%s %s\n", e->kind == MAST_EVENT_CRASH ? "crash" : e->kind == MAST_EVENT_MISSING_EXPORT ? "missing" : e->kind == MAST_EVENT_MISSING_DLL ? "nodll" : "?", e->detail ? e->detail : "");
     strlcat(h->lines, line, sizeof h->lines);
     if (e->kind == MAST_EVENT_EXIT) dispatch_semaphore_signal(h->ended);
 }
@@ -70,7 +71,7 @@ static int run(const char *program, const char *const argv[], mast_options *o, c
 
 int main(int argc, char **argv) {
     const char *programs = argv[1];
-    char *layers = in(programs, "layers.exe"), *exits = in(programs, "exits.exe"), *named = in(programs, "named.exe");
+    char *layers = in(programs, "layers.exe"), *exits = in(programs, "exits.exe"), *named = in(programs, "named.exe"), *engine = in(programs, "engine.exe");
     char text[4096];
     mast_process *p = (void *)1;
     int code;
@@ -148,6 +149,41 @@ int main(int argc, char **argv) {
     CHECK(mast_container_for(n1, &e) == MAST_OK && mast_container_for(n2, &f) == MAST_OK && !strcmp(mast_container_id(e), mast_container_id(f)));
     CHECK(!strcmp(mast_container_name(e), "Named Program") && !strcmp(mast_container_id(e), info.container_id));
 
+    // An update with other texts keeps the container, and so do a copy of the folder and one that was moved. Two games with nothing but
+    // their engine's texts are two.
+    char *u1 = in(folder, "u1"), *u2 = in(folder, "u2"), *u3 = in(folder, "u3"), *g1 = in(folder, "g1"), *g2 = in(folder, "g2");
+    mkdir(u1, 0755); mkdir(g1, 0755); mkdir(g2, 0755); mkdir(in(g1, "Binaries"), 0755);
+    mast_container *x, *y, *z;
+    copy(layers, in(u1, "game.exe"));
+    CHECK(mast_container_for(in(u1, "game.exe"), &x) == MAST_OK);
+    remove(in(u1, "game.exe")); copy(named, in(u1, "Game.exe"));
+    CHECK(mast_container_for(in(u1, "Game.exe"), &y) == MAST_OK && !strcmp(mast_container_id(x), mast_container_id(y)) && strcmp(mast_container_id(y), info.container_id));
+    CHECK(copyfile(u1, u2, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE) == 0 && rename(u2, u3) == 0);
+    CHECK(mast_container_for(in(u3, "Game.exe"), &z) == MAST_OK && !strcmp(mast_container_id(x), mast_container_id(z)));
+    // Another program there is the neighbour's, with its own texts.
+    copy(engine, in(u1, "other.exe")); copy(engine, in(g1, "Launcher.exe")); copy(layers, in(g1, "Binaries/game.exe")); copy(engine, in(g2, "Launcher.exe"));
+    mast_container *l1, *b1, *l2;
+    CHECK(mast_container_for(in(g1, "Launcher.exe"), &l1) == MAST_OK && mast_container_for(in(g1, "Binaries/game.exe"), &b1) == MAST_OK && mast_container_for(in(g2, "Launcher.exe"), &l2) == MAST_OK);
+    CHECK(!strcmp(mast_container_id(l1), mast_container_id(b1)) && strcmp(mast_container_id(l1), mast_container_id(l2)) && !strcmp(mast_container_name(l1), "Launcher.exe"));
+    // What a folder from elsewhere says never leads to the add-ons of every program.
+    char marks[1024]; ssize_t names = listxattr(g2, marks, sizeof marks, 0);
+    for (char *at = marks; at < marks + names; at += strlen(at) + 1) if (!strncmp(at, "framework.mast.in.", 18)) CHECK(setxattr(g2, at, "shared", 6, 0, 0) == 0);
+    mast_container *l3;
+    CHECK(mast_container_for(in(g2, "Launcher.exe"), &l3) == MAST_OK && !strcmp(mast_container_id(l3), mast_container_id(l2)));
+
+    // One that a link leads to, as on another disk, sees the add-ons for every program too.
+    mast_container *all;
+    CHECK(mast_container_open("shared", &all) == MAST_OK);
+    char *common = in(mast_container_path(all), "ProgramData"), *away; // on the containers' disk
+    asprintf(&away, "%s-away", mast_container_path(x));
+    mkdir(common, 0755); fclose(fopen(in(common, "of-all.txt"), "w"));
+    char *lies = strdup(mast_container_path(x));
+    CHECK(run(in(u1, "Game.exe"), (const char *[]){"sees", "C:\\ProgramData\\of-all.txt", NULL}, NULL, text, sizeof text) == 0);
+    CHECK(rename(lies, away) == 0 && symlink(away, lies) == 0);
+    CHECK(run(in(u1, "Game.exe"), (const char *[]){"sees", "C:\\ProgramData\\of-all.txt", NULL}, NULL, text, sizeof text) == 0);
+    remove(in(common, "of-all.txt"));
+    remove(lies); rename(away, lies);
+
     // A container that a program uses stays. One that nothing uses goes, and the program starts afresh.
     o = (mast_options){sizeof o, .stdio = MAST_STDIO_PIPES};
     CHECK(mast_launch(in(moved, "layers.exe"), (const char *[]){"hold", NULL}, &o, &p) == MAST_OK);
@@ -180,6 +216,12 @@ int main(int argc, char **argv) {
     heard = events_of(exits, "crash");
     CHECK(!strncmp(heard, "crash c0000005 at ", 18) && strstr(heard, " in exits.exe+") && strstr(heard, "\nexit c0000005\n"));
     if (failures) printf("%s", heard);
+    // The DLL that is nowhere, not the one beside the program that needs it.
+    heard = events_of(in(programs, "lacking.exe"), "x");
+    CHECK(!strcmp(heard, "nodll msvcp140.dll x64 middle.dll\nexit c0000135\n"));
+    if (failures) printf("%s", heard);
+    CHECK(!strcmp(mast_addon_name("MSVCP140.dll", 0x14C), "Microsoft Visual C++ 2015-2022 (x86)") && !strcmp(mast_addon_name("d3dx9_43.dll", 0x8664), "Microsoft DirectX End-User Runtime"));
+    CHECK(!strcmp(mast_addon_name("mfc90deu.dll", 0x8664), "Microsoft Visual C++ 2008 (x64)") && !mast_addon_name("msvcp140d.dll", 0x8664) && !mast_addon_name("vcruntime140_1d.dll", 0x8664) && !mast_addon_name("user32.dll", 0x8664));
     heard = events_of(in(programs, "missing.exe"), "missing");
     CHECK(!strcmp(heard, "missing USER32.dll!UserHandleGrantAccess\nexit c0000139\n"));
     if (failures) printf("%s", heard);

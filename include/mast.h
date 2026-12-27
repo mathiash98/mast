@@ -71,8 +71,10 @@ typedef enum mast_event_kind {
     MAST_EVENT_EXIT = 1,         /* it ended: exit_code, as mast_wait gives it. Always the last event. */
     MAST_EVENT_CRASH = 2,        /* an exception that nothing caught ended it: detail has the code, the address and
                                     the module; EXIT follows */
-    MAST_EVENT_MISSING_EXPORT = 3 /* it called a function that this version hasn't got, which failed: detail is
+    MAST_EVENT_MISSING_EXPORT = 3, /* it called a function that this version hasn't got, which failed: detail is
                                     dll!name, once for each */
+    MAST_EVENT_MISSING_DLL = 4   /* it can't start, as a DLL is neither part of Mast nor beside it nor installed: detail is
+                                    the DLL, x86, x64 or arm64, and the file that needs it. EXIT follows, with 0xC0000135 */
 } mast_event_kind;
 typedef struct mast_event {
     uint32_t struct_size;        /* sizeof(mast_event) */
@@ -137,13 +139,46 @@ int mast_signer(const char *exe_path, char *name, size_t size);
    signature can't be checked; only `options.container` brings it there. 0: it doesn't. */
 int mast_is_addon(const char *exe_path);
 
+/* The package that brings a DLL which Windows doesn't have, such as "Microsoft Visual C++ 2015-2022 (x64)" for msvcp140.dll, for programs
+   of a machine as in mast_image_info. NULL if Mast knows none. The text lasts until the thread's next call. */
+const char *mast_addon_name(const char *dll, uint32_t machine);
+
+/* What a program hasn't got and Mast can't give it: a package that its maker gives out apart from Windows, or a DLL that nobody known has. */
+enum {
+    MAST_INSTALL_NEW = 0,        /* the installer hasn't run yet */
+    MAST_INSTALL_BEGAN = 1,      /* it ran, and nobody saw its end */
+    MAST_INSTALL_ENDED = 2,      /* it ended with exit_code, and the DLL still isn't there */
+};
+typedef struct mast_lack {
+    uint32_t struct_size;        /* sizeof(mast_lack) */
+    uint32_t needed;             /* 1: the program can't start without it. 0: it has the DLL's name, and may ask for it later */
+    const char *dll;             /* one that is missing, in small letters */
+    const char *package;         /* as mast_addon_name gives it, or NULL */
+    const char *installer;       /* one in a folder beside the game, such as _Redist, that brings it, or NULL */
+    uint32_t verified;           /* 1: its maker signed it, and it installs for every program. 0: that can't be checked */
+    uint32_t state;              /* MAST_INSTALL_NEW, _BEGAN or _ENDED */
+    int32_t exit_code;
+    uint32_t reserved;
+} mast_lack;
+enum { MAST_LACKS_INSTALLABLE = 1 }; /* only what an installer beside the game brings: quick if there is none */
+
+/* What a program lacks, with its container, which may be NULL. It runs nothing. The caller frees the list. */
+mast_status mast_lacks(const char *exe_path, mast_container *container, uint32_t flags, mast_lack ***out, size_t *count);
+void mast_lacks_free(mast_lack **list, size_t count);
+/* Whether the person was asked about this program as it is now, or with `answer` that they were, and what they said. */
+int mast_lacks_answer(const char *exe_path, mast_container *container, const char *answer);
+enum { MAST_INSTALL_SHOWN = 1 }; /* with the installer's own windows, also if it can do without */
+/* Runs the installer of a lack for a program, once the person has agreed, and waits for its end. One runs at a time in a container; if the
+   DLL has come meanwhile, none does. `there`, which may be NULL as `exit_code` may, says whether the DLL is there now. */
+mast_status mast_lack_install(const char *exe_path, mast_container *container, const mast_lack *lack, uint32_t flags, int *exit_code, int *there);
+
 /* What mast_check says of each function that a program imports. */
 typedef enum mast_export_status {
     MAST_CONFORMANT = 0,         /* tests cover all that its documentation says */
     MAST_IMPLEMENTED = 1,
     MAST_PARTIAL = 2,
     MAST_STUB = 3,               /* it fails as its documentation says a failure looks */
-    MAST_ABSENT = 4,             /* neither Mast nor a DLL beside the program has it */
+    MAST_ABSENT = 4,             /* neither Mast nor a DLL beside the program or installed has it */
 } mast_export_status;
 
 typedef enum mast_verdict {
@@ -169,7 +204,7 @@ typedef struct mast_report {
     const char *const *bridges;  /* what the program needs of bridges: Direct3D, OpenGL, Vulkan, OpenCL, audio, input */
 } mast_report;
 
-/* Compares what a program imports, and what the DLLs beside it import, with what Mast has. It runs nothing.
+/* Compares what a program imports, and what the DLLs beside it or in its container import, with what Mast has. It runs nothing.
    Functions found only at run time, through GetProcAddress, aren't seen. */
 mast_status mast_check(const char *exe_path, mast_report **out);
 void mast_report_free(mast_report *report);

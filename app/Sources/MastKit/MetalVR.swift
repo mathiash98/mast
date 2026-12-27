@@ -6,7 +6,17 @@ import Foundation
 /// MetalVR, a program of its own that drives headsets: Mast installs it when a person asks for it, starts its server, and shows it to
 /// SteamVR and to games. See its own docs/STEAMVR.md for what each setting below is for.
 public struct MetalVR: Sendable {
-    public enum Problem: Error, Equatable, Sendable { case damaged, notInstalled, steamRuns, noSteam, noSteamVR, didNotStart, registry, files }
+    public enum Problem: Error, Equatable, Sendable {
+        case damaged, notInstalled, steamRuns, noSteam, noSteamVR, didNotStart, registry
+        /// A file couldn't be written, with why in macOS's words, or nil if the disk is full.
+        case files(String?)
+
+        static func writing(_ error: any Error) -> Problem {
+            let error = error as NSError, below = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            let full = [error, below].contains { $0?.domain == NSPOSIXErrorDomain && [ENOSPC, EDQUOT].contains(Int32($0?.code ?? 0)) } || (error as? CocoaError)?.code == .fileWriteOutOfSpace
+            return .files(full ? nil : error.localizedDescription)
+        }
+    }
 
     public static let version = "0.4.0"
     public static let release = Release.Asset(
@@ -40,7 +50,7 @@ public struct MetalVR: Sendable {
         guard let result = try? Command.run("/usr/bin/tar", ["-xzf", archive.path, "-C", new.path]), result.code == 0 else { throw Problem.damaged }
         guard let name = Files.names(in: new).first, FileManager.default.isExecutableFile(atPath: new.appending(path: name + "/bin/metalvrd").path),
               Files.isFile(new.appending(path: name + "/lib/metalvr/x86_64-windows/metalvr_openxr.dll")) else { throw Problem.damaged }
-        do { try Files.exchange(new.appending(path: name), with: folder) } catch { throw Problem.files }
+        do { try Files.exchange(new.appending(path: name), with: folder) } catch { throw Problem.writing(error) }
     }
     public func remove() throws { try FileManager.default.removeItem(at: folder) }
 
@@ -134,19 +144,26 @@ public struct MetalVR: Sendable {
         let root = steam.root
         guard SteamState(steam).use() == .none else { throw Problem.steamRuns }
         guard Self.json(Self.paths(root)) != nil else { throw Problem.noSteamVR }
-        let own = root.appending(path: Self.inside), new = root.appending(path: "Program Files/.MetalVR-new")
-        try? FileManager.default.removeItem(at: new)
-        do {
-            try Files.copyWhole(folder.appending(path: "lib/metalvr/x86_64-windows"), to: new)
-            // SteamVR takes a driver's name from its folder's.
-            try Files.copyWhole(folder.appending(path: "lib/metalvr/steamvr/metalvr"), to: new.appending(path: "steamvr/metalvr"))
-            try Files.exchange(new, with: own)
-        } catch { throw Problem.files }
-        try? FileManager.default.removeItem(at: new)
+        try putFiles(into: root)
         let reg = framework.folder.appending(path: "Resources/system/Windows/System32/reg.exe").path
         let arguments = ["run", "--container", steam.container, reg, "add", #"HKLM\Software\Khronos\OpenXR\1"#, "/v", "ActiveRuntime", "/t", "REG_SZ", "/d", Self.windows + #"\metalvr_openxr.json"#, "/f"]
         guard let result = try? Command.run(framework.command.path, arguments), result.code == 0 else { throw Problem.registry }
         try Self.tellSteamVR(root, program: steam.program)
+    }
+
+    /// MetalVR's part for Windows programs in a container's 64-bit Program Files, a folder that a container with nothing but Steam doesn't have.
+    func putFiles(into root: URL) throws {
+        let own = root.appending(path: Self.inside), new = root.appending(path: "Program Files/.MetalVR-new"), files = FileManager.default
+        try? files.removeItem(at: new)
+        defer { try? files.removeItem(at: new) }
+        do {
+            try files.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Files.copyWhole(folder.appending(path: "lib/metalvr/x86_64-windows"), to: new)
+            // SteamVR takes a driver's name from its folder's.
+            try files.createDirectory(at: new.appending(path: "steamvr"), withIntermediateDirectories: true)
+            try Files.copyWhole(folder.appending(path: "lib/metalvr/steamvr/metalvr"), to: new.appending(path: "steamvr/metalvr"))
+            try Files.exchange(new, with: own)
+        } catch { throw Problem.writing(error) }
     }
 
     /// Adds the driver to those that SteamVR loads, and writes the settings it needs. All else in both files stays.
@@ -166,7 +183,7 @@ public struct MetalVR: Sendable {
             if var block = settings["driver_metalvr"] as? [String: Any] { block["blocked_by_safe_mode"] = nil; settings["driver_metalvr"] = block.isEmpty ? nil : block }
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try write(settings, to: file)
-        } catch { throw Problem.files }
+        } catch { throw Problem.writing(error) }
     }
 
     /// The step that makes macOS show a headset's display, which only an administrator can do: a command for Terminal, or nil if the

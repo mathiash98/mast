@@ -216,7 +216,19 @@ fn bridge(dll: u64) -> Option<&'static [u8]> {
 }
 
 /// What the check finds: a record of 4 words for each import, and the texts that they point into.
-struct Found<'a> { records: Buffer<'a, Mac>, texts: Buffer<'a, Mac>, bridges: Buffer<'a, Mac>, queue: Buffer<'a, Mac> }
+/// `place` is the program's container and `shared` the one of add-ons for every program, or 0; `lacks` has the DLLs that are nowhere and
+/// without which the program can't start, a line for each.
+struct Found<'a> { records: Buffer<'a, Mac>, texts: Buffer<'a, Mac>, bridges: Buffer<'a, Mac>, queue: Buffer<'a, Mac>, lacks: Buffer<'a, Mac>, place: u64, shared: u64 }
+
+/// Where a DLL that Mast hasn't got is for this program, as `module::search` looks: beside it, in its container, or among the add-ons for
+/// every program. 0 if it is nowhere.
+fn installed(s: &Mac, found: &Found, folder: u64, dll: u64, wide: bool) -> u64 {
+    let to = scratch(s, 1024);
+    for place in [found.place, found.shared].iter() {
+        if host::mast_dll_at(folder, *place, dll, wide as u64, to) & 0xFFFFFFFF != 0 { return to; }
+    }
+    0
+}
 
 impl<'a> Found<'a> {
     fn text(&mut self, at: u64, size: u64) -> u64 { let o = self.texts.size; self.texts.bytes(at, size); self.texts.byte(0); o }
@@ -273,12 +285,10 @@ fn imports(s: &Mac, db: &Database, folder: u64, i: Image, image_name: u64, found
         let system = db.has_dll(s, dll) && !(shipped && here);
         // The program's own copy comes before a bridge that isn't for graphics, as `module` has it: 1 and 2 of BRIDGE_HAS.
         let by_bridge = bridged(dll) && !(here && host::mast_bridge(0, 1, dll, 0, 0, 0, 0, 0) != 2);
-        if !system && !by_bridge {
-            // Beside the program, its own imports count too, once.
-            if !beside(found, dll) && here {
-                found.queue.u64(dll);
-                found.queue.u64(path);
-            }
+        if !system && !by_bridge && !beside(found, dll) {
+            // Beside the program or installed, its own imports count too, once.
+            let at = if here { path } else { installed(s, found, folder, dll, i.wide) };
+            if at != 0 { found.queue.u64(dll); found.queue.u64(at); } else if !delayed && !listed(&found.lacks, dll) { found.lacks.bytes(dll, length(dll)); found.lacks.byte(10); }
         }
         let mut k = 0u64;
         while k < 65536 {
@@ -302,7 +312,7 @@ fn imports(s: &Mac, db: &Database, folder: u64, i: Image, image_name: u64, found
                     None => break,
                 }
             };
-            // A DLL that is neither Mast's nor beside the program has nothing.
+            // A DLL that is neither Mast's nor beside the program nor installed has nothing.
             let status = if !system && !by_bridge && !beside(found, dll) { ABSENT } else { status };
             found.add(image_name, dll_text, name, status, delayed);
             k += 1;
@@ -312,15 +322,26 @@ fn imports(s: &Mac, db: &Database, folder: u64, i: Image, image_name: u64, found
     }
 }
 
+/// Whether a name is one of these lines.
+fn listed(lines: &Buffer<Mac>, name: u64) -> bool {
+    let (n, mut i) = (length(name), 0u64);
+    while i < lines.size {
+        let mut end = i;
+        while peek8(lines.at + end) != 10 { end += 1; }
+        if end - i == n && crate::own::same(lines.at + i, name, n) { return true; }
+        i = end + 1;
+    }
+    false
+}
 fn beside(found: &Found, dll: u64) -> bool {
     let mut q = 0u64;
     while q < found.queue.size { if same_text(peek(found.queue.at + q), dll) { return true; } q += 16; }
     false
 }
 
-fn checked(s: &Mac, path: u64) -> Result<u64, u64> {
-    let db = database(s)?;
-    let mut found = Found { records: Buffer::new(s), texts: Buffer::new(s), bridges: Buffer::new(s), queue: Buffer::new(s) };
+/// Looks at the program and at the DLLs that it has beside it or installed. `place` is its container, or 0.
+fn walked<'a>(s: &'a Mac, db: &Database, path: u64, place: u64) -> Result<Found<'a>, u64> {
+    let mut found = Found { records: Buffer::new(s), texts: Buffer::new(s), bridges: Buffer::new(s), queue: Buffer::new(s), lacks: Buffer::new(s), place, shared: launch::shared_place(s) };
     // The folder of the program, and its name.
     let mut cut = length(path);
     while cut > 0 && peek8(path + cut - 1) != 47 { cut -= 1; }
@@ -330,8 +351,8 @@ fn checked(s: &Mac, path: u64) -> Result<u64, u64> {
     let first = Image::open(f);
     let i = match first { Ok(i) => i, Err(e) => { give_back(f.at); return Err(e); } };
     if i.h.library { give_back(f.at); return Err(launch::IS_A_LIBRARY); }
-    imports(s, &db, folder, i, program, &mut found, false);
-    imports(s, &db, folder, i, program, &mut found, true);
+    imports(s, db, folder, i, program, &mut found, false);
+    imports(s, db, folder, i, program, &mut found, true);
     give_back(f.at);
     // Then each DLL beside it that something needs, as the queue grows.
     let mut q = 0u64;
@@ -342,8 +363,8 @@ fn checked(s: &Mac, path: u64) -> Result<u64, u64> {
                 match Image::open(f) {
                     Ok(i) => {
                         let name = found.text(dll, length(dll));
-                        imports(s, &db, folder, i, name, &mut found, false);
-                        imports(s, &db, folder, i, name, &mut found, true);
+                        imports(s, db, folder, i, name, &mut found, false);
+                        imports(s, db, folder, i, name, &mut found, true);
                     }
                     Err(_) => {}
                 }
@@ -353,7 +374,14 @@ fn checked(s: &Mac, path: u64) -> Result<u64, u64> {
         }
         q += 16;
     }
+    Ok(found)
+}
+
+fn checked(s: &Mac, path: u64) -> Result<u64, u64> {
+    let db = database(s)?;
+    let walk = walked(s, &db, path, launch::place_of(s, path));
     give_back(db.at);
+    let found = walk?;
     // One block: the report, the imports, the bridges and the texts.
     let count = found.records.size / 32;
     let bridges = found.bridges.size / 8;
@@ -396,6 +424,52 @@ pub fn check(path: u64, to: u64) -> u64 {
     let r = checked(&s, path);
     leave(s);
     match r { Ok(report) => { poke(to, report); launch::OK }, Err(e) => e }
+}
+
+/// For host/addons.m: the DLLs that are nowhere for this program, in a text that the caller frees, a line for each. Without those the
+/// program can't start. Then those of `more`, a text of the same kind, that are nowhere either, each after a `?`. `place` is the
+/// container's folder.
+fn lacking_of(s: &Mac, path: u64, place: u64, more: u64) -> Result<u64, u64> {
+    let db = database(s)?;
+    let walk = walked(s, &db, path, place);
+    let mut found = match walk { Ok(f) => f, Err(e) => { give_back(db.at); return Err(e); } };
+    let mut cut = length(path);
+    while cut > 0 && peek8(path + cut - 1) != 47 { cut -= 1; }
+    let mut f = Buffer::new(s);
+    f.bytes(path, if cut == 0 { 0 } else { cut - 1 });
+    let folder = f.ended();
+    let wide = match launch::is_wide(s, path) { Some(w) => w, None => true };
+    let mut i = 0u64;
+    let total = if more == 0 { 0 } else { length(more) };
+    while i < total {
+        let mut end = i;
+        while end < total && peek8(more + end) != 10 { end += 1; }
+        let mut n = Buffer::new(s);
+        n.bytes(more + i, end - i);
+        let dll = n.ended();
+        if end > i && !db.has_dll(s, dll) && !bridged(dll) && !listed(&found.lacks, dll) && installed(s, &found, folder, dll, wide) == 0 {
+            let mut line = Buffer::new(s);
+            line.byte(63);
+            line.bytes(dll, end - i);
+            let line = line.ended();
+            if !listed(&found.lacks, line) { found.lacks.bytes(line, length(line)); found.lacks.byte(10); }
+        }
+        i = end + 1;
+    }
+    give_back(db.at);
+    let r = host::malloc(found.lacks.size + 1);
+    copy(r, found.lacks.at, found.lacks.size);
+    poke8(r + found.lacks.size, 0);
+    Ok(r)
+}
+/// mast_lacking.
+pub fn lacking(path: u64, place: u64, more: u64, to: u64) -> u64 {
+    if path == 0 || to == 0 { return launch::INVALID_ARGUMENT; }
+    poke(to, 0);
+    let s = enter();
+    let r = lacking_of(&s, path, place, more);
+    leave(s);
+    match r { Ok(text) => { poke(to, text); launch::OK }, Err(e) => e }
 }
 
 /// mast_report_free.

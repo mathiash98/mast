@@ -44,13 +44,21 @@ public enum Files {
         let flags = FileManager.default.fileExists(atPath: old.path) ? UInt32(RENAME_SWAP) : UInt32(RENAME_EXCL)
         if renamex_np(new.path, old.path, flags) == 0 { return }
         let code = errno
-        guard code == ENOTSUP || code == EINVAL, flags == UInt32(RENAME_SWAP) else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        guard code == ENOTSUP || code == EINVAL else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        if flags == UInt32(RENAME_EXCL) { return try place(new, at: old) }
         // A volume whose format can't exchange, such as ExFAT: three renames, of which each that fails is taken back.
         let aside = new.deletingLastPathComponent().appending(path: ".Mast-\(UUID().uuidString).app")
         func move(_ from: URL, _ to: URL) throws { if rename(from.path, to.path) != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) } }
         try move(old, aside)
         do { try move(new, old) } catch { try? move(aside, old); throw error }
         try move(aside, new)
+    }
+
+    /// Where the volume can't promise that nothing is in the place: it is looked at first, also for a link that leads nowhere.
+    static func place(_ new: URL, at old: URL) throws {
+        var there = stat()
+        if lstat(old.path, &there) == 0 { throw POSIXError(.EEXIST) }
+        guard errno == ENOENT, rename(new.path, old.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     /// How many bytes a file or a folder takes on its disk.

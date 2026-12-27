@@ -671,6 +671,13 @@ pub fn set_current<S: Sys>(s: &S, name: Wide) -> Answer {
     process::set_folder(s, full);
     Ok(1)
 }
+/// Before the program runs: the folder is set if it is there. Nothing is told if not.
+pub fn start_in<S: Sys>(s: &S, name: Wide) -> bool {
+    if name.count < 3 || name.get(1) != 58 { return false; }
+    match found(s, name) { Ok(f) => if f.stat.kind != FOLDER { return false; }, Err(_) => return false }
+    process::set_folder(s, path::full(s, name));
+    true
+}
 pub fn SetCurrentDirectoryW<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, false)?; set_current(s, w) }
 pub fn SetCurrentDirectoryA<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, true)?; set_current(s, w) }
 pub fn temporary<S: Sys>(s: &S) -> Wide {

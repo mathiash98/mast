@@ -43,7 +43,20 @@ struct MastApp: App {
 
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) { QuitKeys.listen() }
+    /// Files dropped on the app's icon.
+    func application(_ app: NSApplication, open files: [URL]) { Opener.open(files) }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+}
+
+extension Opener {
+    /// As a double click in Finder does: it asks what there is to ask, finds what the program lacks and makes its app.
+    @MainActor @discardableResult
+    static func open(_ files: [URL]) -> Bool {
+        let programs = programs(in: files), opener = place(in: Bundle.main.bundleURL)
+        guard !programs.isEmpty, Files.isFolder(opener) else { return false }
+        NSWorkspace.shared.open(programs, withApplicationAt: opener, configuration: NSWorkspace.OpenConfiguration())
+        return true
+    }
 }
 
 struct Root: View {
@@ -91,6 +104,8 @@ struct Root: View {
         .id(model.settings.language ?? "")
         .onAppear { if model.libraries == nil { model.applyAppearance(); model.start() } }
         .task { if !model.settings.openingAnimation { model.opened = true } }
+        // A page's own place for files comes first.
+        .dropDestination(for: URL.self) { files, _ in Opener.open(files) }
     }
 
     private var opening: String? { if case .installing(let version) = model.update { L("updates.installing", version) } else { nil } }

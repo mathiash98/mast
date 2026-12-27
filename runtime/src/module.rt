@@ -729,6 +729,32 @@ fn companions<S: Sys>(s: &S, m: u64, depth: u64) {
     }
 }
 
+/// Whether a DLL that couldn't be loaded is in none of the places where it is looked for, rather than one whose own DLLs are missing.
+fn nowhere<S: Sys>(s: &S, wanted: Wide, from: Wide) -> bool {
+    let plain = s.t(PLAIN_FILES);
+    s.set_t(PLAIN_FILES, 0);
+    let there = search(s, with_extension(s, api_set(s, wanted)), from).is_some();
+    s.set_t(PLAIN_FILES, plain);
+    !there
+}
+/// Tells whoever started the program why it can't start, before any of its code has run. A DLL that a program loads itself may well be
+/// missing, and that is the program's to tell.
+fn cannot_start<S: Sys>(s: &S, kind: &[u8], what: &[(&[u8], Wide)]) {
+    if s.p(GIVEN_ARGUMENTS) != 0 || crate::translations::translating(s.p(HOST_ENVIRONMENT)) { return; }
+    let mut b = Buffer::new(s);
+    for (words, name) in what.iter() {
+        b.text(words);
+        let (at, n, _) = text::narrow(s, text::UTF8, *name, 63);
+        b.bytes(at, n);
+    }
+    // After a tab, where the program is on the Mac.
+    let (exe, mac) = (full_path(nth(s, 0)), scratch(s, 1032));
+    let size = crate::bridge::mac_path(s, { let mut w = Buffer::new(s); w.wide(exe); w.done().at }, mac, 1025);
+    b.byte(9);
+    if size < 1025 { b.bytes(mac, size); }
+    s.event(kind, b.at, b.size);
+}
+
 /// Leads every import of a module to its function.
 fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
     if peek(m + STATE) & SYSTEM != 0 { companions(s, m, depth); }
@@ -750,13 +776,20 @@ fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
         let other = match bring(s, wanted, folder, depth) {
             Ok(other) => other,
             Err(e) => {
-                if e == DLL_NOT_FOUND {
+                // Each DLL on the way to the missing one comes by here too, and only that one is to be named.
+                if e == DLL_NOT_FOUND && nowhere(s, wanted, folder) {
+                    let machine: &[u8] = if s.arm() { b" arm64 " } else if s.narrow() { b" x86 " } else { b" x64 " };
+                    cannot_start(s, b"nodll", &[(b"", wanted), (machine, name(m))]);
                     say(s, &[(b"", name(m)), (b" needs ", wanted), (b", which is neither part of Mast nor beside the program", NONE)]);
                     // Microsoft gives these out apart from Windows.
                     if shipped_runtime(s, wanted) || starts(s, wanted, b"mfc") {
                         say(s, &[(b"it comes with Microsoft's Visual C++ Redistributable, which has to be installed first", NONE)]);
                     } else if starts(s, wanted, b"d3dx") || starts(s, wanted, b"d3dcompiler_") {
                         say(s, &[(b"it comes with Microsoft's DirectX End-User Runtime, which has to be installed first", NONE)]);
+                    } else if starts(s, wanted, b"openal32.") {
+                        say(s, &[(b"it comes with the installer of OpenAL, which games bring along as oalinst.exe", NONE)]);
+                    } else if starts(s, wanted, b"physxloader") {
+                        say(s, &[(b"it comes with NVIDIA's PhysX System Software, which has to be installed first", NONE)]);
                     }
                 }
                 return Err(e);
@@ -790,6 +823,7 @@ fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
                     event.bytes(what_at, what_n);
                     s.event(b"missing", event.at, event.size);
                     crate::crash::missed(s, event.at, event.size);
+                    cannot_start(s, b"nofunction", &[(b"", wanted), (b"!", what), (b" ", name(m))]);
                     return Err(if e == DLL_NOT_FOUND { e } else { ENTRYPOINT_NOT_FOUND });
                 }
             };

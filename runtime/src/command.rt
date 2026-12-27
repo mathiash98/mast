@@ -149,9 +149,12 @@ fn run_program(s: &Mac, a: u64) -> u64 {
     poke(o + 16, variables.at);
     let to = scratch(s, 8);
     let status = launch::launch(program, a + 8, o, to);
+    if status != 0 { launch::free_container(chosen); return failed(s, program, status); }
+    let code = code_of(s, peek(to));
+    // DLL_NOT_FOUND: which one, and what brings it. Nothing is asked in Terminal.
+    if code == crate::status::DLL_NOT_FOUND { host::mast_lacks_say(program, chosen); }
     launch::free_container(chosen);
-    if status != 0 { return failed(s, program, status); }
-    ended(s, peek(to))
+    shell(code)
 }
 fn text_is_at(a: u64, what: &[u8]) -> bool { peek(a) != 0 && text_is(peek(a), what) }
 /// Says that what starts next has this tape: 0, or the exit code if it can't.
@@ -162,12 +165,16 @@ fn taped(s: &Mac, path: u64, replay: u64) -> u64 {
     line(s, 2, &[w(s, b"mast: there is no tape at "), path]);
     127
 }
-/// Waits for the end of a program, and gives its exit code as a shell has it.
-fn ended(s: &Mac, p: u64) -> u64 {
+/// Waits for the end of a program, and gives its exit code.
+fn code_of(s: &Mac, p: u64) -> u64 {
     let code = scratch(s, 4);
     launch::wait(p, code);
     launch::release(p);
-    let code = peek32(code);
+    peek32(code)
+}
+fn ended(s: &Mac, p: u64) -> u64 { shell(code_of(s, p)) }
+/// An exit code as a shell has it.
+fn shell(code: u64) -> u64 {
     // A shell sees eight bits of it. What isn't 0 stays so.
     if code != 0 && code & 0xFF == 0 { 1 } else { code & 0xFF }
 }
@@ -228,6 +235,7 @@ fn check(s: &Mac, path: u64) -> u64 {
         counts[status as usize] += 1;
         if status == crate::check::ABSENT {
             // The names are in small letters.
+            // One that is installed isn't absent, see `check::installed`.
             let kinds: [&[u8]; 8] = [b"msvcp", b"msvcr", b"vcruntime", b"concrt", b"vcomp", b"mfc", b"d3dx", b"d3dcompiler_"];
             let mut n = 0usize;
             while n < 8 {
@@ -262,8 +270,8 @@ fn check(s: &Mac, path: u64) -> u64 {
     if verdict == 0 { b.text(b"expected to run"); } else if verdict == 1 { b.text(b"expected to run with gaps"); }
     else { b.text(b"blocked: what it needs at load is absent"); }
     b.byte(10);
-    if lacks_runtime { b.text(b"it needs Microsoft's Visual C++ Redistributable, which its installer or Steam brings\n"); }
-    if lacks_directx { b.text(b"it needs Microsoft's DirectX End-User Runtime, which its installer or Steam brings\n"); }
+    if lacks_runtime { b.text(b"it needs Microsoft's Visual C++ Redistributable, which isn't installed for it yet; its installer or Steam brings it\n"); }
+    if lacks_directx { b.text(b"it needs Microsoft's DirectX End-User Runtime, which isn't installed for it yet; its installer or Steam brings it\n"); }
     say(1, &mut b);
     crate::check::free(r);
     verdict
