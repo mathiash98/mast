@@ -90,6 +90,8 @@ static BOOL CALLBACK count_devices(const DIDEVICEINSTANCEW *i, void *p) { if (i-
 // The controllers that the Mac's own framework leaves out: a Steam Controller, an Xbox 360 one with a cable, and an 8BitDo.
 static void controllers() {
     XINPUT_STATE s;
+    // The first question waits 0.4 s for them at most, and Rosetta may take longer over SDL's code. A game asks each frame.
+    for (int i = 0; i < 100 && XInputGetState(2, &s); i++) Sleep(50);
     IS(XInputGetState(0, &s), 0);
     IS(s.Gamepad.wButtons, XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START | XINPUT_GAMEPAD_DPAD_LEFT);
     CHECK(s.Gamepad.sThumbLX == 32767 && s.Gamepad.sThumbLY == 32767 && s.Gamepad.sThumbRX == -5000 && s.Gamepad.sThumbRY == -5001);
