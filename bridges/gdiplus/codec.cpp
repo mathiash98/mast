@@ -195,7 +195,7 @@ std::unique_ptr<Bitmap> read_png(const Bytes &b) {
         at += size_t(n) + 12;
     }
     int samples = color == 0 || color == 3 ? 1 : color == 2 ? 3 : color == 4 ? 2 : color == 6 ? 4 : 0;
-    if (!w || !h || w > 65535 || h > 65535 || !samples || (depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16) || (depth < 8 && samples > 1) || (color == 3 && (palette.empty() || depth > 8)) || laced > 1) return nullptr;
+    if (!fits(w, h, 32) || !samples || (depth != 1 && depth != 2 && depth != 4 && depth != 8 && depth != 16) || (depth < 8 && samples > 1) || (color == 3 && (palette.empty() || depth > 8)) || laced > 1) return nullptr;
     size_t bpp = size_t(samples * depth);
     struct Pass { uint32_t x, y, dx, dy; };
     static constexpr Pass LACED[7] = { { 0, 0, 8, 8 }, { 4, 0, 8, 8 }, { 0, 4, 4, 8 }, { 2, 0, 4, 4 }, { 0, 2, 2, 4 }, { 1, 0, 2, 2 }, { 0, 1, 1, 2 } }, WHOLE[1] = { { 0, 0, 1, 1 } };
@@ -205,6 +205,8 @@ std::unique_ptr<Bitmap> read_png(const Bytes &b) {
     auto across = [&](const Pass &q) { return w > q.x ? (w - q.x + q.dx - 1) / q.dx : 0; };
     auto down = [&](const Pass &q) { return h > q.y ? (h - q.y + q.dy - 1) / q.dy : 0; };
     for (int k = 0; k < count; k++) if (across(passes[k])) size += (size_t(across(passes[k])) * bpp + 7) / 8 * down(passes[k]) + down(passes[k]);
+    // Deflate makes at most 1032 bytes of one: a file with fewer than that needs is no picture of this size.
+    if (size / 1032 > packed.size() || size > 0xFFFFFFFF) return nullptr;
     Bytes raw(size);
     z_stream z{};
     if (inflateInit(&z) != Z_OK) return nullptr;
@@ -323,9 +325,12 @@ struct Gif : Picture {
                 at += 9;
                 f.laced = bits & 0x40;
                 f.colors = bits & 0x80 ? table(bits & 7) : colors;
+                size_t start = at;
                 f.data = at++;
                 f.delay = delay; f.left = left; f.clear = clear;
                 skip(nullptr);
+                // A code of LZW, 2 bits or more, is 4096 pixels at most.
+                if (!fits(std::max(f.w, 1), std::max(f.h, 1), 8) || size_t(f.w) * size_t(f.h) / 16384 > at - start) break;
                 all.push_back(std::move(f));
                 delay = left = 0; clear = -1;
             } else break;
@@ -333,7 +338,7 @@ struct Gif : Picture {
         if (!w || !h) { if (all.empty()) return false; w = all[0].w; h = all[0].h; }
         frames = UINT(all.size());
         dimension = DIMENSION_TIME;
-        return !all.empty() && w && h;
+        return !all.empty() && fits(w, h, frames == 1 ? 8 : 32);
     }
     Bytes unpack(const Frame &f) const {
         Bytes out;
@@ -435,7 +440,7 @@ struct Native : Picture {
     using Picture::Picture;
     static std::unique_ptr<Bitmap> convert(CGImageRef i, FileKind kind) {
         int w = int(CGImageGetWidth(i)), h = int(CGImageGetHeight(i));
-        if (w <= 0 || h <= 0 || w > 65535 || h > 65535) return nullptr;
+        if (!fits(w, h, 32)) return nullptr;
         size_t bpc = CGImageGetBitsPerComponent(i), bpp = CGImageGetBitsPerPixel(i), row = CGImageGetBytesPerRow(i);
         CGColorSpaceRef space = CGImageGetColorSpace(i);
         CGColorSpaceModel model = space ? CGColorSpaceGetModel(space) : kCGColorSpaceModelMonochrome;
@@ -568,6 +573,7 @@ struct Single : Picture {
             memcpy(&size, &bytes[14], 4); memcpy(&w, &bytes[18], 4);
             if (size == 12) { w = bytes[18] | bytes[19] << 8; h = int16_t(bytes[20] | bytes[21] << 8); depth = bytes[24]; }
             else if (bytes.size() >= 54) { memcpy(&h, &bytes[22], 4); memcpy(&depth, &bytes[28], 2); memcpy(&kind, &bytes[30], 4); }
+            if (w <= 0 || h == INT32_MIN || !fits(w, std::abs(h), 32) || depth > 32) return nullptr;
             // Short of rows, the rest is black.
             if (bits && w > 0 && w < 65536 && std::abs(h) < 65536 && (kind == 0 || kind == 3)) rows.resize(std::max(rows.size(), size_t((int64_t(w) * depth + 31) / 32 * 4 * std::abs(h))));
             else if (bits) rows.resize(rows.size() + 65536);
