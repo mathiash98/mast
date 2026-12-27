@@ -584,7 +584,9 @@ pub fn take_turn<S: Sys>(s: &S, x: u64) -> Result<bool, Fault> {
     let Ok((h, _)) = crate::nt::create_object(s, object::MUTANT, ascii(s, b"Global\\_MSIExecute"), 0, 0, 0) else { return Ok(false); };
     let Ok(o) = object::get(s, h, object::MUTANT) else { return Ok(false); };
     // A thread may have a mutex twice, but not two installations.
+    crate::shared_object::begin(s, o, true);
     let own = peek(o + object::OWNER) == s.t(THREAD_ID) && peek(o + object::SIGNAL) != 0;
+    crate::shared_object::end(s, o);
     let r = if own { crate::status::TIMEOUT } else { crate::sync::wait(s, crate::sync::one(s, o), 1, false, 0, false)? };
     if r == crate::status::TIMEOUT { object::close(s, h); return Ok(false); }
     poke(x + X_TURN, h);
