@@ -2560,7 +2560,10 @@ uint64_t mast_bridge(uint64_t t, uint64_t what, uint64_t a, uint64_t b, uint64_t
         of_system32 = b != 0;
         const char *path = shown_file((const char *)a);
         of_system32 = 0;
-        return (uint64_t)path;
+        // As it really is: the runtime opens it below the Mac's root and follows no link out of there, and the folder of caches may be
+        // behind one, on another disk.
+        static __thread char real[PATH_MAX];
+        return (uint64_t)(path && realpath(path, real) ? real : path);
     }
     case BRIDGE_FILES: {
         size_t size = 0;
