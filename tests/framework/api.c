@@ -4,6 +4,7 @@
 // Tests include/mast.h from the outside, as an app would use it: api PROGRAMS, the folder with the programs that
 // `run.sh` built. MAST_CONTAINERS names an empty folder.
 
+#include <copyfile.h>
 #include <dispatch/dispatch.h>
 #include <mast/mast.h>
 #include <removefile.h>
@@ -70,7 +71,7 @@ static int run(const char *program, const char *const argv[], mast_options *o, c
 
 int main(int argc, char **argv) {
     const char *programs = argv[1];
-    char *layers = in(programs, "layers.exe"), *exits = in(programs, "exits.exe"), *named = in(programs, "named.exe");
+    char *layers = in(programs, "layers.exe"), *exits = in(programs, "exits.exe"), *named = in(programs, "named.exe"), *engine = in(programs, "engine.exe");
     char text[4096];
     mast_process *p = (void *)1;
     int code;
@@ -147,6 +148,28 @@ int main(int argc, char **argv) {
     mast_container *e, *f;
     CHECK(mast_container_for(n1, &e) == MAST_OK && mast_container_for(n2, &f) == MAST_OK && !strcmp(mast_container_id(e), mast_container_id(f)));
     CHECK(!strcmp(mast_container_name(e), "Named Program") && !strcmp(mast_container_id(e), info.container_id));
+
+    // An update with other texts keeps the container, and so do a copy of the folder and one that was moved. Two games with nothing but
+    // their engine's texts are two.
+    char *u1 = in(folder, "u1"), *u2 = in(folder, "u2"), *u3 = in(folder, "u3"), *g1 = in(folder, "g1"), *g2 = in(folder, "g2");
+    mkdir(u1, 0755); mkdir(g1, 0755); mkdir(g2, 0755); mkdir(in(g1, "Binaries"), 0755);
+    mast_container *x, *y, *z;
+    copy(layers, in(u1, "game.exe"));
+    CHECK(mast_container_for(in(u1, "game.exe"), &x) == MAST_OK);
+    remove(in(u1, "game.exe")); copy(named, in(u1, "Game.exe"));
+    CHECK(mast_container_for(in(u1, "Game.exe"), &y) == MAST_OK && !strcmp(mast_container_id(x), mast_container_id(y)) && strcmp(mast_container_id(y), info.container_id));
+    CHECK(copyfile(u1, u2, NULL, COPYFILE_ALL | COPYFILE_RECURSIVE) == 0 && rename(u2, u3) == 0);
+    CHECK(mast_container_for(in(u3, "Game.exe"), &z) == MAST_OK && !strcmp(mast_container_id(x), mast_container_id(z)));
+    // Another program there is the neighbour's, with its own texts.
+    copy(engine, in(u1, "other.exe")); copy(engine, in(g1, "Launcher.exe")); copy(layers, in(g1, "Binaries/game.exe")); copy(engine, in(g2, "Launcher.exe"));
+    mast_container *l1, *b1, *l2;
+    CHECK(mast_container_for(in(g1, "Launcher.exe"), &l1) == MAST_OK && mast_container_for(in(g1, "Binaries/game.exe"), &b1) == MAST_OK && mast_container_for(in(g2, "Launcher.exe"), &l2) == MAST_OK);
+    CHECK(!strcmp(mast_container_id(l1), mast_container_id(b1)) && strcmp(mast_container_id(l1), mast_container_id(l2)) && !strcmp(mast_container_name(l1), "Launcher.exe"));
+    // What a folder from elsewhere says never leads to the add-ons of every program.
+    char list[1024]; ssize_t names = listxattr(g2, list, sizeof list, 0);
+    for (char *at = list; at < list + names; at += strlen(at) + 1) if (!strncmp(at, "framework.mast.in.", 18)) CHECK(setxattr(g2, at, "shared", 6, 0, 0) == 0);
+    mast_container *l3;
+    CHECK(mast_container_for(in(g2, "Launcher.exe"), &l3) == MAST_OK && !strcmp(mast_container_id(l3), mast_container_id(l2)));
 
     // A container that a program uses stays. One that nothing uses goes, and the program starts afresh.
     o = (mast_options){sizeof o, .stdio = MAST_STDIO_PIPES};

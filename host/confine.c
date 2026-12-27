@@ -107,10 +107,7 @@ static int is_code(const char *name, size_t size) {
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (strlen(names[i]) == size && !strncasecmp(names[i], name, size)) return 1;
     return 0;
 }
-static size_t above(const char *path, size_t size) { // the folder over the one whose path with its slash has `size`, or 0
-    if (size < 2) return 0;
-    size--;
-    while (size && path[size - 1] != '/') size--;
+static size_t of_one(const char *path, size_t size) { // `size` with its slash if the folder may be a single program's, or 0
     size_t parts = 0;
     for (size_t i = 1; i < size; i++) parts += path[i] == '/';
     const char *home = getenv("HOME");
@@ -122,6 +119,12 @@ static size_t above(const char *path, size_t size) { // the folder over the one 
         return below >= 2 ? size : 0;
     }
     return path[0] == '/' && parts >= 3 ? size : 0;
+}
+static size_t above(const char *path, size_t size) { // the folder over the one whose path with its slash has `size`, or 0
+    if (size < 2) return 0;
+    size--;
+    while (size && path[size - 1] != '/') size--;
+    return of_one(path, size);
 }
 static size_t root_of(const char *program) {
     const char *slash = strrchr(program, '/');
@@ -151,6 +154,11 @@ static size_t root_of(const char *program) {
 
 // For host/addons.m and runtime/src/launch.rt, in the process that starts a program.
 size_t mast_game_folder(const char *program) { return root_of(program); }
+// Whether a program lies where many do that have nothing to do with each other: loose in Downloads, in the home or on a disk.
+int64_t mast_is_loose(const char *program) {
+    const char *slash = strrchr(program, '/');
+    return !slash || !of_one(program, (size_t)(slash - program) + 1);
+}
 size_t mast_folder_above(const char *path, size_t size) { return above(path, size); }
 
 // At the process's start: 0, or which of the two can't be kept from the program: 1 the network, 2 the files. Above those eight bits is

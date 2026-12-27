@@ -137,6 +137,15 @@ fn usable(name: Wide) -> bool { name.count != 0 && !name.starts(b"TODO:") && !na
 
 fn narrow(s: &Mac, w: Wide) -> (u64, u64) { let (at, n, _) = text::narrow(s, text::UTF8, w, 63); (at, n) }
 
+/// What the makers of engines put into every program that is made with them, unless its author writes something else there. It says
+/// nothing about the program.
+const ENGINES: [&[u8]; 8] = [b"BootstrapPackagedGame", b"UnrealEngine", b"UnrealGame", b"UE4Game", b"UE5Game", b"Electron", b"nwjs", b"Godot Engine"];
+fn of_engine(product: Wide) -> bool {
+    let mut i = 0usize;
+    while i < ENGINES.len() { if product.is(ENGINES[i]) { return true; } i += 1; }
+    false
+}
+
 /// The identity that the file itself gives: of the product, its maker and its signer.
 fn own_identity(s: &Mac, facts: &Facts) -> Option<u64> {
     if !usable(facts.company) || !usable(facts.product) { return None; }
@@ -159,17 +168,32 @@ fn folder_of(s: &Mac, program: u64) -> u64 {
     b.ended()
 }
 fn name_of_attribute(s: &Mac, name: &[u8]) -> u64 { let mut b = Buffer::new(s); b.text(name); b.ended() }
-/// The identity that the program's folder keeps, so that it moves with it. A folder that can't be written has that
-/// of its path.
+/// The identity that the game's folder keeps, so that it moves with it: all programs of a game have one, wherever in its folder they are.
+/// A program that lies loose among others, as in Downloads, keeps it itself. What can't be written has that of its path.
 fn folder_identity(s: &Mac, program: u64, make: bool) -> Result<Option<u64>, u64> {
     let folder = folder_of(s, program);
-    let file = mac::open_path(folder, O_FOLDER).map_err(host_error)?;
     let id = scratch(s, 16);
+    // Kept with the program's own folder first: there it was before.
+    let near = mac::open_path(folder, O_FOLDER).map_err(host_error)?;
+    let had = s.attribute(near, IDENTITY, id, 16) == Ok(16);
+    s.close(near);
+    let loose = host::mast_is_loose(program) & 0xFFFFFFFF != 0;
+    if had && (!loose || place_by(s, letters(s, id)) != 0) { return Ok(Some(letters(s, id))); }
+    let file = if loose { mac::open_path(program, O_READ) } else {
+        let mut b = Buffer::new(s);
+        let n = host::mast_game_folder(program);
+        b.bytes(program, if n > 1 { n - 1 } else { n });
+        mac::open_path(b.ended(), O_FOLDER)
+    }.map_err(host_error)?;
     let mut found = s.attribute(file, IDENTITY, id, 16) == Ok(16);
     if !found && make {
         s.random(id, 16);
         // Of several programs that start there at once, the first one's identity is the folder's: 2 is XATTR_CREATE.
-        if host::fsetxattr(file, name_of_attribute(s, IDENTITY), id, 16, 0, 2) & 0xFFFFFFFF != 0 && s.attribute(file, IDENTITY, id, 16) != Ok(16) { copy(id, hash(s, folder, length(folder)), 16); }
+        if host::fsetxattr(file, name_of_attribute(s, IDENTITY), id, 16, 0, 2) & 0xFFFFFFFF != 0 && s.attribute(file, IDENTITY, id, 16) != Ok(16) {
+            // The folder's path counts for a loose one too if there is a container by it: that was the rule before.
+            copy(id, hash(s, folder, length(folder)), 16);
+            if loose && place_by(s, letters(s, id)) == 0 { copy(id, hash(s, program, length(program)), 16); }
+        }
         found = true;
     }
     s.close(file);
@@ -284,11 +308,56 @@ pub fn addon(path: u64) -> u64 {
 }
 fn shared_id(s: &Mac) -> u64 { let mut b = Buffer::new(s); b.text(SHARED); b.ended() }
 
+/// Where a program's container is written down once it has one: with its folder, under a name for each program there, so that a new version
+/// with other texts or another signature finds what the old one saved, and a copy of the folder too. A loose program has it with itself, as
+/// the next setup.exe in Downloads is another program's.
+fn memory(s: &Mac, program: u64) -> Result<(u64, u64), u64> {
+    let mut name = Buffer::new(s);
+    name.text(b"framework.mast.in");
+    if host::mast_is_loose(program) & 0xFFFFFFFF != 0 { return Ok((mac::open_path(program, O_READ).map_err(host_error)?, name.ended())); }
+    let folder = folder_of(s, program);
+    let mut low = Buffer::new(s);
+    let mut i = length(folder);
+    while peek8(program + i) != 0 { low.byte(crate::own::lower(peek8(program + i))); i += 1; }
+    let h = hash(s, low.at, low.size);
+    name.byte(46);
+    for i in 0..8u64 { name.hex(peek8(h + i), 2, false); }
+    Ok((mac::open_path(folder, O_FOLDER).map_err(host_error)?, name.ended()))
+}
+/// An id as they are made here: 32 hexadecimal digits. So nothing that came with a folder from elsewhere leads to `shared`.
+fn made_id(id: u64) -> bool {
+    let mut i = 0u64;
+    while i < 32 { let c = peek8(id + i); if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false; } i += 1; }
+    peek8(id + 32) == 0
+}
+fn remembered(s: &Mac, program: u64) -> Option<u64> {
+    let Ok((file, name)) = memory(s, program) else { return None; };
+    let id = scratch(s, 40);
+    let n = host::fgetxattr(file, name, id, 32, 0, 0);
+    s.close(file);
+    if n != 32 { return None; }
+    poke8(id + 32, 0);
+    if made_id(id) { Some(id) } else { None }
+}
+fn remember(s: &Mac, program: u64, id: u64) {
+    if !made_id(id) { return; }
+    let Ok((file, name)) = memory(s, program) else { return; };
+    // What can't be written is asked again each time, by the rule below.
+    host::fsetxattr(file, name, id, 32, 0, 0);
+    s.close(file);
+}
+
 fn identity(s: &Mac, program: u64, facts: &Facts, make: bool) -> Result<Option<u64>, u64> {
     if let Some(id) = around(s, program)? { return Ok(Some(id)); }
     if is_addon(s, program, facts) == 1 { return Ok(Some(shared_id(s))); }
-    if let Some(id) = own_identity(s, facts) { return Ok(Some(id)); }
-    folder_identity(s, program, make)
+    if let Some(id) = remembered(s, program) { return Ok(Some(id)); }
+    let id = match own_identity(s, facts) {
+        // Games with an engine's own texts were in one container all together. Whoever has that one keeps it.
+        Some(id) => if of_engine(facts.product) && place_by(s, id) == 0 { folder_identity(s, program, make)? } else { Some(id) },
+        None => folder_identity(s, program, make)?,
+    };
+    if make { if let Some(id) = id { remember(s, program, id); } }
+    Ok(id)
 }
 
 // Containers. One in memory is its id, its name and its path.
@@ -351,7 +420,7 @@ fn container_for(s: &Mac, program: u64, facts: &Facts) -> Result<u64, u64> {
     let Some(id) = identity(s, program, facts, true)? else { return Err(SYSTEM_ERROR); };
     if text_is(id, SHARED) { return make_shared(s); }
     // Its name is the product's, or else the file's.
-    let (name, size) = if usable(facts.product) && own_identity(s, facts) != None { narrow(s, facts.product) } else {
+    let (name, size) = if usable(facts.product) && !of_engine(facts.product) && own_identity(s, facts) != None { narrow(s, facts.product) } else {
         let mut n = length(program);
         while n > 0 && peek8(program + n - 1) != 47 { n -= 1; }
         (program + n, length(program) - n)

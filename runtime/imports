@@ -139,6 +139,8 @@ mast_deliver runtime::host::deliver i>i
 mast_events_start runtime::host::mast_events_start i>i
 mast_log runtime::host::mast_log ii>i
 mast_dll_at runtime::host::mast_dll_at iiiii>i
+mast_game_folder runtime::host::mast_game_folder i>i
+mast_is_loose runtime::host::mast_is_loose i>i
 mast_lacks_say runtime::host::mast_lacks_say ii>i
 mast_cannot_start runtime::host::mast_cannot_start ii>i
 mast_trace_held runtime::host::mast_trace_held i>i

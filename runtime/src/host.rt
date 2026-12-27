@@ -167,6 +167,8 @@ pub fn deliver(a: u64) -> u64 { 0 }
 pub fn mast_events_start(a: u64) -> u64 { 0 }
 pub fn mast_log(a: u64, b: u64) -> u64 { 0 }
 pub fn mast_dll_at(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 { 0 }
+pub fn mast_game_folder(a: u64) -> u64 { 0 }
+pub fn mast_is_loose(a: u64) -> u64 { 0 }
 pub fn mast_lacks_say(a: u64, b: u64) -> u64 { 0 }
 pub fn mast_cannot_start(a: u64, b: u64) -> u64 { 0 }
 /// Whether MAST_TRACE_LATER holds the trace back, see `mast_ui_main` in host/ui.m.
