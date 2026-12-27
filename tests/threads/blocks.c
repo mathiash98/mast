@@ -204,12 +204,47 @@ static void places(void) {
     CHECK(HeapFree(h, 0, p) && HeapDestroy(h));
 }
 
+// A thread that is stopped anywhere in its calls, and gets the registers that it has, goes on as if nothing had been.
+static volatile LONG over;
+static DWORD WINAPI busy(void *unused) {
+    static const SIZE_T sizes[] = { 24, 1500, 5000, 20000, 100000 };
+    unsigned char *p[5] = { 0 };
+    for (int i = 0; !over; i++) {
+        int k = i % 5;
+        if (p[k] && (HeapSize(GetProcessHeap(), 0, p[k]) != sizes[k] || p[k][0] != k || !HeapFree(GetProcessHeap(), 0, p[k]))) return 1;
+        p[k] = HeapAlloc(GetProcessHeap(), 0, sizes[k]);
+        if (!p[k]) return 2;
+        p[k][0] = (unsigned char)k;
+    }
+    return 0;
+}
+static void stopped(void) {
+    HANDLE t[2];
+    for (int i = 0; i < 2; i++) t[i] = CreateThread(NULL, 0, busy, NULL, 0, NULL);
+    for (int i = 0; i < turns / 4; i++) {
+        CONTEXT c;
+        c.ContextFlags = CONTEXT_FULL;
+        HANDLE one = t[i & 1];
+        CHECK(SuspendThread(one) != (DWORD)-1);
+        CHECK(GetThreadContext(one, &c));
+#ifdef _WIN64
+        // Only these take blocks without the runtime's lock. A 32-bit thread under Rosetta 2 rarely ends at address 0 after this, heap or not.
+        CHECK(SetThreadContext(one, &c));
+#endif
+        CHECK(ResumeThread(one) != (DWORD)-1);
+        if (WaitForSingleObject(one, 0) != WAIT_TIMEOUT) break;
+    }
+    over = 1;
+    for (int i = 0; i < 2; i++) { DWORD code = 99; WaitForSingleObject(t[i], INFINITE); CHECK(GetExitCodeThread(t[i], &code) && code == 0); }
+}
+
 int main(int argc, char **argv) {
     turns = argc > 1 ? atoi(argv[1]) : 20000;
     base = argc > 2 ? strtoul(argv[2], NULL, 10) : 1;
     places();
     sizes();
     together();
+    stopped();
     printf("blocks: %ld failed\n", failures);
     return failures != 0;
 }
