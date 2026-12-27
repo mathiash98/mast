@@ -931,6 +931,29 @@ static void routes() {
 }
 // A looping buffer that is told to play once more ends with that round, a timer is killed under a lock that its function waits
 // for, and a program writes the primary buffer itself.
+static CRITICAL_SECTION timer_lock; static volatile long timer_waits;
+static void CALLBACK waiting_tick(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR) { timer_waits = 1; EnterCriticalSection(&timer_lock); LeaveCriticalSection(&timer_lock); }
+static DWORD WINAPI kills(void *id) { return timeKillEvent((UINT)(UINT_PTR)id); }
+static void corners() {
+    InitializeCriticalSection(&timer_lock); EnterCriticalSection(&timer_lock);
+    UINT id = timeSetEvent(5, 1, waiting_tick, 0, TIME_ONESHOT); CHECK(id != 0); for (int i = 0; i < 200 && !timer_waits; i++) Sleep(5); CHECK(timer_waits);
+    id = timeSetEvent(5, 1, waiting_tick, 0, TIME_PERIODIC); Sleep(50);
+    HANDLE t = CreateThread(NULL, 0, kills, (void *)(UINT_PTR)id, 0, NULL); CHECK(WaitForSingleObject(t, 1000) == 0); LeaveCriticalSection(&timer_lock); WaitForSingleObject(t, 5000); CloseHandle(t);
+
+    IDirectSound8 *d; IDirectSoundBuffer *b, *first; IDirectSoundNotify *notify; void *p, *q; DWORD n, k, status; WAVEFORMATEX f = pcm(1, 48000, 16);
+    OK(DirectSoundCreate8(NULL, &d, NULL)); OK(d->SetCooperativeLevel(GetDesktopWindow(), DSSCL_PRIORITY));
+    DSBUFFERDESC desc = { sizeof desc, DSBCAPS_GLOBALFOCUS | DSBCAPS_CTRLPOSITIONNOTIFY, 38400, 0, &f, {} };      // 400 ms
+    OK(d->CreateSoundBuffer(&desc, &b, NULL)); OK(b->QueryInterface(IID_IDirectSoundNotify, (void **)&notify)); HANDLE over = CreateEventW(NULL, FALSE, FALSE, NULL); DSBPOSITIONNOTIFY at = { (DWORD)DSBPN_OFFSETSTOP, over }; OK(notify->SetNotificationPositions(1, &at));
+    OK(b->Play(0, 0, DSBPLAY_LOOPING)); Sleep(600); OK(b->Play(0, 0, 0)); DWORD from = GetTickCount(); CHECK(WaitForSingleObject(over, 1000) == 0); DWORD took = GetTickCount() - from; printf("corners: the last round ended after %lu ms\n", took); CHECK(took > 80 && took < 330);
+    OK(b->GetStatus(&status)); CHECK(status == 0); notify->Release(); b->Release();
+    // The primary buffer, at the level for that. It is heard while the window is in front, as one is that isn't shown yet.
+    HWND w = CreateWindowExW(0, L"STATIC", L"corners", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, NULL, NULL, NULL, NULL); CHECK(w != NULL); OK(d->SetCooperativeLevel(w, DSSCL_WRITEPRIMARY)); DSBUFFERDESC pd = { sizeof pd, DSBCAPS_PRIMARYBUFFER, 0, 0, NULL, {} }; OK(d->CreateSoundBuffer(&pd, &first, NULL));
+    WAVEFORMATEX two = pcm(2, 44100, 16); OK(first->SetFormat(&two)); DSBCAPS caps = { sizeof caps, 0, 0, 0, 0 }; OK(first->GetCaps(&caps)); CHECK(caps.dwFlags & DSBCAPS_LOCHARDWARE); CHECK(caps.dwBufferBytes >= 4410); if (!caps.dwBufferBytes) return;
+    int frames = (int)caps.dwBufferBytes / 4, rounds = (int)lrint(1000.0 * frames / 44100); double hz = rounds * 44100.0 / frames;       // whole waves, so that it goes round
+    OK(first->Lock(0, caps.dwBufferBytes, &p, &n, &q, &k, 0)); CHECK(n == caps.dwBufferBytes); memcpy(p, tone(44100, hz, 0.25, frames, 2), n); OK(first->Unlock(p, n, q, k));
+    CHECK(first->Play(0, 0, 0) == E_INVALIDARG); OK(first->Play(0, 0, DSBPLAY_LOOPING)); OK(first->GetStatus(&status)); CHECK(status == (DSBSTATUS_PLAYING | DSBSTATUS_LOOPING));
+    Sleep(1000); OK(first->Stop()); OK(first->GetCurrentPosition(&n, NULL)); CHECK(n == 0); first->Release(); d->Release(); DestroyWindow(w);
+}
 static void resets() {
     HANDLE t[4]; DWORD began = GetTickCount();
     for (auto &h : t) h = CreateThread(nullptr, 0, resetting, nullptr, 0, nullptr);
@@ -940,7 +963,7 @@ static void resets() {
     CHECK(resets_now == 6000);
 }
 int main(int count, char **names) {
-    static const struct { const char *name; void (*run)(); } all[] = { { "wasapi", wasapi }, { "spatial", spatial }, { "late", late }, { "device", device }, { "capture", capture }, { "xaudio2", xaudio2 }, { "xaudio27", xaudio27 }, { "unconverted", unconverted }, { "dsound", dsound }, { "waveout", waveout }, { "resets", resets }, { "timers", timers }, { "midi", midi }, { "files", files }, { "effects", effects }, { "more", more }, { "routes", routes } };
+    static const struct { const char *name; void (*run)(); } all[] = { { "wasapi", wasapi }, { "spatial", spatial }, { "late", late }, { "device", device }, { "capture", capture }, { "xaudio2", xaudio2 }, { "xaudio27", xaudio27 }, { "unconverted", unconverted }, { "dsound", dsound }, { "waveout", waveout }, { "resets", resets }, { "timers", timers }, { "midi", midi }, { "files", files }, { "effects", effects }, { "more", more }, { "routes", routes }, { "corners", corners } };
     for (int i = 1; i < count; i++) for (auto &t : all) if (!strcmp(names[i], t.name)) { t.run(); printf("%s: done\n", t.name); }
     return failures != 0;
 }

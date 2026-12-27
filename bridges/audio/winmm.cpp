@@ -382,7 +382,7 @@ struct Timers {
     std::mutex lock;
     std::condition_variable changed, over;
     std::map<UINT, One> all;
-    UINT number = 0, calling = 0;
+    UINT number = 0, calling = 0, calling_flags = 0;
     std::thread::id me;
     void run() {
         pthread_setname_np("mast.timers");
@@ -398,6 +398,7 @@ struct Timers {
             // One that is late goes on from its own beat, unless it is far behind.
             if (o.flags & 1) first->second.next = std::max(o.next + o.every, t > o.every * 8 ? t - o.every * 8 : 0); else all.erase(first);
             calling = id;
+            calling_flags = o.flags;
             h.unlock();
             if (o.flags & 0x30) { if (o.event) o.event->set(); }
             else { uint64_t v[] = { id, 0, o.user, 0, 0 }; host->call_program(o.proc, "vIIZZZ", v); }
@@ -422,7 +423,9 @@ MMRESULT timeKillEvent(UINT id) {
     auto &t = timers();
     Hold h(t.lock);
     bool there = t.all.erase(id) != 0;
-    if (t.calling == id) { there = true; if (std::this_thread::get_id() != t.me) t.over.wait(h, [&] { return t.calling != id; }); }
+    // Only a timer with TIME_KILL_SYNCHRONOUS promises that nothing comes after this. Another's function may want a lock that this
+    // thread holds, so it isn't waited for.
+    if (t.calling == id) { there = true; if (t.calling_flags & 0x100 && std::this_thread::get_id() != t.me) t.over.wait(h, [&] { return t.calling != id; }); }
     return there ? NOERROR : MMSYSERR_INVALPARAM;
 }
 
