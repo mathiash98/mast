@@ -935,7 +935,8 @@ examples of NTLMv2 and HPACK.
 > documentation, and a cache.
 
 urlmon's downloads (`urls.rt`: `URLDownloadToFile`, `URLDownloadToCacheFile`, `URLOpenBlockingStream`) go through WinINet and tell the
-program's callback how far they are. `FindMimeFromData` looks at the bytes. Monikers of URLs aren't there. `tests/urls`.
+program's callback how far they are. `FindMimeFromData` looks at the bytes. `CreateUri` and `IUri` take addresses apart and put them into their usual form
+(`bridges/services/uri.cpp`). `IUriBuilder`, zones and monikers of URLs aren't there. `tests/urls`.
 wldap32's functions are there and say that no server answers.
 
 ### Services

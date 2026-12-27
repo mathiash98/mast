@@ -39,3 +39,7 @@ CoInternetCreateZoneManager i32(ptr,ptr,u32) stub 0x80004001 - https://learn.mic
 CoInternetQueryInfo i32(wstr,u32,u32,ptr,u32,ptr,u32) stub 0x80004001 - https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/ms775123(v=vs.85)
 CoInternetCompareUrl i32(wstr,wstr,u32) stub 0x80004001 - https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/ms775123(v=vs.85)
 CoInternetParseUrl i32(wstr,u32,u32,ptr,u32,ptr,u32) stub 0x80004001 - https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/ms775123(v=vs.85)
+
+# The services bridge's, see bridges/services/uri.cpp. CreateUriFromMultiByteString, IUriBuilder and what else takes an IUri are absent.
+CreateUri = masturi.CreateUri
+CreateUriWithFragment = masturi.CreateUriWithFragment

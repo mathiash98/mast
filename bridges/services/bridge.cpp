@@ -1,13 +1,16 @@
 // Copyright 2026 MetalSharp
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// The services bridge's table, see include/mbi.h. Its DLLs have classes, and nothing else that programs call.
+// The services bridge's table, see include/mbi.h. Its DLLs have classes, and nothing else that programs call but
+// urlmon's IUri.
 #include "bits.hpp"
 #include "tasks.hpp"
 #include "wmi.hpp"
 #include "speech.hpp"
 
 std::vector<mbi_structure> automation_structures();
+std::vector<mbi_interface> uri_interfaces();
+const std::vector<mbi_export> &uri_exports();
 
 static mbi_status attach(const mbi_host *h) {
     if (h->abi_version != MBI_ABI_VERSION || h->size < sizeof(mbi_host)) return MBI_FAILED;
@@ -48,8 +51,9 @@ extern "C" __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_e
         module<wbemprox_class>("wbemprox.dll", "10.0.19041.1"),
         module<wbemdisp_class>("wbemdisp.dll", "10.0.19041.1"),
         module<sapi_class>("sapi.dll", "5.3.19041.1"),
+        { "masturi.dll", uri_exports().data(), uri_exports().size(), "10.0.19041.1" },
     };
-    static const std::vector<mbi_interface> interfaces = joined<mbi_interface>({ { mbi::interface<IDispatch>, mbi::interface<IEnumVARIANT>, mbi::interface<IClassFactory>, mbi::interface<IUnknown> }, bits_interfaces(), tasks_interfaces(), wmi_interfaces(), wbemdisp_interfaces(), speech_interfaces() });
+    static const std::vector<mbi_interface> interfaces = joined<mbi_interface>({ { mbi::interface<IDispatch>, mbi::interface<IEnumVARIANT>, mbi::interface<IClassFactory>, mbi::interface<IUnknown> }, uri_interfaces(), bits_interfaces(), tasks_interfaces(), wmi_interfaces(), wbemdisp_interfaces(), speech_interfaces() });
     static const std::vector<mbi_structure> structures = joined<mbi_structure>({ automation_structures(), bits_structures(), speech_structures() });
     static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "services", "1.0", "AGPL-3.0-only", modules.data(), modules.size(), interfaces.data(), interfaces.size(), attach, detach, structures.data(), structures.size() };
     return &bridge;
