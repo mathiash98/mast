@@ -50,11 +50,17 @@ static void give(mbi_input_kind kind, uint32_t code, uint32_t down, int32_t x, i
     if (raw) mast_ui_raw(kind, code, down, x, y);
     hear(kind, code, down, x, y);
 }
+static uint8_t is_down[0x200];      // by the scan code
 void mast_input_key(uint32_t vk, uint32_t scan, int down, int repeat) {
     if (!scan) return;
+    if (scan < sizeof is_down) is_down[scan] = down != 0;
     // The runtime gets the virtual key with it, in `x`.
     if (raw) mast_ui_raw(MBI_INPUT_KEY, scan, down != 0, vk, 0);
     if (!repeat) hear(MBI_INPUT_KEY, scan, down != 0, 0, 0);
+}
+// Raw input tells of none of this on Windows either; those that keep the keys' state from here would have them down for good.
+void mast_input_release(void) {
+    for (uint32_t scan = 0; scan < sizeof is_down; scan++) if (is_down[scan]) { is_down[scan] = 0; hear(MBI_INPUT_KEY, scan, 0, 0, 0); }
 }
 void mast_input_button(uint32_t number, int down) { give(MBI_INPUT_BUTTON, number, down != 0, 0, 0); }
 void mast_input_wheel(int32_t right, int32_t away) { if (right || away) give(MBI_INPUT_WHEEL, 0, 0, right, away); }

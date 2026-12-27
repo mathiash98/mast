@@ -10,7 +10,7 @@
 //! gets the Mac's full screen, see `cover`, and its picture is shown as large as fits there.
 
 use crate::effects::*;
-use crate::own::{Buffer, Wide, ascii, copy, fill, give_back, keep, scratch};
+use crate::own::{Buffer, Wide, ascii, copy, fill, give_back, keep, same, scratch};
 use crate::rtl::set_last_error;
 use crate::state::*;
 use crate::window;
@@ -132,11 +132,32 @@ pub fn set_screen<S: Sys>(s: &S, w: u64, h: u64, rate: u64) -> Result<(), Fault>
         s.set_p(DISPLAY_RATE, rate);
     }
     let (nw, nh) = window::screen_size(s);
+    window::screen_changed(s);
     let count = crate::k_process::kept(s, CHANGES);
     poke(count, peek(count) + 1);
     window::tell_all(s, 0x7E, 32, (nw as u64 & 0xFFFF) | (nh as u64 & 0xFFFF) << 16)?;
     cover_all(s);
     Ok(())
+}
+/// The Mac's displays changed: another one is the main one, or it has another size or free part. The windows hear of it, unless the
+/// program gave its screen a size of its own, which stays.
+pub fn changed<S: Sys>(s: &S) {
+    if s.p(SCREEN) == 0 { return; }
+    let own = s.p(DISPLAY_OWN);
+    let now = if own != 0 { own } else { window::screen(s) };
+    let b = scratch(s, 48);
+    fill(b, 0, 48);
+    if s.ui(window::UI_SCREEN, b, 0, 0, 0, 0, 0) == 0 || same(b, now, 48) { return; }
+    let sized = !same(b, now, 16);
+    copy(now, b, 48);
+    let count = crate::k_process::kept(s, CHANGES);
+    poke(count, peek(count) + 1);
+    if own != 0 { return; }
+    window::screen_changed(s);
+    let (w, h) = window::screen_size(s);
+    if sized { window::post_all(s, 0x7E, 32, (w as u64 & 0xFFFF) | (h as u64 & 0xFFFF) << 16); }
+    // WM_SETTINGCHANGE with SPI_SETWORKAREA.
+    window::post_all(s, 0x1A, 0x2F, 0);
 }
 /// ChangeDisplaySettingsEx. Partial: colors always have 32 bits, though 16 and 24 can be asked for; the display turned,
 /// another mode for a display that isn't the primary and settings that outlast the program aren't there.

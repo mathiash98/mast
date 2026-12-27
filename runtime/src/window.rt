@@ -79,6 +79,12 @@ const EV_TRAY: u64 = 14;
 const EV_LAYOUT: u64 = 15;
 const EV_SOON: u64 = 16;
 const EV_VOICE: u64 = 17;
+/// Another program came to the front, or this one did (a: 1), with Caps Lock off or on (b: 0 or 1; else unknown).
+const EV_KEYS: u64 = 18;
+/// The pointer left the window, to b, c on the screen.
+const EV_LEAVE: u64 = 19;
+/// The Mac's displays changed.
+const EV_SCREEN: u64 = 20;
 /// A drag over a window, from the host to the window's thread: wParam has its event, see `dispatch`.
 pub const DRAG_MESSAGE: u64 = 0x7FFF0002;
 
@@ -469,7 +475,14 @@ const I_CLICK_BUTTON: u64 = 840;
 const I_SYNC: u64 = 848;
 /// A byte for each key: 1 if it went down since GetAsyncKeyState last looked.
 const I_PRESSED: u64 = 1104;
-const I_SIZE: u64 = 1360;
+/// What TrackMouseEvent asked for I_TRACKED, a handle: TME_HOVER 1, TME_LEAVE 2 and TME_NONCLIENT 0x10; the time that the pointer has to
+/// stay for the first, in milliseconds, and where it was as that time began. And whether the pointer is outside of the program's windows.
+const I_TRACK_HOW: u64 = 1360;
+const I_TRACK_TIME: u64 = 1368;
+const I_TRACK_X: u64 = 1376;
+const I_TRACK_Y: u64 = 1384;
+const I_OUTSIDE: u64 = 1392;
+const I_SIZE: u64 = 1400;
 
 pub fn gen_bump<S: Sys>(s: &S) { let sc = screen(s); poke(sc + S_GENERATION, peek(sc + S_GENERATION) + 1); }
 
@@ -498,6 +511,13 @@ pub fn work_area<S: Sys>(s: &S) -> Rect {
     Rect::new(0, peek(sc + S_WORK_TOP) as i64, peek(sc + S_WIDTH) as i64, peek(sc + S_HEIGHT) as i64 - peek(sc + S_WORK_BOTTOM) as i64)
 }
 pub fn set_screen_size(sc: u64, w: u64, h: u64) { poke(sc + S_WIDTH, w); poke(sc + S_HEIGHT, h); poke(sc + S_WORK_TOP, 0); poke(sc + S_WORK_BOTTOM, 0); }
+/// The desktop window is as large as the screen, whose size has changed.
+pub fn screen_changed<S: Sys>(s: &S) {
+    let d = desktop(s);
+    let (w, h) = screen_size(s);
+    poke(d + W_W, w as u64); poke(d + W_H, h as u64); poke(d + W_CR, w as u64); poke(d + W_CB, h as u64);
+    gen_bump(s);
+}
 pub fn title_height<S: Sys>(s: &S) -> i64 { peek(screen(s) + S_TITLE) as i64 }
 pub fn input<S: Sys>(s: &S) -> u64 {
     let i = s.p(INPUT);
@@ -3005,6 +3025,7 @@ pub fn ReleaseCapture<S: Sys>(s: &S) -> Answer {
     let old = s.p(CAPTURE);
     s.set_p(CAPTURE, 0);
     if old != 0 { let _ = send(s, old, WM_CAPTURECHANGED, 0, 0)?; }
+    if peek(input(s) + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
     Ok(1)
 }
 pub fn GetCapture<S: Sys>(s: &S) -> Answer { Ok(handle(s.p(CAPTURE))) }
@@ -3052,6 +3073,7 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
         }
         if fits(WM_TIMER) {
             if let Some((w, id, proc)) = crate::timers::due(s, filter, remove) {
+                if id == crate::timers::HOVER { hovered(s, w); continue; }
                 give_message(s, to, handle(w), WM_TIMER, id, proc)?;
                 return Ok(true);
             }
@@ -3200,6 +3222,11 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     poke32(p + 44, 0);
     let message = peek32(p + 8);
     if top == 0 { return Ok(false); }
+    if message == WM_MOUSELEAVE {
+        // The pointer may be back by now. A window with the capture has it still, and hears when it lets go.
+        if peek(input(s) + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
+        return Ok(false);
+    }
     if crate::hooks::input_kept(s, message, peek(p + 16), peek(p + 24), peek(p + 24))? || record(s, handle(top)) != top { return Ok(false); }
     let i = input(s);
     if message >= WM_KEYDOWN && message <= WM_SYSCHAR {
@@ -3226,11 +3253,7 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     if crate::foreign::is(target) { crate::foreign::input(s, target, message, peek(p + 16), peek(p + 24), 0); return Ok(false); }
     let (mut target, mut h) = (target, handle(target));
     // TrackMouseEvent's WM_MOUSELEAVE when the mouse goes to another window.
-    let tracked = peek(i + I_TRACKED);
-    if tracked != 0 && tracked != target && record(s, handle(tracked)) != 0 {
-        poke(i + I_TRACKED, 0);
-        post(s, tracked, WM_MOUSELEAVE, 0, 0);
-    }
+    if peek(i + I_TRACKED) != 0 && peek(i + I_TRACKED) != h { mouse_left(s); }
     if message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL {
         let f = s.p(FOCUS);
         let wt = if peek(target + W_STYLE) & WS_DISABLED == 0 { target } else if f != 0 { f } else { top };
@@ -3268,6 +3291,8 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
         }
     }
     poke(p, h);
+    // From the client area to the frame, or back, is leaving too.
+    if peek(i + I_TRACKED) == h && (hit == 1) == (peek(i + I_TRACK_HOW) & TME_NONCLIENT != 0) { mouse_left(s); }
     if hit == 1 {
         if crate::pointer::on(s) { crate::pointer::translate(s, p, target, kind, x, y)?; return Ok(record(s, h) != 0); }
         let (cx, cy) = client_origin(s, target);
@@ -3338,6 +3363,8 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
     if kind == EV_LAYOUT { layout_changed(s); return; }
     if kind == EV_VOICE { crate::voice::event(s, id, a, b, c, d); return; }
     if kind == EV_QUIT { crate::quit::event(s, a); return; }
+    if kind == EV_KEYS { keys_elsewhere(s, a != 0, b); return; }
+    if kind == EV_SCREEN { crate::display::changed(s); return; }
     let w = record(s, id);
     if w == 0 || !top_level(s, w) { return; }
     let i = input(s);
@@ -3355,6 +3382,11 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
             }
             poke(i + I_CURSOR_X, sx as u64);
             poke(i + I_CURSOR_Y, sy as u64);
+            // With a button down the Mac tells of moves outside of the window too.
+            let (wx, wy) = (signed32(b) as i64, signed32(c) as i64);
+            let outside = wx < 0 || wy < -t || wx >= peek(w + W_W) as i64 || wy >= peek(w + W_H) as i64 - t;
+            poke(i + I_OUTSIDE, if outside { 1 } else { 0 });
+            if a == 0 { hover_moved(s); }
             let quiet = crate::rawinput::no_legacy(s, 2);
             if a >= 10 {
                 if a > 15 { return; }
@@ -3373,6 +3405,13 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
             if quiet { return; }
             if a == 0 && crate::user::replace_last(s, queue_of(peek(w + W_THREAD)), handle(w), message, wp, pack32(sx, sy), RAW) { return; }
             post_raw(s, w, message, wp, pack32(sx, sy));
+            if outside && a >= 4 && a <= 6 { post_raw(s, w, WM_MOUSELEAVE, 0, 0); }
+        }
+        EV_LEAVE => {
+            poke(i + I_CURSOR_X, b);
+            poke(i + I_CURSOR_Y, c);
+            poke(i + I_OUTSIDE, 1);
+            post_raw(s, w, WM_MOUSELEAVE, 0, 0);
         }
         EV_WHEEL => {
             if crate::rawinput::no_legacy(s, 2) { return; }
@@ -3415,6 +3454,28 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
         }
         _ => on_window_event(s, w, kind, a, b),
     }
+}
+/// The Mac tells a program behind others of no keys: those that are down count as let go, in all that asks for their state, or a game's figure
+/// walks on by itself. The windows get no message, as on Windows. Keys that the program had in its queue then are down for GetKeyState
+/// until it comes to the front.
+fn keys_elsewhere<S: Sys>(s: &S, front: bool, caps: u64) {
+    let i = input(s);
+    let f = s.p(FOCUS);
+    let mut vk = 1u64;
+    while vk < 256 {
+        // Not the mouse's buttons.
+        if vk != 1 && vk != 2 && !(vk >= 4 && vk <= 6) {
+            let at = i + I_KEYS + vk;
+            if peek8(at) & 0x80 != 0 {
+                poke8(at, peek8(at) & 1);
+                // A window of another process has the keyboard, and its process the state of the keys.
+                if crate::foreign::is(f) { crate::foreign::input(s, f, WM_KEYUP, vk, 0xC0000001, 0); }
+            }
+            poke8(i + I_SYNC + vk, peek8(i + I_SYNC + vk) & 1);
+        }
+        vk += 1;
+    }
+    if front && caps < 2 { poke8(i + I_KEYS + 0x14, caps); poke8(i + I_SYNC + 0x14, caps); }
 }
 /// WM_INPUTLANGCHANGE, for the active window or else the first one: the layout's character set and its HKL.
 fn layout_changed<S: Sys>(s: &S) {
@@ -3526,7 +3587,7 @@ pub fn input_from<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, charact
 pub fn forgotten<S: Sys>(s: &S, w: u64) {
     for f in [FOCUS, ACTIVE, CAPTURE].iter() { if s.p(*f) == w { s.set_p(*f, 0); } }
     let i = input(s);
-    if peek(i + I_TRACKED) == w { poke(i + I_TRACKED, 0); }
+    if peek(i + I_TRACKED) == handle(w) { poke(i + I_TRACKED, 0); }
     let mut k = 0u64;
     while k < s.p(WINDOW_ROOM) {
         let o = peek(s.p(WINDOWS) + 8 * k);
@@ -3633,17 +3694,93 @@ pub fn SetCursorPos<S: Sys>(s: &S, x: u64, y: u64) -> Answer {
     let i = input(s);
     poke(i + I_CURSOR_X, signed32(x & 0xFFFFFFFF) as u64);
     poke(i + I_CURSOR_Y, signed32(y & 0xFFFFFFFF) as u64);
+    hover_moved(s);
     s.ui(UI_CURSOR_PLACE, signed32(x & 0xFFFFFFFF) as u64, signed32(y & 0xFFFFFFFF) as u64, 0, 0, 0, 0);
     Ok(1)
 }
-/// TRACKMOUSEEVENT: cbSize 0, dwFlags 4, hwndTrack 8, dwHoverTime 16. TME_LEAVE 2; TME_CANCEL 0x80000000.
+const TME_HOVER: u64 = 1;
+const TME_LEAVE: u64 = 2;
+const TME_NONCLIENT: u64 = 0x10;
+const WM_MOUSEHOVER: u64 = 0x2A1;
+/// TRACKMOUSEEVENT: cbSize 0, dwFlags 4, hwndTrack 8, dwHoverTime 16. TME_QUERY 0x40000000 fills it in, and TME_CANCEL 0x80000000 ends
+/// what the other flags name.
 pub fn TrackMouseEvent<S: Sys>(s: &S, at: u64) -> Answer {
     let flags = s.r32(at + 4)?;
-    let w = record(s, s.r64(at + 8)?);
     let i = input(s);
-    if flags & 0x80000000 != 0 { if peek(i + I_TRACKED) == w { poke(i + I_TRACKED, 0); } return Ok(1); }
-    if flags & 2 != 0 && w != 0 { poke(i + I_TRACKED, w); }
+    let old = peek(i + I_TRACKED);
+    if flags & 0x40000000 != 0 {
+        s.w32(at + 4, if old == 0 { 0 } else { peek(i + I_TRACK_HOW) })?;
+        s.w64(at + 8, old)?;
+        s.w32(at + 16, if old == 0 { 0 } else { peek(i + I_TRACK_TIME) })?;
+        return Ok(1);
+    }
+    let h = s.r64(at + 8)?;
+    let w = record(s, h);
+    if w == 0 { return if any(s, h) != 0 { Ok(1) } else { crate::k_base::fail(s, 1400) }; }
+    let h = handle(w);
+    let mut what = flags & (TME_HOVER | TME_LEAVE);
+    let mut how = if old == h { peek(i + I_TRACK_HOW) } else { 0 };
+    if flags & 0x80000000 != 0 {
+        if old != h { return Ok(1); }
+        // Without a kind, all of it.
+        if what == 0 { what = TME_HOVER | TME_LEAVE; }
+        if what & TME_HOVER != 0 { crate::timers::kill(s, w, crate::timers::HOVER); }
+        how &= !what;
+        poke(i + I_TRACK_HOW, how);
+        if how & (TME_HOVER | TME_LEAVE) == 0 { poke(i + I_TRACKED, 0); }
+        return Ok(1);
+    }
+    if what == 0 { return Ok(1); }
+    if old != 0 && old != h { let o = record(s, old); if o != 0 { crate::timers::kill(s, o, crate::timers::HOVER); } }
+    poke(i + I_TRACKED, h);
+    poke(i + I_TRACK_HOW, how & (TME_HOVER | TME_LEAVE) | what | flags & TME_NONCLIENT);
+    if what & TME_HOVER != 0 {
+        // HOVER_DEFAULT is the system's time.
+        let time = s.r32(at + 16)?;
+        poke(i + I_TRACK_TIME, if time == 0 || time == 0xFFFFFFFF { 400 } else { time });
+        hover_again(s, w);
+    }
+    if peek(i + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
     Ok(1)
+}
+/// The time that the pointer has to stay in its place begins.
+fn hover_again<S: Sys>(s: &S, w: u64) {
+    let i = input(s);
+    poke(i + I_TRACK_X, peek(i + I_CURSOR_X));
+    poke(i + I_TRACK_Y, peek(i + I_CURSOR_Y));
+    crate::timers::set_own(s, w, crate::timers::HOVER, peek(i + I_TRACK_TIME));
+}
+/// The pointer moved: beyond the few points that count as staying, the time begins anew.
+fn hover_moved<S: Sys>(s: &S) {
+    let i = input(s);
+    if peek(i + I_TRACKED) == 0 || peek(i + I_TRACK_HOW) & TME_HOVER == 0 { return; }
+    let (dx, dy) = (peek(i + I_CURSOR_X) as i64 - peek(i + I_TRACK_X) as i64, peek(i + I_CURSOR_Y) as i64 - peek(i + I_TRACK_Y) as i64);
+    if dx * dx <= 4 && dy * dy <= 4 { return; }
+    let w = record(s, peek(i + I_TRACKED));
+    if w != 0 { hover_again(s, w); }
+}
+/// The time is over: WM_MOUSEHOVER, or WM_NCMOUSEHOVER for the frame, once.
+fn hovered<S: Sys>(s: &S, w: u64) {
+    let i = input(s);
+    crate::timers::kill(s, w, crate::timers::HOVER);
+    if peek(i + I_TRACKED) != handle(w) { return; }
+    let how = peek(i + I_TRACK_HOW);
+    poke(i + I_TRACK_HOW, how & !TME_HOVER);
+    if how & TME_LEAVE == 0 { poke(i + I_TRACKED, 0); }
+    let (x, y) = (peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64);
+    if how & TME_NONCLIENT != 0 { post(s, w, WM_MOUSEHOVER - 1, 0, pack(x, y)); return; }
+    let (cx, cy) = client_origin(s, w);
+    post(s, w, WM_MOUSEHOVER, mouse_state(s), pack(x - cx, y - cy));
+}
+/// The pointer is over the tracked part of the window no more: WM_MOUSELEAVE, or WM_NCMOUSELEAVE for the frame, and the end of the tracking.
+fn mouse_left<S: Sys>(s: &S) {
+    let i = input(s);
+    let w = record(s, peek(i + I_TRACKED));
+    let how = peek(i + I_TRACK_HOW);
+    poke(i + I_TRACKED, 0);
+    if w == 0 { return; }
+    if how & TME_HOVER != 0 { crate::timers::kill(s, w, crate::timers::HOVER); }
+    if how & TME_LEAVE != 0 { post(s, w, if how & TME_NONCLIENT != 0 { WM_MOUSELEAVE - 1 } else { WM_MOUSELEAVE }, 0, 0); }
 }
 pub fn _TrackMouseEvent<S: Sys>(s: &S, at: u64) -> Answer { TrackMouseEvent(s, at) }
 /// DragDetect: the mouse captured until it leaves the drag rectangle around the point (TRUE) or its left button
@@ -3741,6 +3878,8 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
         } else { x += signed32(dx) as i64; y += signed32(dy) as i64; }
         poke(i + I_CURSOR_X, x as u64);
         poke(i + I_CURSOR_Y, y as u64);
+        poke(i + I_OUTSIDE, 0);
+        hover_moved(s);
     }
     let capture = s.p(CAPTURE);
     let top = if capture != 0 { top_of(s, capture) } else { let h = WindowFromPoint(s, pack32(x, y)).unwrap_or(0); let r = record(s, h); if r == 0 { 0 } else { top_of(s, r) } };

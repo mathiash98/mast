@@ -125,6 +125,14 @@ for c in x86_64 i686; do
   got=$(MAST_INPUT_SCRIPT="$PWD/$out/keys.script" MAST_CONTAINERS="$PWD/$out/containers" timeout 60 "$mast" run "$out/program/keys-$c.exe" 2> /dev/null | tr -d '\r')
   [ "$got" = "|$keys_want|31:02=49|41:1E=975A:2C=122" ] || { echo "FAIL: the Mac's keys, $c: $got"; code=$((code + 1)); }
 done
+# What a person does to a window beside typing: each step waits for the program's word on the one before it.
+for c in x86_64 i686; do
+  t="$PWD/$out/person-$c"
+  $c-w64-mingw32-gcc -O1 -Wall "$here/person.c" -o "$out/program/person-$c.exe"
+  printf '%s\n' "window Person" "wait 300" "size 500 300" "until $t.txt size 500x300" "hold a" "until $t.txt key 41, down 1" "away" "back" "until $t.txt in front, A down 0 0" \
+    "click 50 60" "until $t.txt hover 50 60" "out" "until $t.txt leave, tracked 0" "rclick 70 80" "until $t.txt menu 70 80" "key escape" > "$t.script"
+  MAST_INPUT_SCRIPT="$t.script" MAST_CONTAINERS="$PWD/$out/containers" timeout 120 "$mast" run "$out/program/person-$c.exe" > "$t.txt" 2> /dev/null || { echo "FAIL: a person and a window, $c: $(tail -3 "$t.txt")"; code=$((code + 1)); }
+done
 tray 64 x86_64-w64-mingw32-gcc || code=$((code + 1))
 tray 32 i686-w64-mingw32-gcc || code=$((code + 1))
 # What programs register to open and what the shell makes of files, in a container of its own for each width.
