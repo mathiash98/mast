@@ -123,7 +123,24 @@ static void place_view(NSView *page, const int64_t *n) {
         id first = [[page window] firstResponder];
         if ([first isKindOfClass:[NSView class]] && [first isDescendantOf:page]) [[page window] makeFirstResponder:view];
     }
-    fit(page, view, n[WINDOW_SLOT], n[WINDOW_X], n[WINDOW_Y], n[WINDOW_WIDTH], n[WINDOW_HEIGHT], n[WINDOW_VISIBLE] != 0);
+    // The view is what can be seen, and the page in it is where its own window is: what is outside of a window that it is in stays the program's.
+    const int64_t *cut = n + WINDOW_CUT_X;
+    BOOL some = cut[2] > 0 && cut[3] > 0;
+    fit(page, view, n[WINDOW_SLOT], cut[0], cut[1], cut[2], cut[3], n[WINDOW_VISIBLE] && some);
+    double k, fx, fy;
+    mast_ui_fit(n[WINDOW_SLOT], &k, &fx, &fy);
+    NSView *in = [[page subviews] firstObject];
+    double w = n[WINDOW_WIDTH] * k, h = n[WINDOW_HEIGHT] * k, below = (n[WINDOW_Y] - cut[1]) * k;
+    if (some) [in setFrame:NSMakeRect((n[WINDOW_X] - cut[0]) * k, [page frame].size.height - below - h, w, h)];
+    const char *log = getenv("MAST_WEB_LOG");
+    FILE *f = log ? fopen(log, "a") : NULL;
+    if (!f) return;
+    NSRect r = [page convertRect:[page bounds] toView:view], i = [in convertRect:[in bounds] toView:view];
+    double all = [view bounds].size.height;
+    if (some) fprintf(f, "page %g %g %g %g seen %g %g %g %g\n", i.origin.x, [view isFlipped] ? i.origin.y : all - NSMaxY(i), i.size.width, i.size.height,
+        r.origin.x, [view isFlipped] ? r.origin.y : all - NSMaxY(r), r.size.width, r.size.height);
+    else fprintf(f, "page not seen\n");
+    fclose(f);
 }
 
 // The same for a window that may be in one of another process, which shows the layer then.
@@ -197,12 +214,13 @@ uint64_t mast_bridge_window_event(uint64_t thread, uint64_t hwnd, uint64_t event
     }
     int64_t *was = l->last;
     BOOL moved = memcmp(now, was, (WINDOW_HEIGHT + 1) * 8) != 0 || now[WINDOW_FOREIGN] != was[WINDOW_FOREIGN], shown = now[WINDOW_VISIBLE] != was[WINDOW_VISIBLE];
+    BOOL cut = memcmp(now + WINDOW_CUT_X, was + WINDOW_CUT_X, 4 * 8) != 0;
     if (now[WINDOW_WIDTH] != was[WINDOW_WIDTH] || now[WINDOW_HEIGHT] != was[WINDOW_HEIGHT]) tell(l, MBI_WINDOW_RESIZED);
     if (shown) tell(l, now[WINDOW_VISIBLE] ? MBI_WINDOW_SHOWN : MBI_WINDOW_HIDDEN);
     if (now[WINDOW_ACTIVE] != was[WINDOW_ACTIVE]) tell(l, now[WINDOW_ACTIVE] ? MBI_WINDOW_ACTIVATED : MBI_WINDOW_DEACTIVATED);
     BOOL was_foreign = was[WINDOW_FOREIGN] != 0;
     memcpy(l->last, now, sizeof now);
-    if (page && (moved || shown)) {
+    if (page && (moved || shown || cut)) {
         struct { int64_t n[WINDOW_NUMBERS]; } to;
         memcpy(to.n, now, sizeof now);
         [page retain];

@@ -75,7 +75,11 @@
 #define WINDOW_OUTER_WIDTH 12
 #define WINDOW_OUTER_HEIGHT 13
 #define WINDOW_FOREIGN 14     // whether that is another process's
-#define WINDOW_NUMBERS 15
+#define WINDOW_CUT_X 15       // what the windows that it is in leave to be seen of the client area, in the same surface
+#define WINDOW_CUT_Y 16
+#define WINDOW_CUT_WIDTH 17
+#define WINDOW_CUT_HEIGHT 18
+#define WINDOW_NUMBERS 19
 
 // A stub's number has this bit, and the bit of Mast's own exports clear.
 #define NATIVE_BIT 0x40000000

@@ -29,6 +29,8 @@ enum { ASKS = 1, COMMITTED, DONE, FAILED, TITLE, PROGRESS, HISTORY, NEW_WINDOW }
 @public
     uint64_t control;
     WKWebView *view;
+    // What the page is in, which cuts off what the program's windows would.
+    NSView *frame;
     // A file of the program's: where it is on the Mac, and what the program calls it.
     NSURL *file;
     NSString *name;
@@ -147,6 +149,10 @@ static void begin(uint64_t id) {
     if (w->offline) [[c defaultWebpagePreferences] setAllowsContentJavaScript:NO];
     w->view = [[NSClassFromString(@"WKWebView") alloc] initWithFrame:NSMakeRect(0, 0, 100, 100) configuration:c];
     [c release];
+    w->frame = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+    [w->frame setClipsToBounds:YES];
+    [w->view setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    [w->frame addSubview:w->view];
     [w->view setNavigationDelegate:w];
     [w->view setUIDelegate:w];
     [w->view addObserver:w forKeyPath:@"title" options:0 context:NULL];
@@ -157,7 +163,7 @@ static void begin(uint64_t id) {
 }
 static void end(MastWeb *w) {
     [w retain];
-    mast_bridge_put_view(0, w->view);
+    mast_bridge_put_view(0, w->frame);
     if (w->watched) { [w->view removeObserver:w forKeyPath:@"title"]; [w->view removeObserver:w forKeyPath:@"estimatedProgress"]; }
     [w->view setNavigationDelegate:nil];
     [w->view setUIDelegate:nil];
@@ -165,8 +171,11 @@ static void end(MastWeb *w) {
     for (void (^decide)(WKNavigationActionPolicy) in [w->questions allValues]) decide(WKNavigationActionPolicyCancel);
     [w->questions removeAllObjects];
     [w->view stopLoading];
+    [w->view removeFromSuperview];
     [w->view release];
     w->view = nil;
+    [w->frame release];
+    w->frame = nil;
     [controls removeObjectForKey:@(w->control)];
     [w release];
 }
@@ -220,7 +229,7 @@ uint64_t mast_web_told(uint64_t what, uint64_t id, uint64_t a, uint64_t b, uint6
             }
             case HTML: with_rules(w, ^{ [w write:first ?: @""]; }); break;
             case SCRIPT: [w->view evaluateJavaScript:first ?: @"" completionHandler:nil]; break;
-            case PLACE: mast_bridge_put_view(a, w->view); break;
+            case PLACE: mast_bridge_put_view(a, w->frame); break;
             case ANSWER: {
                 void (^decide)(WKNavigationActionPolicy) = [[[w->questions objectForKey:@(a)] retain] autorelease];
                 [w->questions removeObjectForKey:@(a)];

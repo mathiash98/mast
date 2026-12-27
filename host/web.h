@@ -14,6 +14,7 @@ void mast_ui_web_event(uint64_t id, uint64_t what, uint64_t number, uint64_t tex
 void mast_bridge_page_window(uint64_t hwnd, const int64_t *numbers);
 #ifdef __OBJC__
 @class NSView;
-// host/bridge-ui.m, on AppKit's thread, after mast_bridge_page_window: a view follows the client area of a window, or none more with 0.
+// host/bridge-ui.m, on AppKit's thread, after mast_bridge_page_window: a view with a page in it follows what can be seen of the client
+// area of a window, or none more with 0. For a test, MAST_WEB_LOG names a file for the places.
 void mast_bridge_put_view(uint64_t hwnd, NSView *view);
 #endif

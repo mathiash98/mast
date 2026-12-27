@@ -296,7 +296,7 @@ pub fn page_place<S: Sys>(s: &S, h: u64) -> u64 {
     to
 }
 /// WINDOW_NUMBERS of host/bridge.h.
-const PLACE_SIZE: u64 = 15 * 8;
+const PLACE_SIZE: u64 = 19 * 8;
 fn place<S: Sys>(s: &S, h: u64, to: u64) -> u64 {
     let w = window::any(s, h);
     if w == 0 { return 0; }
@@ -322,6 +322,11 @@ fn place<S: Sys>(s: &S, h: u64, to: u64) -> u64 {
     poke(to + 96, peek(w + window::W_W));
     poke(to + 104, peek(w + window::W_H));
     poke(to + 112, if other { 1 } else { 0 });
+    let c = crate::paint::client_seen(s, w);
+    poke(to + 120, c.l as u64);
+    poke(to + 128, c.t as u64);
+    poke(to + 136, if c.r > c.l { (c.r - c.l) as u64 } else { 0 });
+    poke(to + 144, if c.b > c.t { (c.b - c.t) as u64 } else { 0 });
     1
 }
 

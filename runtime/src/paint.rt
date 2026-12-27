@@ -71,6 +71,18 @@ pub fn client_in_surface<S: Sys>(s: &S, w: u64) -> (i64, i64) {
     (x + peek(w + W_CL) as i64, y + peek(w + W_CT) as i64)
 }
 
+/// What the client areas of the windows that a window is in leave of its own, in its surface.
+pub fn client_seen<S: Sys>(s: &S, w: u64) -> Rect {
+    let top = window::top_of(s, w);
+    let mut r = client_surface_rect(s, w);
+    let mut a = w;
+    while a != top {
+        a = peek(a + W_PARENT);
+        r = r.and(client_surface_rect(s, a));
+    }
+    r
+}
+
 /// Leaves of `out`, of the surface's coordinates, what a window's region has, or takes that away.
 fn by_shape<S: Sys>(s: &S, out: u64, w: u64, away: bool) {
     let shape = peek(w + window::W_REGION);

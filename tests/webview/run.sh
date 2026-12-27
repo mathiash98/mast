@@ -18,4 +18,17 @@ for c in x86_64 i686; do
     (cd "$out" && MAST_NETWORK=$network perl -e 'alarm 180; exec @ARGV' "$mast" run "control-$c.exe") || failed=$((failed + 1))
   done
 done
+# Where the page is: its own place, and what of it can be seen, in the program's window.
+expected="page 48 138 696 344 seen 48 138 672 275
+page 24 69 696 344 seen 24 69 696 344
+page 14 69 710 600 seen 24 69 696 344
+page 14 69 710 600 seen 24 69 300 200
+page not seen"
+for c in x86_64 i686; do
+  $c-w64-mingw32-gcc -O1 -Wall -static tests/webview/frame.c -o "$out/frame-$c.exe" -lole32 -loleaut32 -luuid || exit 1
+  log=$out/places-$c
+  (cd "$out" && MAST_WEB_LOG=$log perl -e 'alarm 60; exec @ARGV' "$mast" run "frame-$c.exe") || { echo "frame, $c: FAILED"; failed=$((failed + 1)); }
+  got=$(uniq "$log")
+  [ "$got" = "$expected" ] && echo "frame, $c: passed" || { echo "frame, $c: FAILED"; diff <(echo "$expected") <(echo "$got"); failed=$((failed + 1)); }
+done
 [ "$failed" = 0 ] && echo "all passed" || { echo "$failed FAILED"; exit 1; }
