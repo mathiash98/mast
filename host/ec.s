@@ -206,7 +206,7 @@ _mast_ec_information:
 // From here on the thread is on its way out, which a signal doesn't keep it from.
 .globl _mast_ec_again
 _mast_ec_again:
-    ldr x19, [x18, #TEB_THREAD]
+    ldr x19, [x18, #EC_TEB_THREAD]
     mov x0, #STOP_SAFEPOINT
     b _mast_ec_left
 
@@ -241,7 +241,7 @@ _mast_ec_again:
 // where x86-64 has them, and which returns to where x30 says. Both are one: who is called finds the return address on the stack.
 .globl _mast_ec_call
 _mast_ec_call:
-    ldr x16, [x18, #TEB_THREAD]
+    ldr x16, [x18, #EC_TEB_THREAD]
     spill
     str x30, [x16, #E_RETURN]
     str x9, [x16, #RIP]
@@ -254,7 +254,7 @@ _mast_ec_call:
 // __os_arm64x_dispatch_ret: a thunk is done with a call from x86-64 code, which goes on at x30.
 .globl _mast_ec_return
 _mast_ec_return:
-    ldr x16, [x18, #TEB_THREAD]
+    ldr x16, [x18, #EC_TEB_THREAD]
     spill
     str x30, [x16, #RIP]
     str xzr, [x16, #THREAD_ARM_HOW]

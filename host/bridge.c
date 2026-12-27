@@ -1875,7 +1875,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     }
 #ifdef __arm64__
     // The same of an ARM64EC function, whose calls of other code go by a helper.
-    if (pc == (uint64_t)mast_ec_call && (uint64_t)info->si_addr == TEB_THREAD) {
+    if (pc == (uint64_t)mast_ec_call && (uint64_t)info->si_addr == EC_TEB_THREAD) {
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_from_native);
         return;
     }

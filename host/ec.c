@@ -59,7 +59,7 @@ void mast_ec_ready(uint64_t t) {
     pthread_setspecific(key, p);
     stack_t s = { .ss_sp = (char *)p + 4096, .ss_size = ALTERNATE };
     sigaltstack(&s, NULL);
-    F(F(t, 0x308), TEB_THREAD) = t;
+    F(F(t, 0x308), EC_TEB_THREAD) = t;
     F(t, E_READY) = 1;
 }
 

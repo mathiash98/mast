@@ -17,7 +17,8 @@ kind=${KIND:-aarch64}
 [ $# -gt 0 ] || set -- ${SUITES:-processes sockets printing framework services threads urls net gdiplus input media audio display ole winrt}
 names=$(mktemp -d)
 trap 'rm -rf "${names:?}"' EXIT
-# ARM64EC programs have x86-64's CONTEXT, but not its instructions.
+# ARM64EC programs have x86-64's CONTEXT, but not its instructions. tests/threads/run.sh leaves out the test of the cache of translated
+# code by itself for both kinds, as none of theirs is translated.
 theirs=$(printf 'tests/threads/%s.c ' breaks compat jumped meet moved order slots traps)
 [ "$kind" = arm64ec ] || theirs+=$(printf 'tests/threads/%s.c ' before sorts tables top)
 make() { # NAME TOOL ARGUMENTS...

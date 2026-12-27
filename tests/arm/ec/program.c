@@ -220,6 +220,18 @@ static void through_translated(void) {
     CHECK("a function of the Mac's", next && !next(INVALID_HANDLE_VALUE, 0, &device) && GetLastError() == ERROR_INVALID_HANDLE);
 }
 
+// More heaps than one, each of which keeps blocks in the TEB.
+static void heaps(void) {
+    HANDLE h[6]; int bad = 0;
+    for (int i = 0; i < 6; i++) h[i] = HeapCreate(0, 0, 0);
+    for (int n = 0; n < 200; n++) for (int i = 0; i < 6; i++) {
+        unsigned char *a = HeapAlloc(h[i], HEAP_ZERO_MEMORY, 16 + n * 5);
+        if (!a || a[0] || a[15 + n * 5] || !HeapFree(h[i], 0, a)) bad++;
+    }
+    for (int i = 0; i < 6; i++) HeapDestroy(h[i]);
+    CHECK("several heaps", !bad);
+}
+
 static void system_says(void) {
     SYSTEM_INFO i; GetNativeSystemInfo(&i);
     USHORT process = 1, native = 1;
@@ -265,6 +277,7 @@ int main(int argc, char **argv) {
     stack(); puts("stack");
     windows(); puts("windows");
     through_translated();
+    heaps();
     system_says();
     printf("%d wrong\n", failed);
     return failed;

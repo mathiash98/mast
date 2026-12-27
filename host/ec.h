@@ -18,6 +18,10 @@
 // Mast calls a part of an ARM64EC function, such as the block of a `__finally`, which no x86-64 code calls and so has no thunk.
 #define EC_PART 4
 
+// Where the TEB has the thread's records, behind what each heap keeps there: an x86-64 program has three such, see runtime/src/heap.rt,
+// and the last of them lies where host/arm.h has these for an ARM64 program.
+#define EC_TEB_THREAD 0x1FF8
+
 // The host's stack pointer while such code runs, whether it runs, and whether the thread was made ready.
 #define E_HOST 0x1180
 #define E_RUNS 0x1188
