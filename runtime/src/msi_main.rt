@@ -51,6 +51,8 @@ pub fn package<S: Sys>(s: &S, path: Wide, line: Wide, level: u64, parent: u64) -
     log_line(s, x, b.done())?;
     let mut r = r;
     if r == 0 && peek(x + X_MODE) >> REBOOT_AT_END as u32 & 1 != 0 { r = 3010; }
+    // One inside of another installation is undone if that fails.
+    if (r == 0 || r == 3010) && crate::msi_script::joined(x) { crate::msi_script::hold(x); }
     if peek(x + X_HANDLE) != 0 { let _ = msi::close(s, peek(x + X_HANDLE))?; } else { free(s, x); }
     Ok(r)
 }

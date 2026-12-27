@@ -59,6 +59,16 @@ pub const U_CUSTOM: u64 = 8;
 const U_SERVICE: u64 = 9;
 const U_PRODUCT: u64 = 10;
 const U_COMPONENT: u64 = 11;
+/// An installation inside of this one that went well: its session, whose own list undoes it.
+const U_SESSION: u64 = 12;
+/// A key goes with all in it; what was in it is noted besides.
+const U_TREE: u64 = 13;
+/// A product's claim on a component comes back.
+const U_CLIENT: u64 = 14;
+/// A service that ran, a DLL to be registered again (1) or no more (0), and an assembly of the cache with the same numbers.
+pub const U_START: u64 = 15;
+const U_MODULE: u64 = 16;
+const U_ASSEMBLY: u64 = 17;
 
 fn made(kind: u64, a: u64, b: u64, texts: &[Wide]) -> u64 {
     let o = keep(O_SIZE);
@@ -70,7 +80,16 @@ fn made(kind: u64, a: u64, b: u64, texts: &[Wide]) -> u64 {
 }
 pub fn text_at(o: u64, i: u64) -> Wide { Wide { at: peek(o + O_TEXTS + 16 * i), count: peek(o + O_TEXTS + 16 * i + 8) } }
 fn drop_step(o: u64) { for i in 0..TEXTS { if peek(o + O_TEXTS + 16 * i) != 0 { give_back(peek(o + O_TEXTS + 16 * i)); } } give_back(o); }
-fn drop_list(x: u64, list: u64) { let mut o = peek(x + list); poke(x + list, 0); while o != 0 { let n = peek(o + O_NEXT); drop_step(o); o = n; } }
+fn drop_list<S: Sys>(s: &S, x: u64, list: u64) {
+    let mut o = peek(x + list);
+    poke(x + list, 0);
+    while o != 0 { let n = peek(o + O_NEXT); if list == X_UNDO && peek(o + O_KIND) == U_SESSION { let_go(s, peek(o + O_A)); } drop_step(o); o = n; }
+}
+/// Whether a session is a part of another one that is collecting its steps, and so is undone with it.
+pub fn joined(x: u64) -> bool { let p = peek(x + X_PARENT); p != 0 && peek(p + X_COLLECTS) != 0 }
+/// Keeps such a session, which went well, until the other one ends: then it is undone or can no longer be.
+pub fn hold(x: u64) { poke(x + X_REFS, peek(x + X_REFS) + 1); undo(peek(x + X_PARENT), U_SESSION, x, 0, &[]); }
+fn let_go<S: Sys>(s: &S, x: u64) { poke(x + X_PARENT, 0); if peek(x + X_HANDLE) != 0 { let _ = crate::msi::close(s, peek(x + X_HANDLE)); } else { free(s, x); } }
 fn at_end(x: u64, list: u64, o: u64) { let mut p = x + list; while peek(p) != 0 { p = peek(p) + O_NEXT; } poke(p, o); }
 /// How many steps wait is large for some packages: the last one's place is kept in the list's head's second number.
 const LAST: u64 = 208;
@@ -134,9 +153,9 @@ fn run_step<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
         VARIABLE => { variable(s, x, a, b, w(0), w(1))?; Ok(0) }
         SERVICE => crate::msi_service::install(s, x, o),
         CONTROL => crate::msi_service::control(s, x, o),
-        REGISTER_ITSELF => crate::msi_custom::self_register(s, x, w(0), a != 0),
+        REGISTER_ITSELF => { undo(x, U_MODULE, if a != 0 { 0 } else { 1 }, 0, &[w(0)]); crate::msi_custom::self_register(s, x, w(0), a != 0) }
         COMPONENTS => { components(s, x); Ok(0) }
-        PRODUCT => { if a != 0 { unregister(s, x); } else { register(s, x)?; } Ok(0) }
+        PRODUCT => if a != 0 { unregister(s, x); Ok(0) } else { register(s, x) },
         COPY_FILE => copy_step(s, x, a != 0, w(0), w(1)),
         CUSTOM => crate::msi_custom::deferred(s, x, o),
         ICONS => { icons(s, x); Ok(0) }
@@ -146,9 +165,9 @@ fn run_step<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
 /// The end of a session: its lists and its temporary files go.
 pub fn ended<S: Sys>(s: &S, x: u64) {
     close_set(s, x);
-    drop_list(x, X_SCRIPT);
-    drop_list(x, X_COMMITS);
-    drop_list(x, X_UNDO);
+    drop_list(s, x, X_SCRIPT);
+    drop_list(s, x, X_COMMITS);
+    drop_list(s, x, X_UNDO);
     let t = Wide { at: peek(x + X_TEMPORARY), count: peek(x + X_TEMPORARY + 8) };
     if t.count != 0 { empty_folder(s, t); let _ = files::remove_folder(s, t); give_back(t.at); }
 }
@@ -190,8 +209,8 @@ pub fn own_path<S: Sys>(s: &S, x: u64, ending: &[u8]) -> Wide {
 
 pub fn roll_back<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
     poke(x + X_COLLECTS, 0);
-    drop_list(x, X_SCRIPT);
-    drop_list(x, X_COMMITS);
+    drop_list(s, x, X_SCRIPT);
+    drop_list(s, x, X_COMMITS);
     let mut o = peek(x + X_UNDO);
     poke(x + X_UNDO, 0);
     if o != 0 { starts(s, x, ascii(s, b"Rollback"))?; }
@@ -207,7 +226,7 @@ pub fn roll_back<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
     }
     s.set_t(PLAIN_FILES, old);
     // What the undoing itself noted is nothing to undo.
-    drop_list(x, X_UNDO);
+    drop_list(s, x, X_UNDO);
     Ok(())
 }
 fn undo_step<S: Sys>(s: &S, x: u64, o: u64) -> Result<(), Fault> {
@@ -228,6 +247,12 @@ fn undo_step<S: Sys>(s: &S, x: u64, o: u64) -> Result<(), Fault> {
         U_SERVICE => crate::msi_service::remove(s, one)?,
         U_PRODUCT => unregister(s, x),
         U_COMPONENT => product::drop_component(s, one, two),
+        U_SESSION => { roll_back(s, a)?; let_go(s, a); }
+        U_TREE => { let k = open_whole(s, one, false); if k != 0 { let _ = crate::k_reg::clear(s, k); let _ = registry::delete(s, k); } }
+        U_CLIENT => product::set_component(s, one, two, text_at(o, 2)),
+        U_START => crate::msi_service::start_again(s, one)?,
+        U_MODULE => { let _ = crate::msi_custom::self_register(s, x, one, a != 0)?; }
+        U_ASSEMBLY => { if a != 0 { let _ = crate::fusion::install(s, one, 0)?; } else if let Ok(n) = crate::fusion::name_of_file(s, one) { let _ = crate::fusion::uninstall(s, &n)?; } }
         _ => {}
     }
     Ok(())
@@ -242,10 +267,14 @@ pub fn finish<S: Sys>(s: &S, x: u64) -> Answer {
     Ok(code)
 }
 fn commit<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
+    if joined(x) { return Ok(()); }
+    // Those inside of it come to their ends first.
+    let mut o = peek(x + X_UNDO);
+    while o != 0 { if peek(o + O_KIND) == U_SESSION { poke(peek(o + O_A) + X_PARENT, 0); commit(s, peek(o + O_A))?; } o = peek(o + O_NEXT); }
     let mut o = peek(x + X_COMMITS);
     poke(x + X_COMMITS, 0);
     while o != 0 { let next = peek(o + O_NEXT); let _ = crate::msi_custom::deferred(s, x, o)?; drop_step(o); o = next; }
-    drop_list(x, X_UNDO);
+    drop_list(s, x, X_UNDO);
     Ok(())
 }
 
@@ -254,12 +283,6 @@ fn commit<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
 /// The rows of a table whose component becomes `state`.
 fn each<S: Sys>(s: &S, x: u64, t: u64, c: u64, i: u64, state: u64) -> u64 { let r = row(t, i); if r == 0 || c == 999 || action_of(s, x, db::cell(r, c)) != state { 0 } else { r } }
 fn component_at<S: Sys>(s: &S, t: u64) -> u64 { column(s, t, b"Component_") }
-/// Whether a component's things really go: it isn't permanent, and no other product has it.
-fn goes<S: Sys>(s: &S, x: u64, component: u64) -> bool {
-    let r = component_row(s, x, component);
-    let t = table(s, x, b"Component");
-    cell_number(r, column(s, t, b"Attributes")) & 16 == 0 && product::others(s, cell_text(r, column(s, t, b"ComponentId")), of(s, x, b"ProductCode")) == 0
-}
 fn is_wide<S: Sys>(s: &S, x: u64, component: u64) -> bool { let t = table(s, x, b"Component"); cell_number(component_row(s, x, component), column(s, t, b"Attributes")) & 256 != 0 }
 
 pub fn standard<S: Sys>(s: &S, x: u64, name: Wide) -> Answer {
@@ -279,7 +302,7 @@ pub fn standard<S: Sys>(s: &S, x: u64, name: Wide) -> Answer {
         return Ok(0);
     }
     if peek(x + X_COLLECTS) != 0 { add(s, x, ACTION, 0, 0, &[name])?; }
-    if name.is(b"ProcessComponents") { return add(s, x, COMPONENTS, 0, 0, &[]); }
+    if name.is(b"ProcessComponents") { keep_old(s, x); return add(s, x, COMPONENTS, 0, 0, &[]); }
     if name.is(b"InstallFiles") { let n = files_size(s, x); return if n == 0 { Ok(0) } else { add(s, x, FILES, 0, n, &[]) }; }
     if name.is(b"RemoveFiles") { return add(s, x, DROP_FILES, 0, 0, &[]); }
     if name.is(b"CreateFolders") { return folders(s, x, true); }
@@ -452,7 +475,7 @@ fn install_files<S: Sys>(s: &S, x: u64) -> Answer {
     Ok(code)
 }
 /// The table MsiAssembly: assemblies for .NET without an application's file go into the cache, or out of it.
-/// Partial: assemblies of Win32, attribute 1, are only where their files go, and undoing an installation leaves the cache.
+/// Partial: assemblies of Win32, attribute 1, are only where their files go.
 fn assemblies<S: Sys>(s: &S, x: u64, state: u64) -> Result<(), Fault> {
     let t = table(s, x, b"MsiAssembly");
     for i in 0..count(t) {
@@ -464,8 +487,10 @@ fn assemblies<S: Sys>(s: &S, x: u64, state: u64) -> Result<(), Fault> {
         let path = file_path(s, x, cell_text(k, column(s, table(s, x, b"Component"), b"KeyPath")));
         if state == LOCAL {
             let e = crate::fusion::install(s, path, 1)?;
+            // S_FALSE 1: it was there already.
+            if e == 0 { undo(x, U_ASSEMBLY, 0, 0, &[path]); }
             log(s, x, if e < 2 { b"In the assembly cache: " } else { b"Not put into the assembly cache: " }, path)?;
-        } else if let Ok(n) = crate::fusion::name_of_file(s, path) { crate::fusion::uninstall(s, &n)?; }
+        } else if let Ok(n) = crate::fusion::name_of_file(s, path) { if crate::fusion::uninstall(s, &n)? != 0 { undo(x, U_ASSEMBLY, 1, 0, &[path]); } }
         s.set_t(SCRATCH, mark);
     }
     Ok(())
@@ -635,13 +660,11 @@ fn remove_files<S: Sys>(s: &S, x: u64) -> Answer {
         let r = each(s, x, t, 1, i, ABSENT);
         if r == 0 { continue; }
         let mark = s.t(SCRATCH);
-        if goes(s, x, db::cell(r, 1)) {
-            let path = file_path(s, x, cell_text(r, 0));
-            let k = path.after_last(92);
-            data(s, x, &[NOTHING, path.from(k), NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, path.first(k)])?;
-            drop_file(s, x, path);
-            crate::msi_ui::pump(s, x)?;
-        }
+        let path = file_path(s, x, cell_text(r, 0));
+        let k = path.after_last(92);
+        data(s, x, &[NOTHING, path.from(k), NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, path.first(k)])?;
+        drop_file(s, x, path);
+        crate::msi_ui::pump(s, x)?;
         s.set_t(SCRATCH, mark);
     }
     // The table RemoveFile: 1 when a component is installed, 2 when it goes, 3 both. Without a name the folder goes if empty.
@@ -772,6 +795,8 @@ fn set_value<S: Sys>(s: &S, x: u64, a: u64, b: u64, path: Wide, name: Wide, valu
     if registry::set(s, k, name, kind, at, n).is_err() { error(s, x, 1406, name, path)?; return Ok(FAILURE); }
     Ok(0)
 }
+/// Notes a key and all in it, so that it comes back as it was, without what is added from now on.
+pub fn note_whole<S: Sys>(s: &S, x: u64, k: u64) { if k != 0 { note_tree(s, x, k); undo(x, U_TREE, 0, 0, &[whole(s, k)]); } }
 fn note_tree<S: Sys>(s: &S, x: u64, k: u64) {
     let mut i = 0u64;
     while let Ok(v) = registry::nth_value(k, i) { note_value(s, x, k, registry::name_of(v)); i += 1; }
@@ -834,7 +859,7 @@ fn remove_values<S: Sys>(s: &S, x: u64) -> Answer {
     let c = component_at(s, t);
     for i in 0..count(t) {
         let r = each(s, x, t, c, i, ABSENT);
-        if r == 0 || !goes(s, x, db::cell(r, c)) { continue; }
+        if r == 0 { continue; }
         let mark = s.t(SCRATCH);
         let (path, name) = (format::words(s, x, cell_text(r, 2))?, format::words(s, x, cell_text(r, 3))?);
         let only_key = cell_text(r, 4).count == 0;
@@ -899,7 +924,8 @@ fn icons<S: Sys>(s: &S, x: u64) {
         if r == 0 { continue; }
         let path = icon_path(s, x, cell_text(r, 0));
         let e = db::stream(d, db::stream_name(s, t, r), 0);
-        if e == 0 || exists(s, path) { continue; }
+        if e == 0 { continue; }
+        if exists(s, path) { if !is_other_package(s, x) { continue; } let _ = put_aside(s, x, path); }
         let (at, n) = db::bytes(s, d, e);
         if db::write_file(s, path, at, n) { undo(x, U_FILE, 0, 0, &[path]); }
         give_back(at);
@@ -1078,6 +1104,25 @@ pub fn key_path<S: Sys>(s: &S, x: u64, r: u64) -> Wide {
     b.wide(format::words(s, x, cell_text(q, 3)).unwrap_or(NOTHING));
     b.done()
 }
+/// Attribute 128: a component whose key file or key value is there already isn't installed, not at a repair either, so that what
+/// a person changed in it stays. The product gets it all the same. Asked here, after an older product went.
+fn keep_old<S: Sys>(s: &S, x: u64) {
+    let t = table(s, x, b"Component");
+    let (ca, ck) = (column(s, t, b"Attributes"), column(s, t, b"KeyPath"));
+    for i in 0..count(t) {
+        let (r, k) = (row(t, i), peek(x + X_COMPONENTS) + K_SIZE * i);
+        if r == 0 || cell_number(r, ca) & 128 == 0 || peek(k + K_ACTION) != LOCAL || cell_text(r, ck).count == 0 { continue; }
+        let mark = s.t(SCRATCH);
+        let there = if cell_number(r, ca) & 4 == 0 { let w = key_path(s, x, r); w.count != 0 && exists(s, w) } else {
+            let q = find(x, table(s, x, b"Registry"), cell_text(r, ck));
+            let (path, name) = (format::words(s, x, cell_text(q, 2)).unwrap_or(NOTHING), format::words(s, x, cell_text(q, 3)).unwrap_or(NOTHING));
+            let (h, _) = open_key(s, search::root(s, x, cell_number(q, 1)), path, cell_number(r, ca) & 256 != 0, false);
+            h != 0 && (registry::get(h, name).is_ok() || name.is(b"+") || name.is(b"*"))
+        };
+        if there { poke(k + K_ACTION, NO_STATE); poke(k + K_CLIENT, 2); }
+        s.set_t(SCRATCH, mark);
+    }
+}
 fn components<S: Sys>(s: &S, x: u64) {
     let t = table(s, x, b"Component");
     let code = of(s, x, b"ProductCode");
@@ -1085,13 +1130,16 @@ fn components<S: Sys>(s: &S, x: u64) {
     for i in 0..count(t) {
         let r = row(t, i);
         if r == 0 { continue; }
-        let state = peek(peek(x + X_COMPONENTS) + K_SIZE * i + K_ACTION);
+        let k = peek(x + X_COMPONENTS) + K_SIZE * i;
         let id = cell_text(r, c);
-        if id.count == 0 || state == NO_STATE { continue; }
+        if id.count == 0 || !(peek(k + K_ACTION) == LOCAL || peek(k + K_CLIENT) == 2) { continue; }
         let mark = s.t(SCRATCH);
-        if state == LOCAL {
-            if product::component(s, id, code) == None { undo(x, U_COMPONENT, 0, 0, &[id, code]); }
-            product::set_component(s, id, code, key_path(s, x, r));
+        let path = key_path(s, x, r);
+        // A permanent one has the system for a client too, so that no other product that has it takes it away.
+        for client in [code, ascii(s, product::SYSTEM)].iter() {
+            if !text::same(*client, code) && cell_number(r, column(s, t, b"Attributes")) & 16 == 0 { continue; }
+            if product::component(s, id, *client) == None { undo(x, U_COMPONENT, 0, 0, &[id, *client]); }
+            product::set_component(s, id, *client, path);
         }
         s.set_t(SCRATCH, mark);
     }
@@ -1099,14 +1147,27 @@ fn components<S: Sys>(s: &S, x: u64) {
 const UNINSTALL: &[u8] = b"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\";
 fn uninstall_key<S: Sys>(s: &S, x: u64) -> (u64, Wide) { let mut b = Buffer::new(s); b.ascii(UNINSTALL); b.wide(of(s, x, b"ProductCode")); (search::root(s, x, 0xFFFF), b.done()) }
 fn put_dword<S: Sys>(s: &S, k: u64, name: &[u8], n: u64) { let at = scratch(s, 8); poke32(at, n); let _ = registry::set(s, k, ascii(s, name), 4, at, 4); }
+/// Whether the package isn't the one that was kept for later, or is to take its place: `v` in REINSTALLMODE.
+fn is_other_package<S: Sys>(s: &S, x: u64) -> bool {
+    let mode = of(s, x, b"REINSTALLMODE");
+    mode.find(118) < mode.count || mode.find(86) < mode.count || !text::same(product::value(s, of(s, x, b"ProductCode"), ascii(s, b"PackageCode")).unwrap_or(NOTHING), of(s, x, b"PackageCode"))
+}
 /// Writes what is known of the product: for programs that look below Uninstall, and for the installer's own functions.
-fn register<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
+fn register<S: Sys>(s: &S, x: u64) -> Answer {
     let code = of(s, x, b"ProductCode");
-    if !product::installed(s, code) { undo(x, U_PRODUCT, 0, 0, &[code]); }
+    let there = product::installed(s, code);
+    if !there { undo(x, U_PRODUCT, 0, 0, &[code]); }
+    else { note_whole(s, x, product::whole_key(s, code)); let (base, path) = uninstall_key(s, x); note_whole(s, x, open_key(s, base, path, peek(x + X_WIDE) != 0, false).0); }
     let folder = own_folder(s, x);
     let cached = { let mut b = Buffer::new(s); b.wide(folder); b.ascii(b"package.msi"); b.done() };
     let from = db::path(peek(x + X_DB));
-    if !text::same(from, cached) && !exists(s, cached) { let _ = crate::shell::make_all(s, folder.first(folder.count - 1)); let _ = files::copied(s, from, cached, false)?; let _ = files::set_attributes(s, cached, 0x80); }
+    if !text::same(from, cached) && (!exists(s, cached) || !there || is_other_package(s, x)) {
+        let _ = crate::shell::make_all(s, folder.first(folder.count - 1));
+        if exists(s, cached) { let _ = put_aside(s, x, cached); }
+        if files::copied(s, from, cached, false)? == 0 { error(s, x, 1304, cached, NOTHING)?; return Ok(FAILURE); }
+        undo(x, U_FILE, 0, 0, &[cached]);
+        let _ = files::set_attributes(s, cached, 0x80);
+    }
     let (base, path) = uninstall_key(s, x);
     let (k, _) = open_key(s, base, path, peek(x + X_WIDE) != 0, true);
     let version = of(s, x, b"ProductVersion");
@@ -1172,21 +1233,40 @@ fn register<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
     }
     // The components that went with a feature.
     drop_components(s, x, false);
-    Ok(())
+    Ok(0)
 }
 fn drop_components<S: Sys>(s: &S, x: u64, all: bool) {
     let t = table(s, x, b"Component");
     let c = column(s, t, b"ComponentId");
     let code = of(s, x, b"ProductCode");
-    for i in 0..count(t) { let r = row(t, i); if r != 0 && (all || peek(peek(x + X_COMPONENTS) + K_SIZE * i + K_ACTION) == ABSENT) { let mark = s.t(SCRATCH); product::drop_component(s, cell_text(r, c), code); s.set_t(SCRATCH, mark); } }
+    for i in 0..count(t) {
+        let (r, k) = (row(t, i), peek(x + X_COMPONENTS) + K_SIZE * i);
+        if r == 0 || !(all || peek(k + K_ACTION) == ABSENT || peek(k + K_ACTION) == NO_STATE && peek(k + K_CLIENT) == 1) { continue; }
+        let mark = s.t(SCRATCH);
+        if let Some(w) = product::component(s, cell_text(r, c), code) { undo(x, U_CLIENT, 0, 0, &[cell_text(r, c), code, w]); }
+        product::drop_component(s, cell_text(r, c), code);
+        s.set_t(SCRATCH, mark);
+    }
 }
 fn unregister<S: Sys>(s: &S, x: u64) {
     let (base, path) = uninstall_key(s, x);
     let (k, _) = open_key(s, base, path, peek(x + X_WIDE) != 0, false);
-    if k != 0 { let _ = crate::k_reg::clear(s, k); let _ = registry::delete(s, k); }
+    if k != 0 { note_whole(s, x, k); let _ = crate::k_reg::clear(s, k); let _ = registry::delete(s, k); }
     drop_components(s, x, true);
-    product::forget(s, of(s, x, b"ProductCode"));
+    let code = of(s, x, b"ProductCode");
+    note_whole(s, x, product::whole_key(s, code));
+    let u = product::upgrade_key(s, product::value(s, code, ascii(s, b"UpgradeCode")).unwrap_or(NOTHING));
+    if u != 0 { note_value(s, x, u, code); }
+    product::forget(s, code);
+    // The package and the icons that were kept.
     let folder = own_folder(s, x);
     let folder = folder.first(folder.count - 1);
-    if files::folder_exists(s, folder) { empty_folder(s, folder); let _ = files::remove_folder(s, folder); }
+    if let Ok((list, n)) = crate::shellapi::names(s, folder, ascii(s, b"*")) {
+        for i in 0..n {
+            let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
+            if peek(list + 24 * i + 16) & 0x10 == 0 { drop_file(s, x, crate::shellapi::join(s, folder, name)); }
+            give_back(name.at);
+        }
+    }
+    drop_folder(s, x, folder);
 }

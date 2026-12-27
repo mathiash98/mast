@@ -71,7 +71,9 @@ pub const K_INSTALLED: u64 = 0;
 pub const K_ACTION: u64 = 8;
 pub const K_ENABLED: u64 = 16;
 const K_WANTED: u64 = 24;
-pub const K_SIZE: u64 = 32;
+/// What becomes of its registration alone, when nothing of the component itself changes: 1 it goes, 2 it is made.
+pub const K_CLIENT: u64 = 32;
+pub const K_SIZE: u64 = 40;
 pub const NO_STATE: u64 = 0xFFFFFFFF;
 pub const ABSENT: u64 = 2;
 pub const LOCAL: u64 = 3;
@@ -404,6 +406,7 @@ fn own_error<S: Sys>(s: &S, n: u64) -> Wide {
         1305 => b"Error reading from file: [2].",
         1311 => b"Source file not found: [2].",
         1335 => b"The cabinet file '[2]' required for this installation is corrupt and cannot be used.",
+        1324 => b"The folder path '[2]' contains an invalid character.",
         1402 => b"Could not open key: [2].",
         1406 => b"Could not write value [2] to key [3].",
         1500 => b"Another installation is in progress. You must complete that installation before continuing this one.",
@@ -753,12 +756,14 @@ fn cost_finalize<S: Sys>(s: &S, x: u64) -> Answer {
         if r != 0 && f != 0 && format::condition(s, x, cell_text(r, 2)) == 1 { poke(peek(x + X_FEATURES) + F_SIZE * (f - 1) + F_LEVEL, cell_number(r, 1)); }
     }
     let t = table(s, x, b"Component");
-    let cc = column(s, t, b"Condition");
+    let (cc, ca) = (column(s, t, b"Condition"), column(s, t, b"Attributes"));
     for i in 0..count(t) {
         let r = row(t, i);
         if r == 0 { continue; }
+        let k = peek(x + X_COMPONENTS) + K_SIZE * i;
         let c = format::condition(s, x, cell_text(r, cc));
-        poke(peek(x + X_COMPONENTS) + K_SIZE * i + K_ENABLED, if c == 1 || c == 2 { 1 } else { 0 });
+        // One that is there stays with a condition that no longer holds, unless its attribute 64 says to ask it again.
+        poke(k + K_ENABLED, if c == 1 || c == 2 || (peek(k + K_INSTALLED) == LOCAL && cell_number(r, ca) & 64 == 0) { 1 } else { 0 });
     }
     select(s, x);
     Ok(0)
@@ -844,11 +849,26 @@ pub fn apply<S: Sys>(s: &S, x: u64) {
         let bit = if action == LOCAL || action == SOURCE { 1 } else if action == ABSENT { 2 } else if installed == LOCAL { 4 } else { 0 };
         poke(w, peek(w) | bit);
     }
+    let (ci, ca) = (column(s, tc, b"ComponentId"), column(s, tc, b"Attributes"));
+    let own = of(s, x, b"ProductCode");
     for i in 0..count(tc) {
         let k = list + K_SIZE * i;
-        let w = peek(k + K_WANTED);
+        let (r, w) = (row(tc, i), peek(k + K_WANTED));
+        if r == 0 { continue; }
         let there = peek(k + K_INSTALLED) == LOCAL;
-        poke(k + K_ACTION, if w & 1 != 0 && peek(k + K_ENABLED) != 0 { LOCAL } else if w & 7 == 2 && there { ABSENT } else { NO_STATE });
+        let bits = cell_number(r, ca);
+        let (mut action, mut client) = (NO_STATE, 0u64);
+        if w & 1 != 0 && peek(k + K_ENABLED) != 0 { action = LOCAL; }
+        // Attribute 64: installed again when its condition no longer holds, it goes, even if others have it.
+        else if w & 1 != 0 && there && bits & 64 != 0 { action = ABSENT; }
+        else if w & 7 == 2 && there {
+            // Nothing of one goes that is permanent, attribute 16, or that another product has too: only this product's claim.
+            let mark = s.t(crate::own::SCRATCH);
+            if bits & 16 != 0 || product::others(s, cell_text(r, ci), own) != 0 { client = 1; } else { action = ABSENT; }
+            s.set_t(crate::own::SCRATCH, mark);
+        }
+        poke(k + K_ACTION, action);
+        poke(k + K_CLIENT, client);
     }
 }
 /// Whether nothing of the product stays.

@@ -82,6 +82,9 @@ fn nth_value<S: Sys>(s: &S, k: u64, i: u64) -> Option<Wide> {
 // Of a product.
 
 pub fn installed<S: Sys>(s: &S, code: Wide) -> bool { is_code(code) && key(s, PRODUCTS, code, b"") != 0 }
+/// The key with all that is known of a product, and the one with the products of an upgrade code, or 0.
+pub fn whole_key<S: Sys>(s: &S, code: Wide) -> u64 { if is_code(code) { key(s, PRODUCTS, code, b"") } else { 0 } }
+pub fn upgrade_key<S: Sys>(s: &S, upgrade: Wide) -> u64 { if is_code(upgrade) { key(s, UPGRADES, upgrade, b"") } else { 0 } }
 pub fn value<S: Sys>(s: &S, code: Wide, name: Wide) -> Option<Wide> { if !is_code(code) { return None; } told(s, key(s, PRODUCTS, code, b""), name) }
 pub fn set_value<S: Sys>(s: &S, code: Wide, name: Wide, w: Wide) { let k = made(s, PRODUCTS, code, b""); set_text(s, k, name, w); }
 /// A feature's state as it was left: INSTALLSTATE_LOCAL 3 and so on, or INSTALLSTATE_UNKNOWN.
@@ -128,7 +131,15 @@ pub fn others<S: Sys>(s: &S, id: Wide, product: Wide) -> u64 {
     while let Some(w) = nth_value(s, k, i) { if !text::same(w, product) { n += 1; } i += 1; }
     n
 }
-pub fn nth_client<S: Sys>(s: &S, id: Wide, i: u64) -> Option<Wide> { nth_value(s, key(s, COMPONENTS, id, b""), i) }
+/// The client of a permanent component that isn't a product.
+pub const SYSTEM: &[u8] = b"{00000000-0000-0000-0000-000000000000}";
+/// The products that have a component.
+pub fn nth_client<S: Sys>(s: &S, id: Wide, i: u64) -> Option<Wide> {
+    let k = key(s, COMPONENTS, id, b"");
+    let (mut n, mut j) = (0u64, 0u64);
+    while let Some(w) = nth_value(s, k, j) { if !w.is(SYSTEM) { if n == i { return Some(w); } n += 1; } j += 1; }
+    None
+}
 /// The products of an upgrade code.
 pub fn related<S: Sys>(s: &S, upgrade: Wide, i: u64) -> Option<Wide> { if !is_code(upgrade) { return None; } nth_value(s, key(s, UPGRADES, upgrade, b""), i) }
 
