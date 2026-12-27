@@ -296,7 +296,8 @@ static NSString *slice(uint64_t place, const uint16_t *units, uint64_t count) {
     return [[NSString alloc] initWithCharacters:units + at length:n];
 }
 static BOOL differ(NSString *a, NSString *b) { return a != b && ![a ?: @"" isEqualToString:b ?: @""]; }
-static void drop(VoiceElement *e) { e->window = nil; e->up = nil; e->row_of = nil; }
+// AppKit may keep one for VoiceOver after this, and a row's text apart from its row.
+static void drop(VoiceElement *e) { e->window = nil; e->up = nil; e->row_of = nil; if (e->text) drop(e->text); }
 static VoiceElement *shown_up(VoiceElement *e) { while (e && e->ignored) e = e->up; return e; }
 
 // The rows of an outline, as they come from the top, with those inside of rows after them.
@@ -480,7 +481,7 @@ static void apply(VoiceWindow *w, const uint8_t *data, size_t size) {
 }
 static void forget(VoiceWindow *w) {
     if (w->menu && w->told && [w->inside count]) post([w->inside objectAtIndex:0], @"AXMenuClosed");
-    for (NSNumber *k in w->elements) { VoiceElement *e = [w->elements objectForKey:k]; drop(e); if (e->text) drop(e->text); }
+    for (NSNumber *k in w->elements) { VoiceElement *e = [w->elements objectForKey:k]; drop(e); }
     [w->elements removeAllObjects];
     [w->inside release];
     w->inside = nil;
