@@ -2681,6 +2681,90 @@ fn local_name<S: Sys>(s: &S) -> u64 {
     b
 }
 
+/// Whether a name is this computer's: what gethostname gives, or GetComputerName, which has a name of its own.
+fn is_own_name<S: Sys>(s: &S, name: u64) -> bool {
+    let n = c_length(name);
+    let alike = |other: u64, size: u64| -> bool {
+        let mut i = 0u64;
+        while i < size && crate::own::lower(peek8(name + i)) == crate::own::lower(peek8(other + i)) { i += 1; }
+        i == size
+    };
+    let own = local_name(s);
+    n != 0 && ((n == c_length(own) && alike(own, n)) || (n == 7 && alike(b"DESKTOP".as_ptr() as usize as u64, 7)))
+}
+/// The addresses of the Mac's interfaces that are up, as the host's sockaddrs of 28 bytes each, and how many: IPv4's first, and of each
+/// kind those that lead out of the network first. No loopback ones, and none of IPv6 that need an interface's number.
+fn own_addresses<S: Sys>(s: &S) -> (u64, u64) {
+    let to = scratch(s, 28 * 32);
+    let head = scratch(s, 8);
+    poke(head, 0);
+    if s.net(NET_INTERFACES, head, 0, 0, 0, 0, 0).is_err() { return (to, 0); }
+    let known = crate::iphlpapi::facts(s);
+    let mut n = 0u64;
+    for (family, first) in [(AF_INET, true), (AF_INET, false), (HOST_INET6, true), (HOST_INET6, false)].iter() {
+        let mut at = peek(head);
+        while at != 0 && n < 32 {
+            let a = peek(at + 24);
+            // IFF_UP 1 and IFF_LOOPBACK 8.
+            if a != 0 && peek8(a + 1) == *family && peek32(at + 16) & 9 == 1 && (*family == AF_INET || peek8(a + 8) != 0xFE || peek8(a + 9) & 0xC0 != 0x80) {
+                let index = s.net(NET_INDEX_OF, peek(at + 8), 0, 0, 0, 0, 0).unwrap_or(0);
+                let way = index != 0 && crate::iphlpapi::fact(&known, index, crate::iphlpapi::F_WAY_OUT, 0) != 0;
+                if way == *first { fill(to + 28 * n, 0, 28); copy(to + 28 * n, a, if *family == AF_INET { 16 } else { 28 }); n += 1; }
+            }
+            at = peek(at);
+        }
+    }
+    let _ = s.net(NET_FREE_INTERFACES, peek(head), 0, 0, 0, 0, 0);
+    (to, n)
+}
+/// Looks a name up: `result` gets the host's list, and what comes back is what to free of it, or 0. This computer's own names aren't
+/// asked of DNS, which often doesn't know them: they are its interfaces' addresses, or the loopback one without a network.
+fn ask<S: Sys>(s: &S, node: u64, service: u64, hints: u64, result: u64) -> Result<u64, u64> {
+    // AI_NUMERICHOST 4
+    if node == 0 || peek32(hints) & 4 != 0 || !is_own_name(s, node) {
+        s.net(NET_LOOKUP, node, service, hints, result, 0, 0)?;
+        return Ok(peek(result));
+    }
+    // Without a name the host answers with the loopback addresses, one for each kind of socket and with the service's port.
+    let (h, any, list) = (scratch(s, 48), scratch(s, 8), scratch(s, 8));
+    copy(h, hints, 48);
+    // Without AI_PASSIVE 1, AI_CANONNAME 2 and AI_ADDRCONFIG 0x400.
+    poke32(h, peek32(h) & !0x403);
+    poke(any, 0x30);
+    poke(list, 0);
+    s.net(NET_LOOKUP, 0, if service == 0 { any } else { service }, h, list, 0, 0)?;
+    let (own, count) = own_addresses(s);
+    let mut last = result;
+    let mut turn = 0u64;
+    // The own addresses, then the loopback ones if there were none of the kind that was asked for.
+    while turn < 2 && peek(result) == 0 {
+        let mut i = 0u64;
+        while i < if turn == 0 { count } else { 1 } {
+            let mut at = peek(list);
+            while at != 0 {
+                let from = peek(at + 32);
+                let a = if turn == 0 { own + 28 * i } else { from };
+                if from != 0 && peek8(from + 1) == peek8(a + 1) {
+                    let e = scratch(s, 48 + 32);
+                    copy(e, at, 48);
+                    copy(e + 48, a, peek8(a));
+                    poke16(e + 48 + 2, peek16(from + 2));
+                    poke(e + 24, if last == result && peek32(hints) & 2 != 0 { node } else { 0 });
+                    poke(e + 32, e + 48);
+                    poke(e + 40, 0);
+                    poke(last, e);
+                    last = e + 40;
+                }
+                at = peek(at + 40);
+            }
+            i += 1;
+        }
+        turn += 1;
+    }
+    let _ = s.net(NET_FREE_LOOKUP, peek(list), 0, 0, 0, 0, 0);
+    Ok(0)
+}
+
 /// getaddrinfo and GetAddrInfoW: the host's answers as Windows' ADDRINFO, each in one block of the guest's heap
 /// with its address and, for the first, its canonical name. Gives the error, 0 if none. Behind the four numbers are the
 /// address's size, the name, the address and the next, each of a pointer's size.
@@ -2695,7 +2779,7 @@ fn lookup<S: Sys>(s: &S, node: u64, service: u64, hints: u64, out: u64, wide: bo
     let node = if node != 0 && c_length(node) == 0 { local_name(s) } else { node };
     let result = scratch(s, 8);
     poke(result, 0);
-    if let Err(e) = s.net(NET_LOOKUP, node, service, h, result, 0, 0) { return lookup_error(e); }
+    let held = match ask(s, node, service, h, result) { Ok(l) => l, Err(e) => return lookup_error(e) };
     let mut previous = 0u64;
     let mut first = true;
     let mut at = peek(result);
@@ -2731,7 +2815,7 @@ fn lookup<S: Sys>(s: &S, node: u64, service: u64, hints: u64, out: u64, wide: bo
         }
         at = peek(at + 40);
     }
-    let _ = s.net(NET_FREE_LOOKUP, peek(result), 0, 0, 0, 0, 0);
+    if held != 0 { let _ = s.net(NET_FREE_LOOKUP, held, 0, 0, 0, 0, 0); }
     if previous == 0 { WSAHOST_NOT_FOUND } else { 0 }
 }
 
@@ -2900,7 +2984,7 @@ pub fn gethostbyname<S: Sys>(s: &S, name: u64) -> Answer {
     poke32(hints + 8, 1);
     let result = scratch(s, 8);
     poke(result, 0);
-    if let Err(e) = s.net(NET_LOOKUP, n, 0, hints, result, 0, 0) { set_last_error(s, lookup_error(e)); return Ok(0); }
+    let held = match ask(s, n, 0, hints, result) { Ok(l) => l, Err(e) => { set_last_error(s, lookup_error(e)); return Ok(0); } };
     let addresses = scratch(s, 4 * 32);
     let mut count = 0u64;
     let mut at = peek(result);
@@ -2911,7 +2995,7 @@ pub fn gethostbyname<S: Sys>(s: &S, name: u64) -> Answer {
     }
     let name_copy = scratch(s, c_length(canon) + 1);
     copy(name_copy, canon, c_length(canon) + 1);
-    let _ = s.net(NET_FREE_LOOKUP, peek(result), 0, 0, 0, 0, 0);
+    if held != 0 { let _ = s.net(NET_FREE_LOOKUP, held, 0, 0, 0, 0, 0); }
     if count == 0 { set_last_error(s, WSANO_DATA); return Ok(0); }
     let h = host_entry(s, name_copy, addresses, count, 4, AF_INET);
     set_last_error(s, if h == 0 { WSAENOBUFS } else { 0 });

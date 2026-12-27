@@ -729,6 +729,30 @@ static void names(void) {
     CHECK(named && !strcmp(named->h_name, "localhost") && named->h_addrtype == AF_INET6 && !memcmp(named->h_addr_list[0], &this_one, 16));
     struct hostent *h = gethostbyname("localhost");
     CHECK(h && h->h_addrtype == AF_INET && h->h_length == 4 && h->h_addr_list[0] && *(u_long *)h->h_addr_list[0] == htonl(INADDR_LOOPBACK));
+    // This computer's own names, which no DNS is asked for: addresses that a socket here can have.
+    char own_names[2][64];
+    DWORD own_size = sizeof own_names[1];
+    CHECK(!gethostname(own_names[0], sizeof own_names[0]) && GetComputerNameA(own_names[1], &own_size));
+    for (int k = 0; k < 2; k++) {
+        h = gethostbyname(own_names[k]);
+        CHECK(h && h->h_addrtype == AF_INET && h->h_addr_list[0] && !strcmp(h->h_name, own_names[k]));
+        for (int i = 0; h && h->h_addr_list[i]; i++) {
+            SOCKET u = socket(AF_INET, SOCK_DGRAM, 0);
+            struct sockaddr_in here_too = {0};
+            here_too.sin_family = AF_INET;
+            here_too.sin_addr = *(struct in_addr *)h->h_addr_list[i];
+            CHECK(!bind(u, (struct sockaddr *)&here_too, sizeof here_too));
+            closesocket(u);
+        }
+        struct addrinfo own_hints = {0};
+        own_hints.ai_family = AF_INET; own_hints.ai_socktype = SOCK_STREAM; own_hints.ai_flags = AI_CANONNAME;
+        list = NULL;
+        CHECK(getaddrinfo(own_names[k], "80", &own_hints, &list) == 0 && list && list->ai_socktype == SOCK_STREAM && ((struct sockaddr_in *)list->ai_addr)->sin_port == htons(80));
+        CHECK(list && list->ai_canonname && !strcmp(list->ai_canonname, own_names[k]));
+        h = gethostbyname(own_names[k]);
+        CHECK(list && h && ((struct sockaddr_in *)list->ai_addr)->sin_addr.s_addr == *(u_long *)h->h_addr_list[0]);
+        freeaddrinfo(list);
+    }
     struct servent *sv = getservbyname("http", "tcp");
     CHECK(sv && sv->s_port == htons(80) && !strcmp(sv->s_proto, "tcp"));
     struct protoent *pe = getprotobyname("udp");
