@@ -29,6 +29,10 @@
 #define E_FPSR 0x11B0
 // The last access that was refused, three words, which only the runtime uses.
 #define E_LAST 0x11B8
+// 0x11D0 is the runtime's too. The address of an instruction that writes to the page that it is in, which can't be both at once, if the
+// thread goes on with one. And where it is to go on after such a one, which runs somewhere else.
+#define E_ONE 0x11D8
+#define E_BACK 0x11E0
 
 // The x87 registers, which carry the registers that x86-64 hasn't got.
 #define X87_AT(n) (0x220 + 16 * (n))

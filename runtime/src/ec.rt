@@ -348,8 +348,9 @@ fn refused<S: Sys>(s: &S, at: u64, kind: u64) {
     let value = vm::page(s.t(PAGES), at);
     if more && value & vm::GUARD == 0 {
         if kind == 8 && vm::run_ec(s, at) { return; }
-        if kind == 1 && vm::open_ec(s, at) { return; }
+        if kind == 1 && vm::open_ec(s, at) { if (at ^ s.t(RIP)) & !0xFFF == 0 { s.set_t(E_ONE, s.t(RIP)); } return; }
         // Another thread changed the page's rights meanwhile, or the Mac has others for it than the table.
+        if kind == 1 && value & WRITE != 0 && (at ^ s.t(RIP)) & !0xFFF == 0 { s.set_t(E_ONE, s.t(RIP)); }
         if kind < 2 && value & (kind + 1) != 0 { if s.t(E_LAST + 16) != 0 { s.guard(at & !0xFFF, 4096, value); } return; }
     }
     exception::access(s, at, kind)

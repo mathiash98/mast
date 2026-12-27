@@ -145,6 +145,7 @@ pub fn rtl_RtlFirstEntrySList(t: u64, a0: u64) -> u64 { let s = Mac { thread: t 
 pub fn rtl_RtlCaptureContext(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlCaptureContext(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlRestoreContext(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlRestoreContext(&s, a0, a1); finish(&s, m, r) }
 pub fn rtl_RtlLookupFunctionEntry(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlLookupFunctionEntry(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn rtl_RtlIsEcCode(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlIsEcCode(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlVirtualUnwind(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlVirtualUnwind(&s, a0, a1, a2, a3, a4, a5, a6, a7); finish(&s, m, r) }
 pub fn rtl_RtlUnwind(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlUnwind(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn rtl_RtlUnwindEx(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlUnwindEx(&s, a0, a1, a2, a3, a4, a5); finish(&s, m, r) }

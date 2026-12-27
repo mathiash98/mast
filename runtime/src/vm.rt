@@ -377,6 +377,11 @@ pub fn mark_ec<S: Place>(s: &S, at: u64, size: u64, on: bool) {
         here += 4096;
     }
 }
+/// Memory that was just made is for such code.
+pub fn make_ec<S: Vm>(s: &S, at: u64, size: u64, protect: u64) {
+    mark_ec(s, at, size, true);
+    if let Some(value) = bits(protect) { if page(s.t(PAGES), at) & COMMITTED_PAGE != 0 { set_pages(s, at, size, value); } }
+}
 fn set_ec_pages<S: Vm>(s: &S, at: u64, size: u64, value: u64) {
     let (run, write) = (value & EXECUTE != 0, value & WRITE != 0);
     let mut here = at;

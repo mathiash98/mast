@@ -45,6 +45,8 @@ static int is_ec(uint64_t at) { return at >> 47 == 0 && mast_ec_map[at >> 15] >>
 static void done_with(void *stack) {
     stack_t off = { .ss_flags = SS_DISABLE };
     sigaltstack(&off, NULL);
+    void *page = ((void **)stack)[1];
+    if (page) munmap(page, 4096);
     munmap(stack, ALTERNATE + 4096);
 }
 static uint64_t mine(void) { uint64_t *p = pthread_getspecific(key); return p ? *p : 0; }
@@ -67,6 +69,8 @@ void mast_ec_ready(uint64_t t) {
 static uint64_t control_of(uint64_t mxcsr) { return (mxcsr >> 13 & 1) << 23 | (mxcsr >> 14 & 1) << 22 | (mxcsr >> 15 & 1) << 24; }
 static uint64_t marks_of(uint64_t mxcsr) { return (mxcsr & 1) | (mxcsr >> 1 & 1) << 7 | (mxcsr >> 2 & 15) << 1; }
 void mast_ec_took(uint64_t t) {
+    // It was sent out again before it ran an instruction apart.
+    if (F(t, E_BACK)) { F(t, RIP) = F(t, E_ONE) = F(t, E_BACK) - 4; F(t, E_BACK) = 0; }
     uint64_t mxcsr = F(t, CPU_MXCSR), control = F(t, E_FPCR), marks = F(t, E_FPSR);
     if ((control & 0x1C00000) != control_of(mxcsr)) mxcsr = (mxcsr & ~0xE000ull) | (control >> 23 & 1) << 13 | (control >> 22 & 1) << 14 | (control >> 24 & 1) << 15;
     F(t, CPU_MXCSR) = (mxcsr & ~63ull) | (marks & 1) | (marks >> 7 & 1) << 1 | (marks >> 1 & 15) << 2;
@@ -136,6 +140,35 @@ static uint64_t enter(uint64_t t) {
     return 0;
 }
 
+// The instruction at RIP runs in a page of the thread's own, with a stop behind it, see E_ONE.
+static void one_apart(uint64_t t) {
+    uint32_t **p = pthread_getspecific(key), *page = p[1];
+    uint64_t rip = F(t, RIP);
+    if (!mast_span_quick(t, rip, 4, 1)) return;
+    if (!page) {
+        page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (page == MAP_FAILED) return;
+        p[1] = page;
+    }
+    uint32_t one = *(uint32_t *)rip;
+    pthread_jit_write_protect_np(0);
+    page[0] = one;
+    page[1] = 0xD43E0000;
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(page, 8);
+    F(t, E_BACK) = rip + 4;
+    F(t, RIP) = (uint64_t)page;
+}
+// The thread stopped there. 1 if that is because the instruction is done.
+static int back_from_apart(uint64_t t) {
+    uint64_t back = F(t, E_BACK), page = ((uint64_t *)pthread_getspecific(key))[1];
+    if (!back) return 0;
+    F(t, E_BACK) = 0;
+    int over = F(t, RIP) == page + 4;
+    F(t, RIP) = over ? back : back - 4;
+    return over;
+}
+
 // Runs translated code until the program stops, and gives what stopped it, or 0 when ARM64EC code is to go on at RIP.
 uint64_t mast_ec_next(uint64_t t) {
     for (;;) {
@@ -166,6 +199,7 @@ uint64_t mast_ec_next(uint64_t t) {
         if (F(t, THREAD_SAFEPOINT)) return STOP_SAFEPOINT;
         F(t, E_FPCR) = control_of(F(t, CPU_MXCSR));
         F(t, E_FPSR) = marks_of(F(t, CPU_MXCSR));
+        if (F(t, E_ONE)) { if (F(t, E_ONE) == rip) one_apart(t); F(t, E_ONE) = 0; }
         return 0;
     }
 }
@@ -254,7 +288,8 @@ int mast_ec_signal(int number, siginfo_t *info, void *context) {
     // No memory where a function was to be: that is for whoever calls it.
     if (number != SIGEMT && pc >= (uint64_t)mast_ec_looks && pc < (uint64_t)mast_ec_looked) { u->uc_mcontext->__ss.__pc = (uint64_t)mast_ec_plain; return 1; }
     take(t, u);
-    u->uc_mcontext->__ss.__x[0] = number == SIGEMT ? STOP_SAFEPOINT : meaning(t, u, number);
+    int over = back_from_apart(t);
+    u->uc_mcontext->__ss.__x[0] = number == SIGEMT ? STOP_SAFEPOINT : over ? 0 : meaning(t, u, number);
     u->uc_mcontext->__ss.__x[19] = t;
     u->uc_mcontext->__ss.__sp = F(t, E_HOST);
     u->uc_mcontext->__ss.__pc = (uint64_t)mast_ec_left;

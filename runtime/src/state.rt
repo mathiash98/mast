@@ -180,10 +180,12 @@ pub const NARROW_CPU: u64 = 0xE0;
 /// The upper halves of the ymm registers, 16 bytes each, which are always here. The processor has the same offset, `UPPERS`.
 pub const UPPERS: u64 = 0x1000;
 /// What the processor said of an exception in ARM64EC code; the last access there that was refused, from where, to where, and how often in a
-/// row; and how the function begins that `call_framed` runs next. host/ec.h has the first two too.
+/// row; and how the function begins that `call_framed` runs next. host/ec.h has them too.
 pub const E_WHAT: u64 = 0x1198;
 pub const E_LAST: u64 = 0x11B8;
 pub const E_BEGINS: u64 = 0x11D0;
+/// The address of an instruction that writes to the page that it is in, if the program goes on with such a one.
+pub const E_ONE: u64 = 0x11D8;
 /// The debug registers, which the processor has at the same offsets: Dr0 to Dr3, Dr6 and Dr7, the address of the instruction that runs
 /// once though it has a breakpoint, or 0, and whether the breakpoints changed since `exception::settle_breaks` looked.
 pub const DEBUG: u64 = 0x1F00;

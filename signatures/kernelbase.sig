@@ -502,7 +502,7 @@ AddVectoredExceptionHandler = ntdll.RtlAddVectoredExceptionHandler
 RemoveVectoredExceptionHandler = ntdll.RtlRemoveVectoredExceptionHandler
 # Code of their own and no forwarders: a program that looks through the exports by itself, as Overwatch's loader does, takes what
 # it finds for the function, and ran the forwarder's text.
-same ntdll.dll RtlCaptureContext RtlLookupFunctionEntry RtlVirtualUnwind RtlUnwindEx RtlUnwind RtlPcToFileHeader
+same ntdll.dll RtlCaptureContext RtlIsEcCode RtlLookupFunctionEntry RtlVirtualUnwind RtlUnwindEx RtlUnwind RtlPcToFileHeader
 same ntdll.dll RtlRaiseException RtlRestoreContext RtlCaptureStackBackTrace RtlAddFunctionTable RtlDeleteFunctionTable RtlCompareMemory
 CaptureStackBackTrace = ntdll.RtlCaptureStackBackTrace
 DebugBreak = ntdll.DbgBreakPoint

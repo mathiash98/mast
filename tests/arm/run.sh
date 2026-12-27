@@ -73,14 +73,17 @@ fi
 if wanted ec; then
     "$tools/arm64ec-w64-mingw32-clang" -O1 -Wall tests/arm/ec/hello.c -o "$out/ec/hello.exe" && try "ARM64EC hello" "$out/ec/hello.exe" || failed=$((failed + 1))
     "$tools/arm64ec-w64-mingw32-clang++" -O1 -static tests/arm/gcc.cpp -o "$out/ec/gcc.exe" && try "ARM64EC gcc" "$out/ec/gcc.exe" || failed=$((failed + 1))
+    "$tools/arm64ec-w64-mingw32-clang" -O1 -Wall tests/arm/ec/code.c -o "$out/ec/code.exe" && try "ARM64EC: code that is made and changed" "$out/ec/code.exe" || failed=$((failed + 1))
     flags=(-O1 -Wall -fms-extensions)
     for kind in arm64ec x86_64; do
         mkdir -p "$out/ec/$kind"
         "$tools/$kind-w64-mingw32-clang" "${flags[@]}" -shared tests/arm/ec/library.c -o "$out/ec/$kind/library.dll" -Wl,--out-implib,"$out/ec/$kind.a" || failed=$((failed + 1))
+        "$tools/$kind-w64-mingw32-clang++" -O1 -static -shared -DDLL tests/arm/ec/objects.cpp -o "$out/ec/$kind/objects.dll" -Wl,--out-implib,"$out/ec/objects-$kind.a" || failed=$((failed + 1))
     done
     for program in arm64ec x86_64; do for library in arm64ec x86_64; do
-        at="$out/ec/$program-with-$library"; mkdir -p "$at"; cp "$out/ec/$library/library.dll" "$at/"
+        at="$out/ec/$program-with-$library"; mkdir -p "$at"; cp "$out/ec/$library/"*.dll "$at/"
         "$tools/$program-w64-mingw32-clang" "${flags[@]}" tests/arm/ec/program.c "$out/ec/$program.a" -luser32 -o "$at/program.exe" && try "ARM64EC: a program of $program, a library of $library" "$at/program.exe" || failed=$((failed + 1))
+        "$tools/$program-w64-mingw32-clang++" -O1 -static tests/arm/ec/objects.cpp "$out/ec/objects-$program.a" -o "$at/objects.exe" && try "ARM64EC: objects, a program of $program, a library of $library" "$at/objects.exe" || failed=$((failed + 1))
     done; done
     "$mast" run "$out/ec/arm64ec-with-x86_64/program.exe" speed
 fi
