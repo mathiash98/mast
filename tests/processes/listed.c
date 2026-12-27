@@ -3,7 +3,7 @@
 //
 // tests/processes/listed.c: every process that EnumProcesses lists has a file by its number alone, NtQuerySystemInformation's class 88, or
 // is System, which nobody may open. psutil goes through them so, and launchers find out by it whether their game runs.
-// The exit code is how many checks failed.
+// And a list of modules without a place for it fails, and is no fault. The exit code is how many checks failed.
 
 #include <windows.h>
 #include <psapi.h>
@@ -51,6 +51,13 @@ int main(int argc, char **argv) {
     CHECK(EnumProcesses(all, sizeof all, &size));
     for (DWORD i = 0; i < size / 4; i++) if (all[i]) { CHECK(file_of(all[i], text, sizeof text, &f) == 0); seen += all[i] == child.dwProcessId || all[i] == GetCurrentProcessId(); }
     CHECK(seen == 2);
+    HMODULE list[200];
+    CHECK(EnumProcessModulesEx(GetCurrentProcess(), list, sizeof list, &size, LIST_MODULES_ALL) && size >= 3 * sizeof *list && list[0] == GetModuleHandleA(NULL));
+    SetLastError(0);
+    CHECK(!EnumProcessModulesEx(GetCurrentProcess(), NULL, 4000, NULL, 2) && GetLastError() == ERROR_NOACCESS), SetLastError(0);
+    CHECK(!EnumProcessModules(GetCurrentProcess(), NULL, 4000, &size) && GetLastError() == ERROR_NOACCESS), SetLastError(0);
+    CHECK(!EnumProcessModules(child.hProcess, list, sizeof list, NULL) && GetLastError());
+    CHECK(EnumProcessModules(GetCurrentProcess(), NULL, 0, &size) && size >= 3 * sizeof *list);
     TerminateProcess(child.hProcess, 0), WaitForSingleObject(child.hProcess, 5000);
     printf("processes listed with their files: %d failed\n", failed);
     return failed;

@@ -301,7 +301,12 @@ fn others_path<S: Sys>(s: &S, h: u64, base: u64) -> Option<Wide> {
     others_module(s, h, base).map(|m| crate::door::module_path(m))
 }
 
+/// K32EnumProcessModules. Bad places for the list or its size are a failure with ERROR_NOACCESS and no fault in the program: Marvel Rivals asks
+/// with null for both, before it has a window, and goes on.
 pub fn K32EnumProcessModules<S: Sys>(s: &S, h: u64, to: u64, room: u64, got: u64) -> Answer {
+    match list_modules(s, h, to, room, got) { Err(Fault::Access(_, _)) => fail(s, 998), r => r }
+}
+fn list_modules<S: Sys>(s: &S, h: u64, to: u64, room: u64, got: u64) -> Answer {
     let word = s.word(to);
     match others_modules(s, h) {
         Some((mut m, end)) => {
