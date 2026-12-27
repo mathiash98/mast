@@ -139,7 +139,8 @@ void mast_intel_ready(uint64_t t) {
     _exit(126);
 }
 
-// The registers of x87 stand in the records by their numbers in the processor, and in the image from the top of the stack on.
+// The registers of x87 stand in the records by their numbers in the processor, and in the image of FXSAVE and FXRSTOR from the top of the
+// stack on.
 void mast_intel_image(uint64_t t) {
     struct { uint16_t control, status; uint8_t tags, unused; uint16_t opcode; uint64_t ip, data; uint32_t mxcsr, mask; uint8_t x87[8][16], xmm[16][16], rest[96]; } *i = (void *)F(t, I_IMAGE);
     _Static_assert(sizeof *i == 512, "the image of FXRSTOR");
@@ -153,23 +154,42 @@ void mast_intel_image(uint64_t t) {
     memcpy(i->xmm, (char *)t + CPU_VECTORS, 256);
 }
 
-// And from an image of FXSAVE to the records.
-void mast_intel_x87(uint64_t t, const char *f) {
+// And from an image to the records: `top` is the number of the register that it has first.
+static void x87_from(uint64_t t, const char *f, int top) {
     uint16_t status = *(const uint16_t *)(f + 2);
     F(t, CPU_X87_CONTROL) = *(const uint16_t *)f;
     F(t, CPU_X87_STATUS) = status;
     F(t, CPU_X87_TAGS) = *(const uint8_t *)(f + 4);
     for (int k = 0; k < 8; k++) {
-        uint64_t to = CPU_X87 + 16 * (((status >> 11) + k) & 7);
+        uint64_t to = CPU_X87 + 16 * ((top + k) & 7);
         F(t, to) = *(const uint64_t *)(f + 32 + 16 * k);
         F(t, to + 8) = *(const uint16_t *)(f + 40 + 16 * k);
     }
 }
+void mast_intel_x87(uint64_t t, const char *f) { x87_from(t, f, *(const uint16_t *)(f + 2) >> 11); }
 
 // A process with descriptors of its own, a 32-bit program's, gets a larger state of the thread from the Mac with each signal: four more
 // words before the floating-point state.
 static int larger(const ucontext_t *u) { return u->uc_mcsize == sizeof(struct __darwin_mcontext64_full) || u->uc_mcsize == sizeof(struct __darwin_mcontext_avx64_full); }
 static char *floats(ucontext_t *u) { return (char *)&u->uc_mcontext->__fs.__fpu_fcw + (larger(u) ? sizeof(struct __darwin_x86_thread_full_state64) - sizeof(struct __darwin_x86_thread_state64) : 0); }
+
+// With a signal Rosetta gives the registers of x87 by their numbers, and not from the top on as FXSAVE does. A look at a signal with one
+// value on the stack says so, in case another macOS has it the other way: that value is register 7, and st(0).
+static volatile int by_number = 1;
+static void look_at_x87(int number, siginfo_t *info, void *context) {
+    (void)number;
+    (void)info;
+    const char *f = floats(context);
+    by_number = !(*(const uint64_t *)(f + 32) == 1ull << 63 && *(const uint16_t *)(f + 40) == 0x3FFF);
+}
+static void find_x87(void) {
+    struct sigaction act = { .sa_sigaction = look_at_x87, .sa_flags = SA_SIGINFO }, was;
+    sigaction(SIGEMT, &act, &was);
+    __asm__ volatile("fninit\n\tfld1");
+    pthread_kill(pthread_self(), SIGEMT);
+    __asm__ volatile("fninit");
+    sigaction(SIGEMT, &was, NULL);
+}
 
 // All that the guest's thread had goes to its records.
 static void take(uint64_t t, ucontext_t *u) {
@@ -182,7 +202,7 @@ static void take(uint64_t t, ucontext_t *u) {
     F(t, CPU_RIP) = F(t, CPU_NARROW) ? (uint32_t)s->__rip : s->__rip;
     F(t, CPU_FLAGS) = (s->__rflags & 0x244DD5) | 0x202;
     const char *f = floats(u);
-    mast_intel_x87(t, f);
+    x87_from(t, f, by_number ? 0 : *(const uint16_t *)(f + 2) >> 11);
     // See dispatch.s for bits 7 to 12.
     F(t, CPU_MXCSR) = (*(const uint32_t *)(f + 24) & 0xE07F) | (F(t, CPU_MXCSR) & 0x1F80);
     memcpy((void *)(t + CPU_VECTORS), f + 160, 256);
@@ -367,6 +387,7 @@ uint64_t mast_arm_start(void) {
     for (uint64_t at = 0; at < 8192 && !mast_intel_place; at += 8) { uint64_t word; __asm__ volatile("movq %%gs:(%1), %0" : "=r"(word) : "r"(at)); if (word == (uint64_t)&key) mast_intel_place = at; }
     pthread_setspecific(key, NULL);
     if (!mast_intel_place) abort();
+    find_x87();
     struct sigaction act = { .sa_sigaction = mast_intel_on_signal, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
     sigfillset(&act.sa_mask);
     int wanted[] = { SIGILL, SIGTRAP, SIGFPE, SIGSEGV, SIGBUS, SIGEMT, SIGSYS };

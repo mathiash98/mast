@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // Things that meet in a thread: a fault, a breakpoint or a system call at the moment that another thread stops this one; and a stack that
-// grows by the first instructions of a function. Then all code flushed at once, and memory below 1 TB.
+// grows by the first instructions of a function; and what is in the registers of x87 meanwhile. Then all code flushed at once, and memory
+// below 1 TB.
 #include <windows.h>
 #include <winternl.h>
 
@@ -126,6 +127,69 @@ static void stacks(void) {
     CHECK(!bad);
 }
 
+// Three numbers on the stack of x87, where 32-bit programs compute, over whatever stops the thread there.
+static const double numbers[3] = { 1.5, 2.5, 3.5 };
+static volatile int first_ones, ready, told;
+static LONG CALLBACK looks(EXCEPTION_POINTERS *e) {
+    ULONG_PTR at = (ULONG_PTR)e->ExceptionRecord->ExceptionAddress - (ULONG_PTR)code;
+    CONTEXT *c = e->ContextRecord;
+#ifdef _WIN64
+    const void *top = &c->FltSave.FloatRegisters[0];
+#else
+    const void *top = c->FloatSave.RegisterArea;
+#endif
+    static const unsigned char three[10] = { 0, 0, 0, 0, 0, 0, 0, 0xE0, 0x00, 0x40 };    // 3.5
+    if (at != 0 && at != 16) return EXCEPTION_CONTINUE_SEARCH;
+    first_ones += !memcmp(top, three, 10);
+    c->PC = (ULONG_PTR)code + (at ? 17 : 2);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+#define AROUND(what, ...) __asm__ volatile("fninit; fldl %3; fldl %4; fldl %5; " what "; fstpl %0; fstpl %1; fstpl %2; fninit" \
+    : "=m"(got[0]), "=m"(got[1]), "=m"(got[2]) : "m"(numbers[0]), "m"(numbers[1]), "m"(numbers[2]), __VA_ARGS__ : "eax", "memory")
+static int kept(const double *got) { return got[0] == 3.5 && got[1] == 2.5 && got[2] == 1.5; }
+static DWORD WINAPI counts(void *unused) {
+    (void)unused;
+    DWORD good = 0;
+    for (int i = 1; i <= 50; i++) {
+        double got[3] = { 0 };
+        AROUND("movl %6, %7; 1: cmpl %6, %8; jne 1b", "r"(i), "m"(ready), "m"(told));
+        good += kept(got);
+    }
+    return good;
+}
+static void x87(void) {
+    code = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    memcpy(code, "\x8B\x00\xC3", 3);
+    memcpy(code + 16, "\xCC\xC3", 2);
+    memcpy(code + 32, "\x31\xC0\xEB\xDC", 4);
+    void *seen = AddVectoredExceptionHandler(1, looks);
+    int faulted = 0, broke = 0;
+    for (int i = 0; i < 20; i++) {
+        double got[3] = { 0 };
+        AROUND("call *%6", "r"(code + 32));
+        faulted += kept(got);
+        AROUND("call *%6", "r"(code + 16));
+        broke += kept(got);
+    }
+    RemoveVectoredExceptionHandler(seen);
+    HANDLE t = CreateThread(NULL, 0, counts, NULL, 0, NULL);
+    DWORD stopped = 0;
+    for (int i = 1; i <= 50; i++) {
+        while (ready != i) SwitchToThread();
+        SuspendThread(t);
+        CONTEXT c;
+        c.ContextFlags = CONTEXT_CONTROL;
+        GetThreadContext(t, &c);
+        ResumeThread(t);
+        told = i;
+    }
+    WaitForSingleObject(t, INFINITE);
+    GetExitCodeThread(t, &stopped);
+    CloseHandle(t);
+    printf("numbers of x87: kept over %d of 20 faults, %d of 20 breakpoints and %lu of 50 stops, and right in %d of 40 contexts\n", faulted, broke, stopped, first_ones);
+    CHECK(faulted == 20 && broke == 20 && stopped == 50 && first_ones == 40);
+}
+
 static void flushes(void) {
     unsigned char *f = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     memcpy(f, "\xB8\x01\x00\x00\x00\xC3", 6);
@@ -175,6 +239,7 @@ int main(void) {
     flushes();
     below();
     stacks();
+    x87();
     meetings();
     printf("meet: %d wrong\n", wrong);
     return wrong != 0;
