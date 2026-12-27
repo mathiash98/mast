@@ -2190,6 +2190,50 @@ static void selections() {
     if (after.WorkingSetSize > before.WorkingSetSize + (30 << 20)) fail("bytes that selected objects left", __LINE__, (long)(after.WorkingSetSize - before.WorkingSetSize));
     DeleteDC(dc); DeleteDC(other);
 }
+/// Icons and cursors: those that programs share, and those that are their own.
+static void icons() {
+    std::string copy = "icons.exe";
+    CHECK(CopyFileA(self.c_str(), copy.c_str(), FALSE));
+    // A picture of 32 by 32 pixels, all of one color, as an icon's resource and a cursor's, whose hot spot comes first.
+    struct { WORD x, y; BITMAPINFOHEADER h; DWORD px[32 * 32], mask[32]; } image = { 3, 4, { sizeof(BITMAPINFOHEADER), 32, 64, 1, 32 } };
+    for (DWORD &p : image.px) p = 0xFF336699;
+#pragma pack(push, 2)
+    struct { WORD zero, kind, n; union { struct { BYTE w, h, colors, zero; } icon; struct { WORD w, h; } cursor; } size; WORD planes, bits; DWORD bytes; WORD id; } group = { 0, 1, 1, { { 32, 32, 0, 0 } }, 1, 32, sizeof image - 4, 1 };
+#pragma pack(pop)
+    HANDLE u = BeginUpdateResourceA(copy.c_str(), FALSE);
+    CHECK(UpdateResourceA(u, RT_ICON, MAKEINTRESOURCEA(1), 0x409, &image.h, sizeof image - 4));
+    CHECK(UpdateResourceA(u, RT_GROUP_ICON, MAKEINTRESOURCEA(6), 0x409, &group, sizeof group));
+    CHECK(UpdateResourceA(u, RT_GROUP_ICON, "NAMED", 0x409, &group, sizeof group));
+    group.kind = 2; group.size.cursor = { 32, 64 }; group.bytes = sizeof image; group.id = 2;
+    CHECK(UpdateResourceA(u, RT_CURSOR, MAKEINTRESOURCEA(2), 0x409, &image, sizeof image));
+    CHECK(UpdateResourceA(u, RT_GROUP_CURSOR, MAKEINTRESOURCEA(5), 0x409, &group, sizeof group));
+    CHECK(EndUpdateResourceA(u, FALSE));
+    HMODULE m = LoadLibraryExA(copy.c_str(), NULL, LOAD_LIBRARY_AS_DATAFILE);
+    CHECK(m);
+    ICONINFO info = {};
+    HCURSOR c = LoadCursorA(m, MAKEINTRESOURCEA(5)); CHECK(c && c == LoadCursorW(m, MAKEINTRESOURCEW(5)));
+    CHECK(DestroyCursor(c)); CHECK(GetIconInfo(c, &info)); IS(info.xHotspot, 3); IS(info.yHotspot, 4); DeleteObject(info.hbmColor); DeleteObject(info.hbmMask);
+    HICON i = LoadIconA(m, MAKEINTRESOURCEA(6)), n = LoadIconA(m, "NAMED");
+    CHECK(i && (HANDLE)i != (HANDLE)c && i == LoadIconA(m, MAKEINTRESOURCEA(6)) && n && n != i && n == LoadIconW(m, L"NAMED"));
+    CHECK(LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 16, 16, LR_SHARED) == LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 16, 16, LR_SHARED));
+    // One of the program's own goes when it says so.
+    HICON own = (HICON)LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 32, 32, 0), second = (HICON)LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 32, 32, 0);
+    CHECK(own && second && own != second && own != i);
+    CHECK(DestroyIcon(own)); FAILS(GetIconInfo(own, &info), ERROR_INVALID_CURSOR_HANDLE); CHECK(GetIconInfo(second, &info)); DeleteObject(info.hbmColor); DeleteObject(info.hbmMask); CHECK(DestroyIcon(second));
+    FreeLibrary(m); DeleteFileA(copy.c_str());
+
+    // Half clear white on black is grey, and GetIconInfo gives the white back.
+    HBITMAP mask = CreateBitmap(4, 4, 1, 1, NULL); DWORD *px, half[16];
+    for (DWORD &p : half) p = 0x80FFFFFF;
+    HBITMAP color = CreateBitmap(4, 4, 1, 32, half), b = section(4, 4, 32, &px);
+    info = { TRUE, 0, 0, mask, color };
+    HICON h = CreateIconIndirect(&info); CHECK(h);
+    HDC dc = CreateCompatibleDC(NULL); HGDIOBJ old = SelectObject(dc, b);
+    CHECK(DrawIconEx(dc, 0, 0, h, 4, 4, 0, NULL, DI_NORMAL)); IS(px[5] & 0xFFFFFF, 0x808080);
+    ICONINFO got = {}; CHECK(GetIconInfo(h, &got)); DWORD back[16] = {}; IS(GetBitmapBits(got.hbmColor, sizeof back, back), 64); IS(back[5], 0x80FFFFFF);
+    DeleteObject(got.hbmColor); DeleteObject(got.hbmMask); DestroyIcon(h); DeleteObject(mask); DeleteObject(color);
+    SelectObject(dc, old); DeleteObject(b); DeleteDC(dc);
+}
 /// Regions against pictures of them.
 static void regions() {
     enum { W = 40, H = 40 };
@@ -2262,7 +2306,7 @@ int main(int argc, char **argv) {
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
-        { "sections", sections }, { "selections", selections }, { "regions", regions },
+        { "sections", sections }, { "selections", selections }, { "icons", icons }, { "regions", regions },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

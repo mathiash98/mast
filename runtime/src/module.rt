@@ -1224,6 +1224,7 @@ fn drop<S: Sys>(s: &S, m: u64) {
     while i < count && nth(s, i) != m { i += 1; }
     if i == count { return; }
     crate::debug::unloaded(s, m);
+    crate::icons::forget_module(s, peek(m + BASE));
     copy(s.p(MODULES) + 8 * i, s.p(MODULES) + 8 * i + 8, 8 * (count - i - 1));
     s.set_p(MODULE_COUNT, count - 1);
     let e = peek(m + LINKS);
