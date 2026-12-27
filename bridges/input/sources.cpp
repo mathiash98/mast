@@ -123,10 +123,25 @@ public:
 };
 std::mutex pads_lock;
 std::shared_ptr<Pad> the_pads[pads::MOST];
+std::shared_ptr<Pad> new_pad(uint32_t i, const pads::Info &info) { return std::static_pointer_cast<Pad>(returned(std::make_shared<Pad>(i, info))); }
 
 } // namespace
 
 GUID source_product(WORD vendor, WORD model) { return product_of(vendor, model); }
+
+std::shared_ptr<Source> returned(std::shared_ptr<Source> made) {
+    static std::mutex m;
+    static std::vector<std::weak_ptr<Source>> all;
+    std::lock_guard g(m);
+    std::erase_if(all, [](auto &w) { return w.expired(); });
+    auto same = [&](const Source &s) {
+        return !s.there() && s.instance == made->instance && s.product == made->product && s.kind == made->kind && s.rumbles == made->rumbles &&
+            std::equal(s.controls.begin(), s.controls.end(), made->controls.begin(), made->controls.end(), [](const Control &a, const Control &b) { return a.kind == b.kind && a.usage == b.usage && a.page == b.page && a.min == b.min && a.max == b.max; });
+    };
+    for (auto &w : all) if (auto s = w.lock(); s && same(*s)) { s->back(); return s; }
+    all.push_back(made);
+    return made;
+}
 
 std::vector<std::shared_ptr<Source>> sources() {
     static std::once_flag once;
@@ -140,7 +155,7 @@ std::vector<std::shared_ptr<Source>> sources() {
             {
                 std::lock_guard g(pads_lock);
                 if (!there) { if (the_pads[i]) the_pads[i]->gone(); the_pads[i] = nullptr; return; }
-                if (!the_pads[i]) { pads::Info info; if (!pads::info(i, info)) return; the_pads[i] = std::make_shared<Pad>(i, info); }
+                if (!the_pads[i]) { pads::Info info; if (!pads::info(i, info)) return; the_pads[i] = new_pad(i, info); }
                 p = the_pads[i];
             }
             p->take(s);
@@ -149,7 +164,7 @@ std::vector<std::shared_ptr<Source>> sources() {
             pads::State s; pads::Info info;
             if (!pads::state(i, s) || !pads::info(i, info)) continue;
             std::shared_ptr<Pad> p;
-            { std::lock_guard g(pads_lock); if (!the_pads[i]) the_pads[i] = std::make_shared<Pad>(i, info); p = the_pads[i]; }
+            { std::lock_guard g(pads_lock); if (!the_pads[i]) the_pads[i] = new_pad(i, info); p = the_pads[i]; }
             p->take(s);
         }
     });

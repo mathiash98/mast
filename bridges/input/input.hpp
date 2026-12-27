@@ -47,6 +47,7 @@ public:
     std::vector<LONG> values() { std::lock_guard g(lock); return state; }
     bool there() const { return present; }
     void gone() { present = false; }
+    void back() { present = true; }
     void set(const std::vector<Change> &changes, uint64_t ticks);
 protected:
     std::mutex lock, telling;
@@ -55,6 +56,9 @@ protected:
     std::vector<LONG> state;
     std::atomic<bool> present{true};
 };
+// For a controller that has just come: the source of the same one from before it went, if a program still has that open, and
+// otherwise the one that was made for it. So a program's device can be acquired again as its controller is back.
+std::shared_ptr<Source> returned(std::shared_ptr<Source> made);
 // The HID devices that aren't the framework's pads, as sources, see hid.cpp.
 std::vector<std::shared_ptr<Source>> hid_sources();
 // The number of milliseconds that GetTickCount gives.

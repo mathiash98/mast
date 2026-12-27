@@ -190,6 +190,17 @@ static void dinput() {
     r = j->GetDeviceState(sizeof s, &s);
     for (int i = 0; i < 100 && r == DI_OK; i++) { Sleep(10); r = j->GetDeviceState(sizeof s, &s); }      // Mast reads the file now and then
     CHECK(r == DIERR_INPUTLOST); CHECK(FAILED(j->Acquire()));
+    // As it is back, the same device is acquired again and hears of what changes.
+    put(pads, "0 1000 0 0 0 0 0 0\n");
+    r = j->Acquire();
+    for (int i = 0; i < 100 && FAILED(r); i++) { Sleep(10); r = j->Acquire(); }
+    OK(r);
+    ResetEvent(event);
+    put(pads, "0 2000 0 0 0 0 0 0\n");
+    IS(WaitForSingleObject(event, 500), 0);
+    OK(j->GetDeviceState(sizeof s, &s)); CHECK(s.rgbButtons[1] == 0x80);
+    OK(j->Unacquire());
+    put(pads, "");
 
     // The keyboard and the mouse: the script presses W and the left Shift, moves by (30, -12), clicks and scrolls.
     OK(d->CreateDevice(GUID_SysKeyboard, &k, NULL)); OK(k->SetDataFormat(&c_dfDIKeyboard)); OK(k->SetCooperativeLevel(w, DISCL_FOREGROUND | DISCL_NONEXCLUSIVE));

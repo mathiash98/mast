@@ -375,7 +375,7 @@ void appeared(void *, IOReturn, void *, IOHIDDeviceRef r) {
     auto *p = d->info();
     for (WORD k = 0; k < p->items; k++) d->ids |= p->item()[k].id != 0;
     if (IOHIDDeviceOpen(d->ref, kIOHIDOptionsTypeNone) != kIOReturnSuccess) { say(MBI_LOG_WARNING, "the Mac doesn't let %s be opened", d->name.c_str()); return; }
-    if (p->page == 1 && (p->usage == 4 || p->usage == 5 || p->usage == 8)) d->source = std::make_shared<Stick>(*d);
+    if (p->page == 1 && (p->usage == 4 || p->usage == 5 || p->usage == 8)) d->source = returned(std::make_shared<Stick>(*d));
     d->buffer.resize(std::max<size_t>(number(r, CFSTR(kIOHIDMaxInputReportSizeKey)), 1) + 1);
     add(d);
     d->listen(d, [](void *context, IOReturn, void *, IOHIDReportType, uint32_t, uint8_t *data, CFIndex n) {
@@ -460,7 +460,7 @@ void test_device(const char *path) {
         d->preparsed = parse(bytes.data(), bytes.size());
         if (d->preparsed.empty()) { d = nullptr; return; }
         d->path = path_of(*d, "", "test");
-        d->source = std::make_shared<Stick>(*d);
+        d->source = returned(std::make_shared<Stick>(*d));
         add(d);
     }
     if (line[2][0] && d->now != line[2]) { d->now = line[2]; reported(d, hex(line[2])); }
