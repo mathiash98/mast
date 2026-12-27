@@ -61,6 +61,7 @@ fn paint<S: Sys>(s: &S, w: u64, p: u64, dc: u64) {
     let inner = Rect::new(c.l + 1, c.t + 1, c.r - 1, c.b - 1);
     let vertical = peek(w + W_STYLE) & 4 != 0;
     let length = if vertical { inner.height() } else { inner.width() };
+    if length <= 0 { return; }
     if peek(p + P_MARQUEE) != 0 && peek(w + W_STYLE) & 8 != 0 {
         // A block of a quarter of the length running along.
         let block = length / 4;

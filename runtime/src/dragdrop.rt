@@ -715,7 +715,7 @@ pub fn DoDragDrop<S: Sys>(s: &S, data: u64, source: u64, allowed: u64, effect_ou
                 crate::user::DispatchMessageW(s, msg)?;
             }
             if peek(d + D_ENDED) != 0 { break; }
-            let escape = crate::window::GetAsyncKeyState(s, 0x1B)? & 0x8000 != 0;
+            let escape = crate::window::key_state(s, 0x1B) & 0x80 != 0;
             let r = s.call(method(s, source, 3)?, &[source, if escape { 1 } else { 0 }, peek(d + D_KEYS)])? & 0xFFFFFFFF;
             if r == DRAGDROP_S_CANCEL && escape { cancelled = true; }
             let _ = crate::user::MsgWaitForMultipleObjects(s, 0, 0, 0, 20, 0x4FF)?;

@@ -235,7 +235,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `ReplacePartitionUnit` | kernelbase.dll, kernel32.dll | stub | `runtime/src/k_more_files.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacepartitionunit) | – | Waits | Waits |
 | `ReplaceTextA` | comdlg32.dll | implemented | `runtime/src/comdlg.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/nf-commdlg-replacetexta) | – | Waits | Waits |
 | `ReplaceTextW` | comdlg32.dll | implemented | `runtime/src/comdlg.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/nf-commdlg-replacetextw) | – | Waits | Waits |
-| `ReplyMessage` | user32.dll | partial | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-replymessage) | – | Waits | Waits |
+| `ReplyMessage` | user32.dll | implemented | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-replymessage) | – | Waits | Waits |
 | `ReportEventA` | advapi32.dll | implemented | `runtime/src/advapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reporteventa) | – | Waits | Waits |
 | `ReportEventW` | advapi32.dll | implemented | `runtime/src/advapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reporteventw) | 1 fields | Waits | Waits |
 | `ReportFault` | faultrep.dll | stub | `runtime/src/small.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/errorrep/nf-errorrep-reportfault) | – | Waits | Waits |

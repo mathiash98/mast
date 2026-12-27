@@ -196,25 +196,36 @@ fn fetch_text<S: Sys>(s: &S, w: u64, t: u64, o: u64) -> Result<(), Fault> {
     let mut instance = peek(o + O_INSTANCE);
     let mark = window::room_mark(s);
     if text == common::CALLBACK {
-        let ansi = common::ansi_parent(s, w) && false;
+        let target = tool_window(o);
+        // The window that is told: the tool's parent for TTF_IDISHWND, else the tool's hwnd. A record, as send wants.
+        let to = if peek(o + O_FLAGS) & TTF_IDISHWND != 0 { let tw = record(s, target); if tw != 0 { crate::controls::parent(s, tw) } else { 0 } } else { record(s, peek(o + O_HWND)) };
+        // It says which kind of text it wants to be asked for: WM_NOTIFYFORMAT with NF_QUERY, 1 is NFR_ANSI.
+        let ansi = to != 0 && window::send(s, to, 0x55, handle(w), 3)? == 1;
         let nm = common::header(s, w, if ansi { TTN_GETDISPINFOA } else { TTN_GETDISPINFOW }, 216);
         poke(nm + 8, peek(o + O_ID));
         poke(nm + 24, 0);
         crate::own::fill(nm + 32, 0, 160);
-        poke(nm + 192, instance);
-        poke32(nm + 200, peek(o + O_FLAGS));
-        poke(nm + 208, peek(o + O_PARAM));
-        let target = tool_window(o);
-        // The window that is told: the tool's parent for TTF_IDISHWND, else the tool's hwnd. A record, as send wants.
-        let to = if peek(o + O_FLAGS) & TTF_IDISHWND != 0 { let tw = record(s, target); if tw != 0 { crate::controls::parent(s, tw) } else { 0 } } else { record(s, peek(o + O_HWND)) };
+        // Behind the 80 characters of szText.
+        let rest = nm + 32 + if ansi { 80 } else { 160 };
+        poke(rest, instance);
+        poke32(rest + 8, peek(o + O_FLAGS));
+        poke(rest + 16, peek(o + O_PARAM));
         if to != 0 { let _ = window::send(s, to, 0x4E, peek(o + O_ID), nm)?; }
         let given = peek(nm + 24);
-        instance = peek(nm + 192);
-        // TTF_DI_SETITEM 0x8000: the answer kept as the tool's text.
-        if given == 0 { text = nm + 32; n = common::length(nm + 32, 80); }
-        else if given >> 16 == 0 { text = given; n = RESOURCE; }
-        else { let t2 = s.wide(given)?; text = t2.at; n = t2.count; }
-        if peek32(nm + 200) & 0x8000 != 0 && n != RESOURCE { set_tool_text(s, o, if given == 0 { 0 } else { given }, false)?; }
+        instance = peek(rest);
+        if given != 0 && given >> 16 == 0 { text = given; n = RESOURCE; }
+        else {
+            let from = if given == 0 { nm + 32 } else { given };
+            // szText may be full, without a zero.
+            if given == 0 { if ansi { poke8(nm + 32 + 79, 0); } else { poke16(nm + 32 + 158, 0); } }
+            let t2 = if ansi { crate::k_base::narrow_in(s, from)? } else { s.wide(from)? };
+            text = t2.at; n = t2.count;
+        }
+        // TTF_DI_SETITEM 0x8000: the answer is the tool's text from now on.
+        if peek32(rest + 8) & 0x8000 != 0 {
+            if n == RESOURCE { set_tool_text(s, o, text, false)?; poke(o + O_INSTANCE, instance); }
+            else { drop_tool_text(o); let k = crate::own::keep_wide(Wide { at: text, count: n }); poke(o + O_TEXT, k.at); poke(o + O_COUNT, k.count); }
+        }
     }
     if n == RESOURCE {
         let buf = window::room_low(s, 2 * 1024);

@@ -58,7 +58,9 @@ const L_INIT: u64 = 304;
 const L_ICON_CX: u64 = 312;
 const L_ICON_CY: u64 = 320;
 const L_DOWN_WAS_SELECTED: u64 = 328;
-const L_SIZE: u64 = 336;
+/// What `list_width` found, 0 once a text, the font or the images may have changed.
+const L_FOUND_W: u64 = 336;
+const L_SIZE: u64 = 344;
 
 // An item.
 const I_STATE: u64 = 0;
@@ -216,7 +218,7 @@ fn view(w: u64, l: u64) -> u64 { if peek(l + L_VIEW) != NONE { peek(l + L_VIEW) 
 fn report(w: u64, l: u64) -> bool { view(w, l) == LVS_REPORT }
 fn ex(l: u64) -> u64 { peek(l + L_EX) }
 fn focused(l: u64) -> bool { peek(l + L_FLAGS) & F_FOCUS != 0 }
-fn list_redraw<S: Sys>(s: &S, w: u64, l: u64) { if peek(l + L_FLAGS) & F_NOREDRAW == 0 { redraw(s, w); } }
+fn list_redraw<S: Sys>(s: &S, w: u64, l: u64) { poke(l + L_FOUND_W, 0); if peek(l + L_FLAGS) & F_NOREDRAW == 0 { redraw(s, w); } }
 
 // States.
 
@@ -278,14 +280,23 @@ fn set_state<S: Sys>(s: &S, w: u64, l: u64, i: u64, state: u64, mask: u64) -> bo
         redraw_item(s, w, l, f);
         let _ = tell(s, w, l, LVN_ITEMCHANGED, f, 0, state_of(l, w, f), state_of(l, w, f) | LVIS_FOCUSED, LVIF_STATE, 0, 0);
     }
+    if new & !old & LVIS_SELECTED != 0 && st(w) & LVS_SINGLESEL != 0 { others_unselected(s, w, l, i); }
     put_state(l, w, i, new);
     redraw_item(s, w, l, i);
     let _ = tell(s, w, l, LVN_ITEMCHANGED, i, 0, new, old, LVIF_STATE, 0, 0);
     true
 }
+/// Only one item can be selected with LVS_SINGLESEL, also when the program selects them.
+fn others_unselected<S: Sys>(s: &S, w: u64, l: u64, i: u64) {
+    let mut k = 0u64;
+    while k < count(l) {
+        if k != i && state_of(l, w, k) & LVIS_SELECTED != 0 { let _ = set_state(s, w, l, k, 0, LVIS_SELECTED); }
+        k += 1;
+    }
+}
 /// The state of all items changed, as LVM_SETITEMSTATE with -1 does.
 fn set_all_states<S: Sys>(s: &S, w: u64, l: u64, state: u64, mask: u64) {
-    let mask = mask & !LVIS_FOCUSED;
+    let mask = mask & !LVIS_FOCUSED & if st(w) & LVS_SINGLESEL != 0 && state & LVIS_SELECTED != 0 && count(l) > 1 { !LVIS_SELECTED } else { NONE };
     if owner_data(w) {
         // A virtual list: one LVN_ITEMCHANGED for item -1.
         let n = count(l);
@@ -476,6 +487,7 @@ fn visible_rows<S: Sys>(s: &S, w: u64, l: u64) -> u64 {
 /// The width of a column of the list view: LVM_SETCOLUMNWIDTH's, or the widest label's.
 fn list_width<S: Sys>(s: &S, w: u64, l: u64) -> i64 {
     if peek(l + L_LIST_W) != 0 { return peek(l + L_LIST_W) as i64; }
+    if peek(l + L_FOUND_W) != 0 { return peek(l + L_FOUND_W) as i64; }
     let (sw, _) = small_size(s, l);
     let mut most = 40i64;
     let mut i = 0u64;
@@ -489,7 +501,9 @@ fn list_width<S: Sys>(s: &S, w: u64, l: u64) -> i64 {
     }
     let (cw, _) = state_size(s, w, l);
     let width = most + sw + cw + 16;
-    if width > 400 { 400 } else { width }
+    let width = if width > 400 { 400 } else { width };
+    poke(l + L_FOUND_W, width as u64);
+    width
 }
 fn icon_cell<S: Sys>(s: &S, w: u64, l: u64) -> (i64, i64) {
     if peek(l + L_ICON_CX) != 0 { return (peek(l + L_ICON_CX) as i64, peek(l + L_ICON_CY) as i64); }
@@ -653,6 +667,7 @@ fn extent<S: Sys>(s: &S, w: u64, l: u64) -> (i64, i64) {
 // Scrolling.
 
 fn update_bars<S: Sys>(s: &S, w: u64, l: u64) {
+    poke(l + L_FOUND_W, 0);
     if st(w) & LVS_NOSCROLL != 0 || peek(l + L_FLAGS) & F_NOREDRAW != 0 { return; }
     let c = window::client_rect(w);
     let (ew, eh) = extent(s, w, l);
@@ -990,7 +1005,7 @@ fn set_item<S: Sys>(s: &S, w: u64, l: u64, i: u64, at: u64, ansi: bool, insertin
         let others = mask & (LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_INDENT);
         if others != 0 && tell(s, w, l, LVN_ITEMCHANGING, i, 0, 0, 0, others, 0, 0) & 0xFFFFFFFF != 0 { return Ok(false); }
     }
-    if mask & LVIF_TEXT != 0 { drop_text(peek(o + I_TEXT)); let (t, c) = keep_text(s, s.r64(at + 24)?, ansi)?; poke(o + I_TEXT, t); poke(o + I_COUNT, c); }
+    if mask & LVIF_TEXT != 0 { poke(l + L_FOUND_W, 0); drop_text(peek(o + I_TEXT)); let (t, c) = keep_text(s, s.r64(at + 24)?, ansi)?; poke(o + I_TEXT, t); poke(o + I_COUNT, c); }
     if mask & LVIF_IMAGE != 0 { poke(o + I_IMAGE, s.r32(at + 36)?); }
     if mask & LVIF_PARAM != 0 { poke(o + I_PARAM, s.r64(at + 40)?); }
     if mask & LVIF_INDENT != 0 { poke(o + I_INDENT, s.r32(at + 48)?); }
@@ -1001,7 +1016,11 @@ fn set_item<S: Sys>(s: &S, w: u64, l: u64, i: u64, at: u64, ansi: bool, insertin
     }
     if mask & LVIF_STATE != 0 {
         let sm = s.r32(at + 16)?;
-        if inserting { put_state(l, w, i, s.r32(at + 12)? & sm); } else { let _ = set_state(s, w, l, i, s.r32(at + 12)?, sm); }
+        if inserting {
+            let state = s.r32(at + 12)? & sm;
+            if state & LVIS_SELECTED != 0 && st(w) & LVS_SINGLESEL != 0 { others_unselected(s, w, l, i); }
+            put_state(l, w, i, state);
+        } else { let _ = set_state(s, w, l, i, s.r32(at + 12)?, sm); }
     }
     redraw_item(s, w, l, i);
     Ok(true)
@@ -1187,6 +1206,11 @@ fn delete_column<S: Sys>(s: &S, w: u64, l: u64, c: u64) -> bool {
     let n = cols(l);
     copy(col(l, c), col(l, c + 1), C_SIZE * (n - c - 1));
     poke(l + L_COL_COUNT, n - 1);
+    // The texts move down one, below, and the columns that show them with them.
+    if c > 0 {
+        let mut k = 0u64;
+        while k < n - 1 { let sub = peek(col(l, k) + C_SUB); if sub > c { poke(col(l, k) + C_SUB, sub - 1); } k += 1; }
+    }
     let _ = window::SendMessageW(s, peek(l + L_HEADER), 0x1202, c, 0);
     // Subitems after it move down one.
     if !owner_data(w) && c > 0 {
@@ -1450,6 +1474,18 @@ fn edit_label<S: Sys>(s: &S, w: u64, l: u64, i: u64) -> u64 {
     ensure_visible(s, w, l, i, false);
     let ansi = common::ansi(w);
     let mark = window::room_mark(s);
+    // The edit is there before the parent is asked, which may limit it or change its text, and shows after.
+    let r = label_rect(s, w, l, i);
+    let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
+    let text = window::room_text(s, text_of(s, w, l, i, 0), false);
+    // WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, and centred and multiline in icon view.
+    let style = 0x40000000 | 0x800000 | 0x80 | if view(w, l) == 0 { 1 | 4 } else { 0 };
+    let width = if report(w, l) { r.width() } else { let v = r.width() + 40; if v < 80 { 80 } else { v } };
+    let e = window::CreateWindowExW(s, 0, name, text, style, r.l as u64, r.t as u64, width as u64, r.height() as u64, handle(w), 0, peek(w + window::W_INSTANCE), 0).unwrap_or(0);
+    if e == 0 { window::room_back(s, mark); return 0; }
+    let _ = window::SendMessageW(s, e, 0x30, common::font(s, w), 0);
+    poke(l + L_EDIT, e);
+    poke(l + L_EDIT_ITEM, i);
     // LVN_BEGINLABELEDIT with the item: nonzero refuses.
     let nm = common::header(s, w, if ansi { LVN_BEGINLABELEDITA } else { LVN_BEGINLABELEDITW }, 24 + 88);
     let lv = nm + 24;
@@ -1460,21 +1496,17 @@ fn edit_label<S: Sys>(s: &S, w: u64, l: u64, i: u64) -> u64 {
     poke(lv + 24, window::room_text(s, t, ansi));
     poke(lv + 40, if owner_data(w) { 0 } else { peek(item(l, i) + I_PARAM) });
     let refused = common::send_notify(s, w, 0, nm).unwrap_or(0) & 0xFFFFFFFF != 0;
-    if refused { window::room_back(s, mark); return 0; }
-    let r = label_rect(s, w, l, i);
-    let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
-    let text = window::room_text(s, t, false);
-    // WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, and centred and multiline in icon view.
-    let icon_view = view(w, l) == 0;
-    let style = 0x40000000 | 0x10000000 | 0x800000 | 0x80 | if icon_view { 1 | 4 } else { 0 };
-    let width = if report(w, l) { r.width() } else { let v = r.width() + 40; if v < 80 { 80 } else { v } };
-    let e = window::CreateWindowExW(s, 0, name, text, style, r.l as u64, r.t as u64, width as u64, if icon_view { r.height() } else { r.height() } as u64, handle(w), 0, peek(w + window::W_INSTANCE), 0).unwrap_or(0);
     window::room_back(s, mark);
-    if e == 0 { return 0; }
-    let _ = window::SendMessageW(s, e, 0x30, common::font(s, w), 0);
+    // The parent may have ended it as well, or the control.
+    if peek(w + window::W_STATE) != l || peek(l + L_EDIT) != e { return 0; }
+    if refused || record(s, e) == 0 {
+        poke(l + L_EDIT, 0);
+        poke(l + L_EDIT_ITEM, NONE);
+        let _ = window::DestroyWindow(s, e);
+        return 0;
+    }
     let _ = window::SendMessageW(s, e, 0xB1, 0, 0xFFFFFFFFFFFFFFFF);
-    poke(l + L_EDIT, e);
-    poke(l + L_EDIT_ITEM, i);
+    let _ = window::ShowWindow(s, e, 8);
     // The edit's Enter and Esc reach the list by a subclass.
     if let Some(m) = crate::module::loaded(s, crate::own::ascii(s, b"comctl32.dll")) {
         let p = crate::module::own(s, m, b"MastListViewEditProc");
@@ -1510,6 +1542,7 @@ fn end_edit<S: Sys>(s: &S, w: u64, l: u64, keep_it: bool) {
         drop_text(peek(o + I_TEXT));
         let k = crate::own::keep_wide(new_text);
         poke(o + I_TEXT, k.at); poke(o + I_COUNT, k.count);
+        poke(l + L_FOUND_W, 0);
     }
     window::room_back(s, mark);
     let _ = window::DestroyWindow(s, e);
@@ -1558,6 +1591,11 @@ fn toggle_check<S: Sys>(s: &S, w: u64, l: u64, i: u64) {
     let next = if index == 2 { 1 } else { 2 };
     let _ = set_state(s, w, l, i, next << 12, LVIS_STATEIMAGEMASK);
 }
+/// WM_CONTEXTMENU, which goes on to the parent, at the screen point.
+fn ask_for_menu<S: Sys>(s: &S, w: u64, x: i64, y: i64) {
+    let (ox, oy) = window::client_origin(s, w);
+    let _ = window::send(s, w, 0x7B, handle(w), window::pack(x + ox, y + oy));
+}
 fn press<S: Sys>(s: &S, w: u64, l: u64, x: i64, y: i64, right: bool, double: bool) -> Result<(), Fault> {
     let h = handle(w);
     if !focused(l) { let _ = window::SetFocus(s, h)?; }
@@ -1569,6 +1607,7 @@ fn press<S: Sys>(s: &S, w: u64, l: u64, x: i64, y: i64, right: bool, double: boo
         // Blank space: the selection goes, unless a key adds to it.
         if !ctrl && !shift && !right { set_all_states(s, w, l, 0, LVIS_SELECTED); }
         let _ = tell_click(s, w, l, if right { if double { common::NM_RDBLCLK } else { common::NM_RCLICK } } else if double { common::NM_DBLCLK } else { common::NM_CLICK }, NONE, 0, x, y);
+        if right && !double { ask_for_menu(s, w, x, y); }
         return Ok(());
     }
     if double {
@@ -1599,9 +1638,7 @@ fn press<S: Sys>(s: &S, w: u64, l: u64, x: i64, y: i64, right: bool, double: boo
     if right {
         let _ = tell_click(s, w, l, common::NM_RCLICK, i, sub, x, y);
         poke(l + L_DOWN, NONE);
-        // WM_CONTEXTMENU to the parent, at the screen point.
-        let (ox, oy) = window::client_origin(s, w);
-        let _ = window::send(s, w, 0x7B, handle(w), (((x + ox) as u64) & 0xFFFF) | ((((y + oy) as u64) & 0xFFFF) << 16));
+        ask_for_menu(s, w, x, y);
         return Ok(());
     }
     let _ = window::SetCapture(s, h)?;
@@ -1763,6 +1800,8 @@ pub fn proc<S: Sys>(s: &S, hw: u64, m: u64, wp: u64, lp: u64) -> Answer {
             crate::defproc::def(s, hw, m, wp, lp, false)
         }
         0x05 => { update_bars(s, w, l); list_redraw(s, w, l); Ok(0) }
+        // WM_DESTROY: the parent hears of the items for the last time, and may give back what it has for them.
+        0x02 => { if !owner_data(w) && count(l) != 0 { let _ = delete_all(s, w, l); } Ok(0) }
         // WM_STYLECHANGED: the view or the header may have changed.
         0x7D => { update_bars(s, w, l); list_redraw(s, w, l); Ok(0) }
         0x30 => {
@@ -1785,6 +1824,8 @@ pub fn proc<S: Sys>(s: &S, hw: u64, m: u64, wp: u64, lp: u64) -> Answer {
         0x201 => { press(s, w, l, common::x_of(lp), common::y_of(lp), false, false)?; Ok(0) }
         0x203 => { press(s, w, l, common::x_of(lp), common::y_of(lp), false, true)?; Ok(0) }
         0x204 => { press(s, w, l, common::x_of(lp), common::y_of(lp), true, false)?; Ok(0) }
+        // The press has told of the context menu.
+        0x205 => Ok(0),
         0x206 => { press(s, w, l, common::x_of(lp), common::y_of(lp), true, true)?; Ok(0) }
         0x200 => {
             let (x, y) = (common::x_of(lp), common::y_of(lp));

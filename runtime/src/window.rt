@@ -61,6 +61,8 @@ pub const UI_RAW: u64 = 34;
 pub const UI_WINDOW_STYLE: u64 = 35;
 pub const UI_LOOK: u64 = 39;
 const UI_LIMITS: u64 = 64;
+/// How many milliseconds ago somebody last used the Mac's keyboard or mouse.
+const UI_IDLE: u64 = 65;
 // AppKit's events.
 const EV_MOUSE: u64 = 1;
 const EV_KEY: u64 = 2;
@@ -79,6 +81,14 @@ const EV_TRAY: u64 = 14;
 const EV_LAYOUT: u64 = 15;
 const EV_SOON: u64 = 16;
 const EV_VOICE: u64 = 17;
+/// Another program came to the front, or this one did (a: 1), with Caps Lock off or on (b: 0 or 1; else unknown).
+const EV_KEYS: u64 = 18;
+/// The pointer left the window, to b, c on the screen.
+const EV_LEAVE: u64 = 19;
+/// The Mac's displays changed.
+const EV_SCREEN: u64 = 20;
+/// The Mac goes to sleep (a: 4), wakes (0x12), or its power is another (0xA): WM_POWERBROADCAST's own numbers.
+const EV_POWER: u64 = 21;
 /// A drag over a window, from the host to the window's thread: wParam has its event, see `dispatch`.
 pub const DRAG_MESSAGE: u64 = 0x7FFF0002;
 
@@ -245,6 +255,7 @@ const C_EXTRA: u64 = 120;
 /// Which of Mast's own classes, by the B_ numbers, or 0.
 pub const C_BUILTIN: u64 = 128;
 const C_SIZE: u64 = 160;
+const CS_GLOBALCLASS: u64 = 0x4000;
 
 // Mast's own classes and their procedures.
 pub const B_BUTTON: u64 = 1;
@@ -466,7 +477,18 @@ const I_CLICK_AT: u64 = 824;
 const I_CLICK_BUTTON: u64 = 840;
 // The keys as the messages taken so far left them, which GetKeyState gives: Windows' synchronous state.
 const I_SYNC: u64 = 848;
-const I_SIZE: u64 = 1104;
+/// A byte for each key: 1 if it went down since GetAsyncKeyState last looked.
+const I_PRESSED: u64 = 1104;
+/// What TrackMouseEvent asked for I_TRACKED, a handle: TME_HOVER 1, TME_LEAVE 2 and TME_NONCLIENT 0x10; the time that the pointer has to
+/// stay for the first, in milliseconds, and where it was as that time began. And whether the pointer is outside of the program's windows.
+const I_TRACK_HOW: u64 = 1360;
+const I_TRACK_TIME: u64 = 1368;
+const I_TRACK_X: u64 = 1376;
+const I_TRACK_Y: u64 = 1384;
+const I_OUTSIDE: u64 = 1392;
+/// When the program last sent input itself, in milliseconds.
+const I_SENT: u64 = 1400;
+const I_SIZE: u64 = 1408;
 
 pub fn gen_bump<S: Sys>(s: &S) { let sc = screen(s); poke(sc + S_GENERATION, peek(sc + S_GENERATION) + 1); }
 
@@ -495,6 +517,13 @@ pub fn work_area<S: Sys>(s: &S) -> Rect {
     Rect::new(0, peek(sc + S_WORK_TOP) as i64, peek(sc + S_WIDTH) as i64, peek(sc + S_HEIGHT) as i64 - peek(sc + S_WORK_BOTTOM) as i64)
 }
 pub fn set_screen_size(sc: u64, w: u64, h: u64) { poke(sc + S_WIDTH, w); poke(sc + S_HEIGHT, h); poke(sc + S_WORK_TOP, 0); poke(sc + S_WORK_BOTTOM, 0); }
+/// The desktop window is as large as the screen, whose size has changed.
+pub fn screen_changed<S: Sys>(s: &S) {
+    let d = desktop(s);
+    let (w, h) = screen_size(s);
+    poke(d + W_W, w as u64); poke(d + W_H, h as u64); poke(d + W_CR, w as u64); poke(d + W_CB, h as u64);
+    gen_bump(s);
+}
 pub fn title_height<S: Sys>(s: &S) -> i64 { peek(screen(s) + S_TITLE) as i64 }
 pub fn input<S: Sys>(s: &S) -> u64 {
     let i = s.p(INPUT);
@@ -618,8 +647,7 @@ pub fn room<S: Sys>(s: &S, size: u64) -> u64 {
     }
     let used = s.t(UI_ROOM_USED);
     let size = (size + 15) & !15;
-    // Past its end, memory of its own that isn't given back: rare, and better than failing.
-    if used + size > ROOM_SIZE { return crate::heap::allocate(s, s.p(HEAP), size, true); }
+    if used + size > ROOM_SIZE { return room_beside(s, size); }
     s.set_t(UI_ROOM_USED, used + size);
     fill(base + used, 0, size);
     base + used
@@ -629,15 +657,42 @@ pub fn room_low<S: Sys>(s: &S, size: u64) -> u64 {
     if !s.narrow() { return room(s, size); }
     const LOW_SIZE: u64 = 0x20000;
     if s.t(LOW_ROOM) == 0 { s.set_t(LOW_ROOM, crate::heap::allocate(s, s.p(HEAP), LOW_SIZE, true)); }
-    let used = s.t(LOW_ROOM_USED);
+    let used = s.t(LOW_ROOM_USED) & (BESIDE - 1);
     let size = (size + 15) & !15;
-    if used + size > LOW_SIZE { return crate::heap::allocate(s, s.p(HEAP), size, true); }
-    s.set_t(LOW_ROOM_USED, used + size);
+    if used + size > LOW_SIZE { return room_beside(s, size); }
+    s.set_t(LOW_ROOM_USED, s.t(LOW_ROOM_USED) + size);
     fill(s.t(LOW_ROOM) + used, 0, size);
     s.t(LOW_ROOM) + used
 }
+/// LOW_ROOM_USED counts in units of this how many pieces of memory the thread has beside its room, up to 4095.
+const BESIDE: u64 = 1 << 20;
+/// What doesn't fit has memory of its own, which goes with the rest at `room_back`: a list of it is in the thread's queue.
+#[inline(never)]
+fn room_beside<S: Sys>(s: &S, size: u64) -> u64 {
+    let at = crate::heap::allocate(s, s.p(HEAP), size, true);
+    if at == 0 || s.t(LOW_ROOM_USED) >> 20 == 4095 { return at; }
+    let q = queue_of(s.thread());
+    let e = keep(16);
+    poke(e, peek(q + crate::user::Q_BESIDE));
+    poke(e + 8, at);
+    poke(q + crate::user::Q_BESIDE, e);
+    s.set_t(LOW_ROOM_USED, s.t(LOW_ROOM_USED) + BESIDE);
+    at
+}
 pub fn room_mark<S: Sys>(s: &S) -> u64 { s.t(UI_ROOM_USED) | s.t(LOW_ROOM_USED) << 32 }
-pub fn room_back<S: Sys>(s: &S, mark: u64) { s.set_t(UI_ROOM_USED, mark & 0xFFFFFFFF); s.set_t(LOW_ROOM_USED, mark >> 32); }
+pub fn room_back<S: Sys>(s: &S, mark: u64) {
+    let mut beside = s.t(LOW_ROOM_USED) >> 20;
+    while beside > mark >> 52 {
+        let q = queue_of(s.thread());
+        let e = peek(q + crate::user::Q_BESIDE);
+        poke(q + crate::user::Q_BESIDE, peek(e));
+        crate::heap::free(s, s.p(HEAP), peek(e + 8));
+        give_back(e);
+        beside -= 1;
+    }
+    s.set_t(UI_ROOM_USED, mark & 0xFFFFFFFF);
+    s.set_t(LOW_ROOM_USED, mark >> 32);
+}
 /// Text into the guest's memory, ended by a zero: UTF-16, or the ANSI code page's if `narrow`.
 pub fn room_text<S: Sys>(s: &S, w: Wide, narrow: bool) -> u64 {
     if narrow {
@@ -661,24 +716,44 @@ fn class_name<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<Wide, Fault> {
     if at >> 16 == 0 { return Ok(Wide { at: at, count: 0xFFFFFFFF }); }
     if narrow { crate::k_base::narrow_in(s, at) } else { s.wide(at) }
 }
-fn find_class<S: Sys>(s: &S, name: Wide) -> u64 {
-    let c = find_class_once(s, name);
+/// The class of this name that a module means: its own, then one for all modules, then Mast's. Several modules may each have one of the
+/// same name.
+fn find_class<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
+    let c = find_class_once(s, name, instance);
     if c != 0 { return c; }
     // comctl32's classes are there once it is loaded.
-    if crate::common::register_if_loaded(s) { return find_class_once(s, name); }
-    if crate::rich::register_if_loaded(s) { return find_class(s, name); }
-    if name.count != 0xFFFFFFFF && crate::common::load_for(s, name) { return find_class_once(s, name); }
+    if crate::common::register_if_loaded(s) { return find_class_once(s, name, instance); }
+    if crate::rich::register_if_loaded(s) { return find_class(s, name, instance); }
+    if name.count != 0xFFFFFFFF && crate::common::load_for(s, name) { return find_class_once(s, name, instance); }
     0
 }
-fn find_class_once<S: Sys>(s: &S, name: Wide) -> u64 {
+/// The same, and if there is none any module's, for programs that name another module than the one that registered the class.
+fn find_any_class<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
+    let c = find_class(s, name, instance);
+    if c != 0 { return c; }
+    let mut c = s.p(CLASSES);
+    while c != 0 && !named(c, name) { c = peek(c + C_NEXT); }
+    c
+}
+fn named(c: u64, name: Wide) -> bool {
+    if name.count == 0xFFFFFFFF { peek(c + C_ATOM) == name.at & 0xFFFF } else { crate::text::same(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }, name) }
+}
+/// A class's module: none is the program itself.
+fn class_module<S: Sys>(s: &S, instance: u64) -> u64 { if instance == 0 { crate::module::image(crate::module::nth(s, 0)).base } else { instance } }
+fn find_class_once<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
     ready(s);
+    let instance = class_module(s, instance);
+    let (mut all, mut own) = (0u64, 0u64);
     let mut c = s.p(CLASSES);
     while c != 0 {
-        if name.count == 0xFFFFFFFF { if peek(c + C_ATOM) == name.at & 0xFFFF { return c; } }
-        else if crate::text::same(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }, name) { return c; }
+        if named(c, name) {
+            if peek(c + C_BUILTIN) != 0 { if own == 0 { own = c; } }
+            else if peek(c + C_STYLE) & CS_GLOBALCLASS != 0 { if all == 0 { all = c; } }
+            else if class_module(s, peek(c + C_INSTANCE)) == instance { return c; }
+        }
         c = peek(c + C_NEXT);
     }
-    0
+    if all != 0 { all } else { own }
 }
 pub fn class_by_builtin<S: Sys>(s: &S, kind: u64) -> u64 {
     let mut c = s.p(CLASSES);
@@ -757,21 +832,31 @@ fn register<S: Sys>(s: &S, at: u64, ex: bool, narrow: bool) -> Answer {
     let name_at = s.r64(base + 64)?;
     let name = class_name(s, name_at, narrow)?;
     if name.count == 0xFFFFFFFF || name.count == 0 { return crate::k_base::fail(s, 87); }
-    let existing = find_class(s, name);
-    if existing != 0 && peek(existing + C_BUILTIN) == 0 { return crate::k_base::fail(s, 1410); }
+    let instance = s.r64(base + 24)?;
+    let global = style & CS_GLOBALCLASS;
+    // Classes of one name have one atom.
+    let (mut x, mut atom) = (if find_any_class(s, name, instance) != 0 { s.p(CLASSES) } else { 0 }, 0u64);
+    while x != 0 {
+        if named(x, name) {
+            if peek(x + C_BUILTIN) == 0 && peek(x + C_STYLE) & CS_GLOBALCLASS == global && (global != 0 || class_module(s, peek(x + C_INSTANCE)) == class_module(s, instance)) {
+                return crate::k_base::fail(s, 1410);
+            }
+            atom = peek(x + C_ATOM);
+        }
+        x = peek(x + C_NEXT);
+    }
     let c = keep(C_SIZE);
     let kept = keep_wide(name);
     poke(c + C_NAME, kept.at);
     poke(c + C_NAME_COUNT, kept.count);
-    let atom = peek(screen(s) + S_ATOM);
-    poke(screen(s) + S_ATOM, atom + 1);
+    if atom == 0 { atom = peek(screen(s) + S_ATOM); poke(screen(s) + S_ATOM, atom + 1); }
     poke(c + C_ATOM, atom);
     poke(c + C_STYLE, style);
     poke(c + C_PROC, proc);
     poke(c + C_UNICODE, if narrow { 0 } else { 1 });
     poke(c + C_CLS_EXTRA, s.r32(base + 16)?);
     poke(c + C_WND_EXTRA, s.r32(base + 20)?);
-    poke(c + C_INSTANCE, s.r64(base + 24)?);
+    poke(c + C_INSTANCE, instance);
     poke(c + C_ICON, s.r64(base + 32)?);
     poke(c + C_CURSOR, s.r64(base + 40)?);
     poke(c + C_BRUSH, s.r64(base + 48)?);
@@ -788,9 +873,10 @@ pub fn RegisterClassW<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, false,
 pub fn RegisterClassA<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, false, true) }
 pub fn RegisterClassExW<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, true, false) }
 pub fn RegisterClassExA<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, true, true) }
-fn unregister<S: Sys>(s: &S, at: u64, narrow: bool) -> Answer {
+fn unregister<S: Sys>(s: &S, at: u64, instance: u64, narrow: bool) -> Answer {
     let name = class_name(s, at, narrow)?;
-    let c = find_class(s, name);
+    // Another module's class isn't taken away by one that names itself.
+    let c = if instance == 0 { find_any_class(s, name, 0) } else { find_class(s, name, instance) };
     if c == 0 || peek(c + C_BUILTIN) != 0 { return crate::k_base::fail(s, 1411); }
     let mut link = 0u64;
     let mut x = s.p(CLASSES);
@@ -798,11 +884,11 @@ fn unregister<S: Sys>(s: &S, at: u64, narrow: bool) -> Answer {
     if link == 0 { s.set_p(CLASSES, peek(c + C_NEXT)); } else { poke(link + C_NEXT, peek(c + C_NEXT)); }
     Ok(1)
 }
-pub fn UnregisterClassW<S: Sys>(s: &S, at: u64, _instance: u64) -> Answer { unregister(s, at, false) }
-pub fn UnregisterClassA<S: Sys>(s: &S, at: u64, _instance: u64) -> Answer { unregister(s, at, true) }
-fn class_info<S: Sys>(s: &S, at: u64, to: u64, ex: bool, narrow: bool) -> Answer {
+pub fn UnregisterClassW<S: Sys>(s: &S, at: u64, instance: u64) -> Answer { unregister(s, at, instance, false) }
+pub fn UnregisterClassA<S: Sys>(s: &S, at: u64, instance: u64) -> Answer { unregister(s, at, instance, true) }
+fn class_info<S: Sys>(s: &S, instance: u64, at: u64, to: u64, ex: bool, narrow: bool) -> Answer {
     let name = class_name(s, at, narrow)?;
-    let c = find_class(s, name);
+    let c = if instance == 0 { find_any_class(s, name, 0) } else { find_class(s, name, instance) };
     if c == 0 { return crate::k_base::fail(s, 1411); }
     // See register: only the style's place differs. WNDCLASS's padding after it is cleared.
     let base = to;
@@ -819,10 +905,10 @@ fn class_info<S: Sys>(s: &S, at: u64, to: u64, ex: bool, narrow: bool) -> Answer
     if ex { s.w64(base + 72, peek(c + C_ICON_SMALL))?; }
     Ok(peek(c + C_ATOM))
 }
-pub fn GetClassInfoW<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, false, false) }
-pub fn GetClassInfoA<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, false, true) }
-pub fn GetClassInfoExW<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, true, false) }
-pub fn GetClassInfoExA<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, true, true) }
+pub fn GetClassInfoW<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, false, false) }
+pub fn GetClassInfoA<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, false, true) }
+pub fn GetClassInfoExW<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, true, false) }
+pub fn GetClassInfoExA<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, true, true) }
 fn class_long<S: Sys>(s: &S, h: u64, index: u64, value: u64, set: bool) -> Answer {
     let w = if set { record(s, h) } else { any(s, h) };
     if w == 0 { return crate::k_base::fail(s, 1400); }
@@ -956,11 +1042,16 @@ fn narrow_class_of<S: Sys>(s: &S, w: u64) -> u64 {
 }
 fn class_named(c: u64) -> u64 { crate::narrow::class_number(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }) }
 pub fn narrow_class<S: Sys>(s: &S, h: u64) -> u64 { let w = record(s, h); if w == 0 { 0 } else { narrow_class_of(s, w) } }
+const WM_SETTINGCHANGE: u64 = 0x1A;
+const EM_GETLINE: u64 = 0xC4;
+const LB_DIR: u64 = 0x18D;
+const LB_ADDFILE: u64 = 0x196;
+const CB_DIR: u64 = 0x145;
 fn converts(message: u64) -> bool {
     let m = message & 0xFFFFFFFF;
-    m == WM_SETTEXT || m == WM_GETTEXT || m == WM_CHAR || m == WM_SYSCHAR || m == WM_DEADCHAR || m == WM_NCCREATE || m == WM_CREATE
+    m == WM_SETTEXT || m == WM_GETTEXT || m == WM_SETTINGCHANGE || m == WM_CHAR || m == WM_SYSCHAR || m == WM_DEADCHAR || m == WM_NCCREATE || m == WM_CREATE
         || m == 0xC2 || m == 0x180 || m == 0x181 || m == 0x18F || m == 0x1A2 || m == 0x18C || m == 0x189
-        || m == 0x143 || m == 0x14A || m == 0x14C || m == 0x158 || m == 0x14D || m == 0x148
+        || m == 0x143 || m == 0x14A || m == 0x14C || m == 0x158 || m == 0x14D || m == 0x148 || m == EM_GETLINE || m == LB_DIR || m == LB_ADDFILE || m == CB_DIR
 }
 /// Whether a list box's or combo box's items are text, which their messages convert.
 fn items_are_text(w: u64, message: u64) -> bool {
@@ -1005,8 +1096,23 @@ fn convert_call<S: Sys>(s: &S, w: u64, h: u64, proc: u64, message: u64, wp: u64,
         // LB_GETTEXT and CB_GETLBTEXT: the buffer is as long as GETTEXTLEN said.
         return give_text(s, lp, text.count * 2 + 2, text, !unicode);
     }
+    if m == EM_GETLINE {
+        // A rich edit control knows which kind its caller wants.
+        if lp == 0 || builtin_proc(s, proc) >= crate::rich::B_RICH10 { return call_direct(s, w, h, proc, message, wp, lp); }
+        // The buffer begins with how many characters it has room for, and gets no zero at the end.
+        let units = s.r16(lp)?;
+        let b = room_low(s, 4 * units + 4);
+        poke16(b, if unicode && units < 0x8000 { 2 * units } else { units });
+        let n = call_direct(s, w, h, proc, message, wp, b)?;
+        if n == 0 || n > 2 * units { return Ok(0); }
+        let (at, got) = if unicode { let (x, _) = crate::text::widen(s, crate::text::ANSI, b, n); (x.at, x.count) } else { let (at, k, _) = crate::text::narrow(s, crate::text::ANSI, Wide { at: b, count: n }, 63); (at, k) };
+        let got = if got > units { units } else { got };
+        s.give(lp, at, if unicode { 2 * got } else { got })?;
+        return Ok(got);
+    }
     // The rest pass text in lParam.
-    if (m >= 0x180 && m < 0x1C0) || (m >= 0x140 && m < 0x170) {
+    if m == LB_DIR || m == LB_ADDFILE || m == CB_DIR {}
+    else if (m >= 0x180 && m < 0x1C0) || (m >= 0x140 && m < 0x170) {
         if !items_are_text(w, m) { return call_direct(s, w, h, proc, message, wp, lp); }
     }
     if lp == 0 { return call_direct(s, w, h, proc, message, wp, lp); }
@@ -1077,7 +1183,11 @@ pub const SM_ABANDONED: u64 = 72;
 pub const SM_HOST: u64 = 80;
 pub const SM_TOKEN: u64 = 88;
 pub const SM_MORE: u64 = 96;
-pub const SM_SIZE: u64 = 104;
+/// How it was sent, as InSendMessageEx says it: ISMEX_SEND 1 or ISMEX_NOTIFY 2, for which nobody waits.
+pub const SM_KIND: u64 = 104;
+/// A copy of its text in the program's heap, or 0.
+const SM_COPY: u64 = 112;
+pub const SM_SIZE: u64 = 120;
 
 /// A window's record isn't needed any more by a call or a message. That of a destroyed one goes with the last.
 fn less_busy(w: u64) {
@@ -1092,6 +1202,7 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
     poke(m + SM_W, wp);
     poke(m + SM_L, lp);
     poke(m + SM_UNICODE, if unicode { 1 } else { 0 });
+    poke(m + SM_KIND, 1);
     let e = crate::object::new(crate::object::EVENT);
     poke(e + crate::object::LIMIT, 1);
     poke(e + crate::object::COUNT, 1);
@@ -1104,8 +1215,9 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
     let limited = time & 0xFFFFFFFF != 0xFFFFFFFF;
     let until = s.ticks() + 10000 * (time & 0xFFFFFFFF);
     let mut late = false;
+    let mut fault = Ok(());
     while peek(m + SM_DONE) == 0 {
-        serve_sent(s, own)?;
+        if let Err(f) = serve_sent(s, own) { if peek(m + SM_DONE) == 0 { poke(m + SM_ABANDONED, 1); } fault = Err(f); break; }
         if peek(m + SM_DONE) != 0 { break; }
         let oe = peek(own + crate::user::Q_EVENT);
         if peek(own + crate::user::Q_SENT) == 0 { poke(oe + crate::object::SIGNAL, 0); }
@@ -1114,14 +1226,40 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
         let now = s.ticks();
         if limited && now >= until { poke(m + SM_ABANDONED, 1); late = true; break; }
         let units = if limited && until - now < 50000000 { until - now } else { 50000000 };
-        let r = crate::sync::wait(s, list, 2, false, units, false)?;
+        let r = match crate::sync::wait(s, list, 2, false, units, false) { Ok(r) => r, Err(f) => { if peek(m + SM_DONE) == 0 { poke(m + SM_ABANDONED, 1); } fault = Err(f); break; } };
         // A window whose thread is gone answers 0.
         if r == 0x102 && (peek(w + W_FLAGS) & F_DESTROYED != 0 || !crate::user::thread_alive(s, peek(w + W_THREAD))) { poke(m + SM_ABANDONED, 1); break; }
     }
     give_back(list);
     let r = peek(m + SM_RESULT);
     if peek(m + SM_ABANDONED) == 0 { give_back(m); }
+    // One that was abandoned doesn't touch the event any more, see `serve_sent`.
+    crate::object::release(s, e);
+    fault?;
     Ok(if late { None } else { Some(r) })
+}
+/// Sends to a window of another thread without waiting for it. The text of WM_WININICHANGE is copied, as the caller may give
+/// its own back at once.
+fn send_away<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Result<(), Fault> {
+    let mut copied = 0u64;
+    if message & 0xFFFFFFFF == 0x1A && lp != 0 {
+        let size = if unicode { 2 * s.length(lp, 2)? + 2 } else { s.length(lp, 1)? + 1 };
+        let from = s.span(lp, size, READ)?;
+        copied = crate::heap::allocate(s, s.p(HEAP), size, true);
+        if copied == 0 { return Ok(()); }
+        copy(copied, from, size);
+    }
+    let m = keep(SM_SIZE);
+    poke(m + SM_WINDOW, w);
+    poke(m + SM_MESSAGE, message);
+    poke(m + SM_W, wp);
+    poke(m + SM_L, if copied != 0 { copied } else { lp });
+    poke(m + SM_UNICODE, if unicode { 1 } else { 0 });
+    poke(m + SM_KIND, 2);
+    poke(m + SM_COPY, copied);
+    poke(m + SM_ABANDONED, 1);
+    put_sent(s, m);
+    Ok(())
 }
 /// Has a window's thread describe what is in the window, see `voice`: 1 once it did.
 pub fn send_voice<S: Sys>(s: &S, w: u64, v: u64, time: u64) -> Answer { Ok(send_across(s, w, crate::voice::VOICE_MESSAGE, v, 0, true, time)?.unwrap_or(0)) }
@@ -1180,27 +1318,55 @@ pub fn serve_sent<S: Sys>(s: &S, q: u64) -> Result<(), Fault> {
         if m == 0 { return Ok(()); }
         poke(q + crate::user::Q_SENT, peek(m + SM_NEXT));
         let w = peek(m + SM_WINDOW);
-        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); less_busy(w); r?; continue; }
+        let before = peek(q + crate::user::Q_SERVING);
+        poke(q + crate::user::Q_SERVING, m);
+        // A thread may stay in one GetMessage and serve thousands: what each takes for a while goes with it.
+        let mark = s.t(crate::own::SCRATCH);
+        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); s.set_t(crate::own::SCRATCH, mark); poke(q + crate::user::Q_SERVING, before); less_busy(w); r?; continue; }
         let voice = peek(m + SM_MESSAGE) == crate::voice::VOICE_MESSAGE;
-        let r = if voice { crate::voice::serve(s, m, w); 1 } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { 0 } else {
-            hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)?
+        let r = if voice { crate::voice::serve(s, m, w); Ok(1) } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { Ok(0) } else {
+            hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)
         };
+        s.set_t(crate::own::SCRATCH, mark);
+        let answered = replied(q, m);
+        poke(q + crate::user::Q_SERVING, before);
         less_busy(w);
-        if peek(m + SM_ABANDONED) != 0 { give_back(m); continue; }
-        poke(m + SM_RESULT, r);
-        poke(m + SM_DONE, 1);
-        let e = peek(m + SM_EVENT);
-        poke(e + crate::object::SIGNAL, 1);
-        crate::sync::signal(s, e);
+        // After ReplyMessage the record is the sender's, which may be done with it.
+        if !answered { answer(s, m, match r { Ok(v) => v, Err(_) => 0 }); }
+        r?;
     }
+}
+/// Whether ReplyMessage has answered the message that a thread is in.
+pub fn replied(q: u64, m: u64) -> bool { peek(q + crate::user::Q_SERVING) != m }
+/// Gives a sent message its answer, and lets the sender go on. Nobody waits for one that was abandoned.
+fn answer<S: Sys>(s: &S, m: u64, r: u64) {
+    if peek(m + SM_ABANDONED) != 0 {
+        if peek(m + SM_COPY) != 0 { let _ = crate::heap::free(s, s.p(HEAP), peek(m + SM_COPY)); }
+        give_back(m);
+        return;
+    }
+    poke(m + SM_RESULT, r);
+    poke(m + SM_DONE, 1);
+    let e = peek(m + SM_EVENT);
+    poke(e + crate::object::SIGNAL, 1);
+    crate::sync::signal(s, e);
+}
+/// The top-level windows of the session by their handles, in memory of its own that ends with a 0. Programs are called for each, and
+/// those destroy windows: a record from before the call may be gone.
+pub fn all_handles<S: Sys>(s: &S) -> u64 {
+    let list = crate::foreign::below(s, desktop(s));
+    let mut i = 0u64;
+    while peek(list + 8 * i) != 0 { poke(list + 8 * i, handle(peek(list + 8 * i))); i += 1; }
+    list
 }
 
 fn send_message<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
     if h & 0xFFFFFFFF == HWND_BROADCAST {
-        let list = crate::foreign::below(s, desktop(s));
-        let mut i = 0u64;
-        while peek(list + 8 * i) != 0 { let _ = send_as(s, peek(list + 8 * i), message, wp, lp, unicode)?; i += 1; }
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(0));
+        while peek(list + 8 * i) != 0 && r.is_ok() { let w = any(s, peek(list + 8 * i)); if w != 0 { r = send_as(s, w, message, wp, lp, unicode); } i += 1; }
         give_back(list);
+        r?;
         return Ok(1);
     }
     let w = any(s, h);
@@ -1218,10 +1384,11 @@ fn send_timed<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bo
         send_across(s, w, message, wp, lp, unicode, time)
     };
     if h & 0xFFFFFFFF == HWND_BROADCAST {
-        let list = crate::foreign::below(s, desktop(s));
-        let mut i = 0u64;
-        while peek(list + 8 * i) != 0 { let _ = one(peek(list + 8 * i))?; i += 1; }
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(None));
+        while peek(list + 8 * i) != 0 && r.is_ok() { let w = any(s, peek(list + 8 * i)); if w != 0 { r = one(w); } i += 1; }
         give_back(list);
+        r?;
         s.wantp(result, 1)?;
         return Ok(1);
     }
@@ -1242,18 +1409,53 @@ pub fn SendMessageTimeoutA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64
     if crate::foreign::is(w) { return crate::foreign::send_for(s, w, message, wp, lp, false, flags, time, result); }
     send_timed(s, h, message, wp, lp, false, time, result)
 }
-/// SendNotifyMessage: as SendMessage on the window's thread; to another thread it is posted, without waiting.
-pub fn SendNotifyMessageW<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
-    let w = if h & 0xFFFFFFFF == HWND_BROADCAST { 0 } else { any(s, h) };
-    if crate::foreign::is(w) { return crate::foreign::notify(s, w, message, wp, lp, true); }
-    if w != 0 && peek(w + W_THREAD) != s.thread() { return PostMessageW(s, h, message, wp, lp); }
-    let _ = send_message(s, h, message, wp, lp, true)?;
+/// SendNotifyMessage: as SendMessage on the window's thread; to another thread the message is sent, and nobody waits for it.
+fn send_notify<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
+    if h & 0xFFFFFFFF == HWND_BROADCAST {
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(1));
+        while peek(list + 8 * i) != 0 && r.is_ok() {
+            let w = any(s, peek(list + 8 * i));
+            i += 1;
+            if w == 0 { continue; }
+            // Text for another process goes by a message that is waited for, but not long: that process may look for none.
+            r = if crate::foreign::is(w) && message & 0xFFFFFFFF == 0x1A && lp != 0 { match crate::foreign::send_in(s, w, message, wp, lp, unicode, 100, false) { Ok(_) => Ok(1), Err(e) => Err(e) } }
+                else { notify_one(s, w, message, wp, lp, unicode) };
+        }
+        give_back(list);
+        r?;
+        return Ok(1);
+    }
+    let w = any(s, h);
+    if w == 0 { return crate::k_base::fail(s, 1400); }
+    notify_one(s, w, message, wp, lp, unicode)
+}
+fn notify_one<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
+    if crate::foreign::is(w) { return crate::foreign::notify(s, w, message, wp, lp, unicode); }
+    let t = peek(w + W_THREAD);
+    if t != 0 && t != s.thread() && peek(w + W_FLAGS) & (F_DESTROYED | F_MUTE) == 0 { send_away(s, w, message, wp, lp, unicode)?; } else { let _ = send_as(s, w, message, wp, lp, unicode)?; }
     Ok(1)
 }
-pub fn SendNotifyMessageA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { SendNotifyMessageW(s, h, message, wp, lp) }
-pub fn InSendMessage<S: Sys>(_s: &S) -> Answer { Ok(0) }
-pub fn InSendMessageEx<S: Sys>(_s: &S, _reserved: u64) -> Answer { Ok(0) }
-pub fn ReplyMessage<S: Sys>(_s: &S, _result: u64) -> Answer { Ok(0) }
+pub fn SendNotifyMessageW<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { send_notify(s, h, message, wp, lp, true) }
+pub fn SendNotifyMessageA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { send_notify(s, h, message, wp, lp, false) }
+/// InSendMessage: whether the thread is in a message that another one sent.
+pub fn InSendMessage<S: Sys>(s: &S) -> Answer { Ok(if InSendMessageEx(s, 0)? != 0 { 1 } else { 0 }) }
+/// InSendMessageEx: how it was sent, and ISMEX_REPLIED 8 once ReplyMessage has answered it.
+pub fn InSendMessageEx<S: Sys>(s: &S, _reserved: u64) -> Answer {
+    let m = peek(queue_of(s.thread()) + crate::user::Q_SERVING);
+    Ok(if m < 16 { m } else { peek(m + SM_KIND) })
+}
+/// ReplyMessage: the sender of the message that the thread is in goes on with this answer, while the procedure does more.
+pub fn ReplyMessage<S: Sys>(s: &S, result: u64) -> Answer {
+    let q = queue_of(s.thread());
+    let m = peek(q + crate::user::Q_SERVING);
+    if m < 16 { return Ok(if m != 0 { 1 } else { 0 }); }
+    // One that nobody waits for stays as it is until the procedure is done.
+    if peek(m + SM_ABANDONED) != 0 || peek(m + SM_KIND) != 1 { return Ok(1); }
+    poke(q + crate::user::Q_SERVING, 1 | 8);
+    if peek(m + SM_HOST) != 0 { crate::foreign::replied(s, m, result); } else { answer(s, m, result); }
+    Ok(1)
+}
 
 pub fn post<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64) {
     if crate::foreign::is(w) { let _ = crate::foreign::post(s, w, message, wp, lp); return; }
@@ -1398,7 +1600,7 @@ fn create<S: Sys>(s: &S, exstyle: u64, class_at: u64, name_at: u64, style: u64, 
                   parent_h: u64, menu: u64, instance: u64, param: u64, narrow: bool) -> Answer {
     ready(s);
     let cname = class_name(s, class_at, narrow)?;
-    let c = find_class(s, cname);
+    let c = find_any_class(s, cname, instance);
     if c == 0 { return crate::k_base::fail(s, 1407); }
     let (exstyle, mut style) = (exstyle & 0xFFFFFFFF, style & 0xFFFFFFFF);
     let mut parent = 0u64;
@@ -2485,7 +2687,7 @@ fn find<S: Sys>(s: &S, parent: u64, after: u64, class_at: u64, title_at: u64, na
     let mut known = true;
     if class_at != 0 {
         class = class_name(s, class_at, narrow)?;
-        let c = find_class(s, class);
+        let c = find_any_class(s, class, 0);
         known = c != 0;
         if class.count == 0xFFFFFFFF { if !known { return crate::k_base::fail(s, 1407); } class = Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }; }
     }
@@ -2817,27 +3019,33 @@ pub fn set_active<S: Sys>(s: &S, w: u64) -> Answer {
     s.set_p(ACTIVE, w);
     crate::foreign::active(s, if w != 0 { w } else { old }, w != 0);
     crate::bridge::windows_changed(s);
-    if old != 0 && record(s, handle(old)) != 0 {
-        let _ = send(s, old, WM_NCACTIVATE, 0, handle(w))?;
-        let _ = send(s, old, WM_ACTIVATE, 0, handle(w))?;
+    // Each procedure that is called may destroy either window, as menus and tips that programs make themselves do.
+    let (h, was) = (handle(w), handle(old));
+    let there = |h: u64, w: u64| -> bool { h != 0 && record(s, h) == w };
+    if there(was, old) {
+        let _ = send(s, old, WM_NCACTIVATE, 0, h)?;
+        if there(was, old) { let _ = send(s, old, WM_ACTIVATE, 0, h)?; }
         let f = s.p(FOCUS);
-        if f != 0 && top_of(s, f) == old { blur(s, f)?; }
+        if there(was, old) && f != 0 && top_of(s, f) == old { blur(s, f)?; }
     }
-    if w == 0 { return Ok(handle(old)); }
+    if !there(h, w) { return Ok(was); }
     let sc = screen(s);
     if peek(sc + S_ACTIVE_APP) == 0 {
         poke(sc + S_ACTIVE_APP, 1);
         let _ = send(s, w, WM_ACTIVATEAPP, 1, 0)?;
+        if !there(h, w) { return Ok(was); }
     }
-    let _ = send(s, w, WM_NCACTIVATE, 1, handle(old))?;
+    let _ = send(s, w, WM_NCACTIVATE, 1, was)?;
+    if !there(h, w) { return Ok(was); }
     let minimized = if peek(w + W_STYLE) & WS_MINIMIZE != 0 { 1u64 << 16 } else { 0 };
-    let _ = send(s, w, WM_ACTIVATE, 1 | minimized, handle(old))?;
-    if minimized == 0 && s.p(ACTIVE) == w && record(s, handle(w)) == w { focus_inside(s, w)?; }
+    let _ = send(s, w, WM_ACTIVATE, 1 | minimized, was)?;
+    if minimized == 0 && s.p(ACTIVE) == w && there(h, w) { focus_inside(s, w)?; }
+    if !there(h, w) { return Ok(was); }
     let slot = peek(w + W_SLOT);
     if slot != 0 { s.ui(UI_ACTIVATE, slot, 0, 0, 0, 0, 0); }
     shell_hook(s, w, 4)?;
-    crate::winevents::tell(s, crate::winevents::FOREGROUND, handle(w), 0, 0)?;
-    Ok(handle(old))
+    crate::winevents::tell(s, crate::winevents::FOREGROUND, h, 0, 0)?;
+    Ok(was)
 }
 pub fn SetActiveWindow<S: Sys>(s: &S, h: u64) -> Answer {
     let w = record(s, h);
@@ -2872,6 +3080,7 @@ pub fn ReleaseCapture<S: Sys>(s: &S) -> Answer {
     let old = s.p(CAPTURE);
     s.set_p(CAPTURE, 0);
     if old != 0 { let _ = send(s, old, WM_CAPTURECHANGED, 0, 0)?; }
+    if peek(input(s) + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
     Ok(1)
 }
 pub fn GetCapture<S: Sys>(s: &S) -> Answer { Ok(handle(s.p(CAPTURE))) }
@@ -2902,7 +3111,10 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
     let q = queue_of(s.thread());
     let filter = if h == 0 || h & 0xFFFFFFFF == 0xFFFFFFFF { 0 } else { record(s, h) };
     let window_filter = if h & 0xFFFFFFFF == 0xFFFFFFFF { 0xFFFFFFFFFFFFFFFF } else { h };
+    let mark = s.t(crate::own::SCRATCH);
     loop {
+        // What a round took for a while goes with it: a thread may be in here for as long as the program runs.
+        s.set_t(crate::own::SCRATCH, mark);
         serve_sent(s, q)?;
         crate::winevents::serve(s)?;
         pending(s)?;
@@ -2919,6 +3131,7 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
         }
         if fits(WM_TIMER) {
             if let Some((w, id, proc)) = crate::timers::due(s, filter, remove) {
+                if id == crate::timers::HOVER { hovered(s, w); continue; }
                 give_message(s, to, handle(w), WM_TIMER, id, proc)?;
                 return Ok(true);
             }
@@ -2979,11 +3192,28 @@ pub fn present_now_and_then<S: Sys>(s: &S) {
     if s.ticks() - peek(screen(s) + S_LAST_PRESENT) > 160000 { present(s); }
 }
 
-/// AppKit's changes to this thread's top-level windows: moves, sizes, activation, minimizing.
-fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
-    let mut t = peek(desktop(s) + W_CHILD);
-    while t != 0 {
-        let next_window = peek(t + W_NEXT);
+/// Whether AppKit has changed any of this thread's top-level windows and the program hasn't heard of it.
+pub fn any_pending<S: Sys>(s: &S) -> bool {
+    if s.p(SCREEN) == 0 { return false; }
+    let mut t = peek(peek(s.p(SCREEN) + S_DESKTOP) + W_CHILD);
+    while t != 0 { if peek(t + W_FLAGS) & F_PENDING != 0 && peek(t + W_THREAD) == s.thread() { return true; } t = peek(t + W_NEXT); }
+    false
+}
+/// AppKit's changes to this thread's top-level windows: moves, sizes, activation, minimizing. The program hears of each, and may
+/// destroy any window then.
+pub fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
+    if !any_pending(s) { return Ok(()); }
+    let list = top_levels(s);
+    let mut n = 0u64;
+    while peek(list + 8 * n) != 0 { poke(list + 8 * n, handle(peek(list + 8 * n))); n += 1; }
+    let (mut i, mut r) = (0u64, Ok(()));
+    while i < n && r.is_ok() { r = pending_of(s, peek(list + 8 * i)); i += 1; }
+    give_back(list);
+    r
+}
+fn pending_of<S: Sys>(s: &S, h: u64) -> Result<(), Fault> {
+        let t = record(s, h);
+        if t == 0 { return Ok(()); }
         let f = peek(t + W_FLAGS);
         if f & F_PENDING != 0 && peek(t + W_THREAD) == s.thread() {
             poke(t + W_FLAGS, f & !F_PENDING);
@@ -2993,46 +3223,53 @@ fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
                 let (x, y, ww, wh) = (peek(t + W_HOST_X) as i64, peek(t + W_HOST_Y) as i64 - ti, peek(t + W_HOST_W) as i64, peek(t + W_HOST_H) as i64 + ti);
                 let flags = SWP_NOZORDER | SWP_NOACTIVATE | if f & F_SIZE == 0 { SWP_NOSIZE } else { 0 } | if f & F_MOVE == 0 { SWP_NOMOVE } else { 0 };
                 set_pos(s, t, 0, x, y, ww, wh, flags, true)?;
-                if f & F_SIZE != 0 { crate::paint::update_now(s, t)?; }
+                if record(s, h) == 0 { return Ok(()); }
+                if f & F_SIZE != 0 { crate::paint::update_now(s, t)?; if record(s, h) == 0 { return Ok(()); } }
             }
             if f & F_MINIMIZE != 0 {
                 poke(t + W_STYLE, peek(t + W_STYLE) | WS_MINIMIZE);
                 poke(t + W_FLAGS, peek(t + W_FLAGS) | F_MINIMIZED);
                 crate::foreign::publish(s, t);
-                if f & F_MINIMIZED == 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_START, handle(t), 0, 0)?; }
+                if f & F_MINIMIZED == 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_START, h, 0, 0)?; }
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_SIZE, 1, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
             }
             if f & F_RESTORE != 0 {
                 poke(t + W_STYLE, peek(t + W_STYLE) & !WS_MINIMIZE);
                 poke(t + W_FLAGS, peek(t + W_FLAGS) & !F_MINIMIZED);
                 crate::foreign::publish(s, t);
-                if f & F_MINIMIZED != 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_END, handle(t), 0, 0)?; }
+                if f & F_MINIMIZED != 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_END, h, 0, 0)?; }
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_SIZE, 0, client_size_lparam(t))?;
+                if record(s, h) == 0 { return Ok(()); }
                 crate::paint::invalidate_all(s, t, true);
             }
-            if f & F_ACTIVATE != 0 && record(s, handle(t)) != 0 {
+            if f & F_ACTIVATE != 0 {
                 set_active(s, t)?;
+                if record(s, h) == 0 { return Ok(()); }
             }
             if f & F_DEACTIVATE != 0 && s.p(ACTIVE) == t {
                 crate::icons::unclip(s);
                 // Another of this process's windows may be the one that became active.
                 let _ = send(s, t, WM_NCACTIVATE, 0, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_ACTIVATE, 0, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
                 let fo = s.p(FOCUS);
                 if fo != 0 && top_of(s, fo) == t { blur(s, fo)?; }
-                s.set_p(ACTIVE, 0);
+                if s.p(ACTIVE) == t { s.set_p(ACTIVE, 0); }
+                if record(s, h) == 0 { return Ok(()); }
                 crate::foreign::active(s, t, false);
                 if s.p(CAPTURE) != 0 { let c = s.p(CAPTURE); s.set_p(CAPTURE, 0); let _ = send(s, c, WM_CAPTURECHANGED, 0, 0)?; }
             }
             let sc = screen(s);
-            if f & F_BEHIND != 0 && peek(sc + S_ACTIVE_APP) != 0 && record(s, handle(t)) == t {
+            if f & F_BEHIND != 0 && peek(sc + S_ACTIVE_APP) != 0 && record(s, h) == t {
                 poke(sc + S_ACTIVE_APP, 0);
                 let _ = send(s, t, WM_ACTIVATEAPP, 0, 0)?;
             }
         }
-        t = next_window;
-    }
-    Ok(())
+        Ok(())
 }
 
 /// Makes Windows' message of raw input in place: the mouse's to the window under it or with the capture, in its
@@ -3043,6 +3280,11 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     poke32(p + 44, 0);
     let message = peek32(p + 8);
     if top == 0 { return Ok(false); }
+    if message == WM_MOUSELEAVE {
+        // The pointer may be back by now. A window with the capture has it still, and hears when it lets go.
+        if peek(input(s) + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
+        return Ok(false);
+    }
     if crate::hooks::input_kept(s, message, peek(p + 16), peek(p + 24), peek(p + 24))? || record(s, handle(top)) != top { return Ok(false); }
     let i = input(s);
     if message >= WM_KEYDOWN && message <= WM_SYSCHAR {
@@ -3057,6 +3299,8 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
         poke(p, handle(target));
         return Ok(true);
     }
+    // The window is asked about the place, with WM_NCHITTEST and WM_SETCURSOR, before the message is the program's.
+    crate::user::note(s, to)?;
     // The mouse: lParam has the screen's point, wParam the MK_ flags.
     let (x, y) = (signed32(peek(p + 24) & 0xFFFFFFFF) as i64, signed32(peek(p + 24) >> 32) as i64);
     let capture = s.p(CAPTURE);
@@ -3067,11 +3311,7 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     if crate::foreign::is(target) { crate::foreign::input(s, target, message, peek(p + 16), peek(p + 24), 0); return Ok(false); }
     let (mut target, mut h) = (target, handle(target));
     // TrackMouseEvent's WM_MOUSELEAVE when the mouse goes to another window.
-    let tracked = peek(i + I_TRACKED);
-    if tracked != 0 && tracked != target && record(s, handle(tracked)) != 0 {
-        poke(i + I_TRACKED, 0);
-        post(s, tracked, WM_MOUSELEAVE, 0, 0);
-    }
+    if peek(i + I_TRACKED) != 0 && peek(i + I_TRACKED) != h { mouse_left(s); }
     if message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL {
         let f = s.p(FOCUS);
         let wt = if peek(target + W_STYLE) & WS_DISABLED == 0 { target } else if f != 0 { f } else { top };
@@ -3109,6 +3349,8 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
         }
     }
     poke(p, h);
+    // From the client area to the frame, or back, is leaving too.
+    if peek(i + I_TRACKED) == h && (hit == 1) == (peek(i + I_TRACK_HOW) & TME_NONCLIENT != 0) { mouse_left(s); }
     if hit == 1 {
         if crate::pointer::on(s) { crate::pointer::translate(s, p, target, kind, x, y)?; return Ok(record(s, h) != 0); }
         let (cx, cy) = client_origin(s, target);
@@ -3123,14 +3365,20 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     }
     Ok(true)
 }
-pub fn GetMessagePos<S: Sys>(s: &S) -> Answer { let i = input(s); Ok(pack(peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64)) }
+/// GetMessagePos: where the pointer was as the last message that the thread took was made.
+pub fn GetMessagePos<S: Sys>(s: &S) -> Answer {
+    let at = queue_of(s.thread()) + crate::user::Q_PLACE;
+    Ok(pack(peek32(at) as i64, peek32(at + 4) as i64))
+}
+/// The pointer's place on the screen.
+pub fn cursor_place<S: Sys>(s: &S) -> (u64, u64) { let i = input(s); (peek(i + I_CURSOR_X), peek(i + I_CURSOR_Y)) }
 pub fn GetMessageExtraInfo<S: Sys>(_s: &S) -> Answer { Ok(0) }
 /// GetInputState: whether keys or the mouse's buttons wait.
 pub fn GetInputState<S: Sys>(s: &S) -> Answer { Ok(if crate::user::kinds(s) & 5 != 0 { 1 } else { 0 }) }
 pub fn WaitMessage<S: Sys>(s: &S) -> Answer {
     let q = queue_of(s.thread());
     serve_sent(s, q)?;
-    if peek(q + crate::user::Q_HEAD) != 0 || crate::paint::needs_paint(s, 0) != 0 { return Ok(1); }
+    if crate::user::kinds(s) != 0 { return Ok(1); }
     present(s);
     let e = peek(q + crate::user::Q_EVENT);
     poke(e + crate::object::SIGNAL, 0);
@@ -3173,6 +3421,9 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
     if kind == EV_LAYOUT { layout_changed(s); return; }
     if kind == EV_VOICE { crate::voice::event(s, id, a, b, c, d); return; }
     if kind == EV_QUIT { crate::quit::event(s, a); return; }
+    if kind == EV_KEYS { keys_elsewhere(s, a != 0, b); return; }
+    if kind == EV_SCREEN { crate::display::changed(s); return; }
+    if kind == EV_POWER { crate::display::power_changed(s, a); return; }
     let w = record(s, id);
     if w == 0 || !top_level(s, w) { return; }
     let i = input(s);
@@ -3190,26 +3441,36 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
             }
             poke(i + I_CURSOR_X, sx as u64);
             poke(i + I_CURSOR_Y, sy as u64);
+            // With a button down the Mac tells of moves outside of the window too.
+            let (wx, wy) = (signed32(b) as i64, signed32(c) as i64);
+            let outside = wx < 0 || wy < -t || wx >= peek(w + W_W) as i64 || wy >= peek(w + W_H) as i64 - t;
+            poke(i + I_OUTSIDE, if outside { 1 } else { 0 });
+            if a == 0 { hover_moved(s); }
             let quiet = crate::rawinput::no_legacy(s, 2);
             if a >= 10 {
                 if a > 15 { return; }
                 let (button, what) = (1 + (a - 10) / 3, (a - 10) % 3);
-                poke8(i + I_KEYS + 4 + button, if what == 1 { 0 } else { 0x80 });
+                set_key(i, 4 + button, what != 1, 0);
                 if !quiet { post_raw(s, w, 0x20B + what, button << 16 | mouse_flags(d), pack32(sx, sy)); }
                 return;
             }
             let buttons = [0u64, 1, 2, 3, 1, 2, 3, 1, 2, 3];
             let button = if a < 10 { buttons[a as usize] } else { 0 };
             let vk = [0u64, 1, 2, 4];
-            if a >= 1 && a <= 3 { poke8(i + I_KEYS + vk[button as usize], 0x80); }
-            if a >= 7 && a <= 9 { poke8(i + I_KEYS + vk[button as usize], 0x80); }
-            if a >= 4 && a <= 6 { poke8(i + I_KEYS + vk[button as usize], 0); }
+            if a != 0 { set_key(i, vk[button as usize], a < 4 || a > 6, 0); }
             let message = if a == 0 { WM_MOUSEMOVE } else if a <= 3 { [0u64, 0x201, 0x204, 0x207][a as usize] }
                 else if a <= 6 { [0u64, 0x202, 0x205, 0x208][(a - 3) as usize] } else { [0u64, 0x203, 0x206, 0x209][(a - 6) as usize] };
             let wp = mouse_flags(d);
             if quiet { return; }
-            if a == 0 && crate::user::replace_last(queue_of(peek(w + W_THREAD)), handle(w), message, wp, pack32(sx, sy), RAW) { return; }
+            if a == 0 && crate::user::replace_last(s, queue_of(peek(w + W_THREAD)), handle(w), message, wp, pack32(sx, sy), RAW) { return; }
             post_raw(s, w, message, wp, pack32(sx, sy));
+            if outside && a >= 4 && a <= 6 { post_raw(s, w, WM_MOUSELEAVE, 0, 0); }
+        }
+        EV_LEAVE => {
+            poke(i + I_CURSOR_X, b);
+            poke(i + I_CURSOR_Y, c);
+            poke(i + I_OUTSIDE, 1);
+            post_raw(s, w, WM_MOUSELEAVE, 0, 0);
         }
         EV_WHEEL => {
             if crate::rawinput::no_legacy(s, 2) { return; }
@@ -3253,6 +3514,28 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
         _ => on_window_event(s, w, kind, a, b),
     }
 }
+/// The Mac tells a program behind others of no keys: those that are down count as let go, in all that asks for their state, or a game's figure
+/// walks on by itself. The windows get no message, as on Windows. Keys that the program had in its queue then are down for GetKeyState
+/// until it comes to the front.
+fn keys_elsewhere<S: Sys>(s: &S, front: bool, caps: u64) {
+    let i = input(s);
+    let f = s.p(FOCUS);
+    let mut vk = 1u64;
+    while vk < 256 {
+        // Not the mouse's buttons.
+        if vk != 1 && vk != 2 && !(vk >= 4 && vk <= 6) {
+            let at = i + I_KEYS + vk;
+            if peek8(at) & 0x80 != 0 {
+                poke8(at, peek8(at) & 1);
+                // A window of another process has the keyboard, and its process the state of the keys.
+                if crate::foreign::is(f) { crate::foreign::input(s, f, WM_KEYUP, vk, 0xC0000001, 0); }
+            }
+            poke8(i + I_SYNC + vk, peek8(i + I_SYNC + vk) & 1);
+        }
+        vk += 1;
+    }
+    if front && caps < 2 { poke8(i + I_KEYS + 0x14, caps); poke8(i + I_SYNC + 0x14, caps); }
+}
 /// WM_INPUTLANGCHANGE, for the active window or else the first one: the layout's character set and its HKL.
 fn layout_changed<S: Sys>(s: &S) {
     poke(crate::k_process::kept(s, crate::locale::DEAD_KEY), 0);
@@ -3269,13 +3552,13 @@ fn key_input<S: Sys>(s: &S, w: u64, vk: u64, scan: u64, b: u64, c: u64, d: u64) 
             let down = b != 0;
             let old = peek8(i + I_KEYS + vk);
             let toggled = if down && b == 1 { (old & 1) ^ 1 } else { old & 1 };
-            poke8(i + I_KEYS + vk, if down { 0x80 | toggled } else { toggled });
+            set_key(i, vk, down, toggled);
             // Left and right kinds of the modifiers, by the scan code. The key without a side is down while one is.
             let right = scan & 0x100 != 0 || (vk == 0x10 && scan == 0x36);
             let left_key = match vk { 0x10 => 0xA0, 0x11 => 0xA2, 0x12 => 0xA4, _ => 0 };
             if left_key != 0 {
                 let side = if right { left_key + 1 } else { left_key };
-                poke8(i + I_KEYS + side, if down { 0x80 } else { 0 });
+                set_key(i, side, down, 0);
                 if !down && peek8(i + I_KEYS + (left_key ^ 1 ^ if right { 1 } else { 0 })) & 0x80 != 0 { poke8(i + I_KEYS + vk, 0x80 | toggled); }
             }
             let alt = d & 4 != 0;
@@ -3310,6 +3593,7 @@ fn on_window_event<S: Sys>(s: &S, w: u64, kind: u64, a: u64, b: u64) {
         }
         EV_CLOSE => post(s, w, WM_SYSCOMMAND, 0xF060, 0),
         EV_ACTIVATE => {
+            if a == 1 { crate::clipboard::look_again(s); }
             let f = peek(w + W_FLAGS);
             // 2: all of the program went behind another one, after its window heard that it isn't active.
             poke(w + W_FLAGS, if a == 2 { f | F_BEHIND } else { f & !(F_ACTIVATE | F_DEACTIVATE | F_BEHIND) | if a != 0 { F_ACTIVATE } else { F_DEACTIVATE } });
@@ -3350,12 +3634,12 @@ pub fn input_from<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, charact
         let vk = wp & 0xFF;
         let old = peek8(i + I_KEYS + vk);
         let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-        poke8(i + I_KEYS + vk, if down { 0x80 | if old & 0x80 == 0 { (old & 1) ^ 1 } else { old & 1 } } else { old & 1 });
+        set_key(i, vk, down, if down && old & 0x80 == 0 { (old & 1) ^ 1 } else { old & 1 });
         if down { poke16(i + I_CHARS + 2 * vk, character); }
     } else {
         poke(i + I_CURSOR_X, signed32(lp & 0xFFFFFFFF));
         poke(i + I_CURSOR_Y, signed32(lp >> 32));
-        for (bit, vk) in [(1u64, 1u64), (2, 2), (0x10, 4), (0x20, 5), (0x40, 6)].iter() { poke8(i + I_KEYS + *vk, if wp & *bit != 0 { 0x80 } else { 0 }); }
+        for (bit, vk) in [(1u64, 1u64), (2, 2), (0x10, 4), (0x20, 5), (0x40, 6)].iter() { set_key(i, *vk, wp & *bit != 0, 0); }
     }
     post_raw(s, w, message, wp, lp);
 }
@@ -3363,7 +3647,7 @@ pub fn input_from<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, charact
 pub fn forgotten<S: Sys>(s: &S, w: u64) {
     for f in [FOCUS, ACTIVE, CAPTURE].iter() { if s.p(*f) == w { s.set_p(*f, 0); } }
     let i = input(s);
-    if peek(i + I_TRACKED) == w { poke(i + I_TRACKED, 0); }
+    if peek(i + I_TRACKED) == handle(w) { poke(i + I_TRACKED, 0); }
     let mut k = 0u64;
     while k < s.p(WINDOW_ROOM) {
         let o = peek(s.p(WINDOWS) + 8 * k);
@@ -3385,7 +3669,19 @@ pub fn GetKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
     let k = sync_key_state(s, vk);
     Ok((if k & 0x80 != 0 { 0xFF80 } else { 0 }) | (k & 1))
 }
-pub fn GetAsyncKeyState<S: Sys>(s: &S, vk: u64) -> Answer { Ok(if key_state(s, vk) & 0x80 != 0 { 0x8000 } else { 0 }) }
+/// GetAsyncKeyState: whether the key is down now, and in the lowest bit whether it went down since the last call.
+pub fn GetAsyncKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
+    let at = input(s) + I_PRESSED + (vk & 0xFF);
+    let pressed = peek8(at);
+    poke8(at, 0);
+    Ok(pressed | if key_state(s, vk) & 0x80 != 0 { 0x8000 } else { 0 })
+}
+/// The state of a key or a button from the Mac, from SendInput or from another process: down or up, and whether it is toggled.
+fn set_key(i: u64, vk: u64, down: bool, toggled: u64) {
+    let at = i + I_KEYS + (vk & 0xFF);
+    if down && peek8(at) & 0x80 == 0 { poke8(i + I_PRESSED + (vk & 0xFF), 1); }
+    poke8(at, if down { 0x80 | toggled } else { toggled });
+}
 pub fn GetKeyboardState<S: Sys>(s: &S, to: u64) -> Answer { s.give(to, input(s) + I_SYNC, 256)?; Ok(1) }
 pub fn SetKeyboardState<S: Sys>(s: &S, at: u64) -> Answer { let p = s.span(at, 256, READ)?; copy(input(s) + I_SYNC, p, 256); Ok(1) }
 /// A message of input taken from the queue: the keys' synchronous state follows it. Shift, Ctrl and Alt set their
@@ -3458,17 +3754,93 @@ pub fn SetCursorPos<S: Sys>(s: &S, x: u64, y: u64) -> Answer {
     let i = input(s);
     poke(i + I_CURSOR_X, signed32(x & 0xFFFFFFFF) as u64);
     poke(i + I_CURSOR_Y, signed32(y & 0xFFFFFFFF) as u64);
+    hover_moved(s);
     s.ui(UI_CURSOR_PLACE, signed32(x & 0xFFFFFFFF) as u64, signed32(y & 0xFFFFFFFF) as u64, 0, 0, 0, 0);
     Ok(1)
 }
-/// TRACKMOUSEEVENT: cbSize 0, dwFlags 4, hwndTrack 8, dwHoverTime 16. TME_LEAVE 2; TME_CANCEL 0x80000000.
+const TME_HOVER: u64 = 1;
+const TME_LEAVE: u64 = 2;
+const TME_NONCLIENT: u64 = 0x10;
+const WM_MOUSEHOVER: u64 = 0x2A1;
+/// TRACKMOUSEEVENT: cbSize 0, dwFlags 4, hwndTrack 8, dwHoverTime 16. TME_QUERY 0x40000000 fills it in, and TME_CANCEL 0x80000000 ends
+/// what the other flags name.
 pub fn TrackMouseEvent<S: Sys>(s: &S, at: u64) -> Answer {
     let flags = s.r32(at + 4)?;
-    let w = record(s, s.r64(at + 8)?);
     let i = input(s);
-    if flags & 0x80000000 != 0 { if peek(i + I_TRACKED) == w { poke(i + I_TRACKED, 0); } return Ok(1); }
-    if flags & 2 != 0 && w != 0 { poke(i + I_TRACKED, w); }
+    let old = peek(i + I_TRACKED);
+    if flags & 0x40000000 != 0 {
+        s.w32(at + 4, if old == 0 { 0 } else { peek(i + I_TRACK_HOW) })?;
+        s.w64(at + 8, old)?;
+        s.w32(at + 16, if old == 0 { 0 } else { peek(i + I_TRACK_TIME) })?;
+        return Ok(1);
+    }
+    let h = s.r64(at + 8)?;
+    let w = record(s, h);
+    if w == 0 { return if any(s, h) != 0 { Ok(1) } else { crate::k_base::fail(s, 1400) }; }
+    let h = handle(w);
+    let mut what = flags & (TME_HOVER | TME_LEAVE);
+    let mut how = if old == h { peek(i + I_TRACK_HOW) } else { 0 };
+    if flags & 0x80000000 != 0 {
+        if old != h { return Ok(1); }
+        // Without a kind, all of it.
+        if what == 0 { what = TME_HOVER | TME_LEAVE; }
+        if what & TME_HOVER != 0 { crate::timers::kill(s, w, crate::timers::HOVER); }
+        how &= !what;
+        poke(i + I_TRACK_HOW, how);
+        if how & (TME_HOVER | TME_LEAVE) == 0 { poke(i + I_TRACKED, 0); }
+        return Ok(1);
+    }
+    if what == 0 { return Ok(1); }
+    if old != 0 && old != h { let o = record(s, old); if o != 0 { crate::timers::kill(s, o, crate::timers::HOVER); } }
+    poke(i + I_TRACKED, h);
+    poke(i + I_TRACK_HOW, how & (TME_HOVER | TME_LEAVE) | what | flags & TME_NONCLIENT);
+    if what & TME_HOVER != 0 {
+        // HOVER_DEFAULT is the system's time.
+        let time = s.r32(at + 16)?;
+        poke(i + I_TRACK_TIME, if time == 0 || time == 0xFFFFFFFF { 400 } else { time });
+        hover_again(s, w);
+    }
+    if peek(i + I_OUTSIDE) != 0 && s.p(CAPTURE) == 0 { mouse_left(s); }
     Ok(1)
+}
+/// The time that the pointer has to stay in its place begins.
+fn hover_again<S: Sys>(s: &S, w: u64) {
+    let i = input(s);
+    poke(i + I_TRACK_X, peek(i + I_CURSOR_X));
+    poke(i + I_TRACK_Y, peek(i + I_CURSOR_Y));
+    crate::timers::set_own(s, w, crate::timers::HOVER, peek(i + I_TRACK_TIME));
+}
+/// The pointer moved: beyond the few points that count as staying, the time begins anew.
+fn hover_moved<S: Sys>(s: &S) {
+    let i = input(s);
+    if peek(i + I_TRACKED) == 0 || peek(i + I_TRACK_HOW) & TME_HOVER == 0 { return; }
+    let (dx, dy) = (peek(i + I_CURSOR_X) as i64 - peek(i + I_TRACK_X) as i64, peek(i + I_CURSOR_Y) as i64 - peek(i + I_TRACK_Y) as i64);
+    if dx * dx <= 4 && dy * dy <= 4 { return; }
+    let w = record(s, peek(i + I_TRACKED));
+    if w != 0 { hover_again(s, w); }
+}
+/// The time is over: WM_MOUSEHOVER, or WM_NCMOUSEHOVER for the frame, once.
+fn hovered<S: Sys>(s: &S, w: u64) {
+    let i = input(s);
+    crate::timers::kill(s, w, crate::timers::HOVER);
+    if peek(i + I_TRACKED) != handle(w) { return; }
+    let how = peek(i + I_TRACK_HOW);
+    poke(i + I_TRACK_HOW, how & !TME_HOVER);
+    if how & TME_LEAVE == 0 { poke(i + I_TRACKED, 0); }
+    let (x, y) = (peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64);
+    if how & TME_NONCLIENT != 0 { post(s, w, WM_MOUSEHOVER - 1, 0, pack(x, y)); return; }
+    let (cx, cy) = client_origin(s, w);
+    post(s, w, WM_MOUSEHOVER, mouse_state(s), pack(x - cx, y - cy));
+}
+/// The pointer is over the tracked part of the window no more: WM_MOUSELEAVE, or WM_NCMOUSELEAVE for the frame, and the end of the tracking.
+fn mouse_left<S: Sys>(s: &S) {
+    let i = input(s);
+    let w = record(s, peek(i + I_TRACKED));
+    let how = peek(i + I_TRACK_HOW);
+    poke(i + I_TRACKED, 0);
+    if w == 0 { return; }
+    if how & TME_HOVER != 0 { crate::timers::kill(s, w, crate::timers::HOVER); }
+    if how & TME_LEAVE != 0 { post(s, w, if how & TME_NONCLIENT != 0 { WM_MOUSELEAVE - 1 } else { WM_MOUSELEAVE }, 0, 0); }
 }
 pub fn _TrackMouseEvent<S: Sys>(s: &S, at: u64) -> Answer { TrackMouseEvent(s, at) }
 /// DragDetect: the mouse captured until it leaves the drag rectangle around the point (TRUE) or its left button
@@ -3517,6 +3889,7 @@ fn key_window<S: Sys>(s: &S) -> u64 {
 /// One keyboard input: a virtual key, or with KEYEVENTF_UNICODE 4 a character as VK_PACKET; KEYEVENTF_KEYUP 2,
 /// KEYEVENTF_SCANCODE 8, KEYEVENTF_EXTENDEDKEY 1.
 fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
+    poke(input(s) + I_SENT, s.ticks() / 10000);
     let w = key_window(s);
     let i = input(s);
     let up = flags & 2 != 0;
@@ -3547,7 +3920,7 @@ fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
     if w == 0 {
         // No window: only the keys' state.
         let old = peek8(i + I_KEYS + vk);
-        poke8(i + I_KEYS + vk, if up { old & 1 } else { 0x80 | ((old & 1) ^ 1) });
+        set_key(i, vk, !up, if up { old & 1 } else { (old & 1) ^ 1 });
         return;
     }
     key_input(s, w, vk, scan, if up { 0 } else if repeat { 2 } else { 1 }, ch, mods);
@@ -3556,6 +3929,7 @@ fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
 /// MIDDLEUP 0x40, XDOWN 0x80, XUP 0x100, WHEEL 0x800, HWHEEL 0x1000, VIRTUALDESK 0x4000, ABSOLUTE 0x8000: 65536ths of the
 /// primary display, or of the place around all of them.
 fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
+    poke(input(s) + I_SENT, s.ticks() / 10000);
     let i = input(s);
     let (mut x, mut y) = (peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64);
     if flags & 1 != 0 {
@@ -3566,6 +3940,8 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
         } else { x += signed32(dx) as i64; y += signed32(dy) as i64; }
         poke(i + I_CURSOR_X, x as u64);
         poke(i + I_CURSOR_Y, y as u64);
+        poke(i + I_OUTSIDE, 0);
+        hover_moved(s);
     }
     let capture = s.p(CAPTURE);
     let top = if capture != 0 { top_of(s, capture) } else { let h = WindowFromPoint(s, pack32(x, y)).unwrap_or(0); let r = record(s, h); if r == 0 { 0 } else { top_of(s, r) } };
@@ -3576,7 +3952,7 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
     for k in keys.iter() {
         let (vk, down_message, down, up) = *k;
         if flags & down != 0 {
-            poke8(i + I_KEYS + vk, 0x80);
+            set_key(i, vk, true, 0);
             buttons |= 1;
             if top != 0 {
                 // A second press soon, near the first, is a double click.
@@ -3593,7 +3969,7 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
             }
         }
         if flags & up != 0 {
-            poke8(i + I_KEYS + vk, 0);
+            set_key(i, vk, false, 0);
             if top != 0 { post_raw(s, top, down_message + 1, mouse_state(s), at); }
         }
     }
@@ -3630,8 +4006,16 @@ pub fn keybd_event<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64, _extra: u64) -
 pub fn mouse_event<S: Sys>(s: &S, flags: u64, dx: u64, dy: u64, data: u64, _extra: u64) -> Answer { send_mouse(s, dx, dy, data, flags & 0xFFFFFFFF); Ok(0) }
 /// BlockInput: Mast can't hold back the Mac's input; it says so.
 pub fn BlockInput<S: Sys>(s: &S, _block: u64) -> Answer { crate::k_base::fail(s, 5) }
-/// GetLastInputInfo: LASTINPUTINFO's cbSize 0, dwTime 4: the tick of the last input, which Mast keeps as now.
-pub fn GetLastInputInfo<S: Sys>(s: &S, at: u64) -> Answer { s.w32(at + 4, (s.ticks() / 10000) & 0xFFFFFFFF)?; Ok(1) }
+/// GetLastInputInfo: LASTINPUTINFO's cbSize 0, dwTime 4: the tick of the last input to any program, SendInput's of this one too.
+pub fn GetLastInputInfo<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 || s.r32(at)? != 8 { return crate::k_base::fail(s, 87); }
+    let now = s.ticks() / 10000;
+    let idle = s.ui(UI_IDLE, 0, 0, 0, 0, 0, 0);
+    let last = if idle > now { 0 } else { now - idle };
+    let own = peek(input(s) + I_SENT);
+    s.w32(at + 4, if own > last { own } else { last } & 0xFFFFFFFF)?;
+    Ok(1)
+}
 
 /// PrintWindow: the window as it shows, its frame too unless PW_CLIENTONLY 1, copied into a DC once what it has
 /// to paint is painted.
