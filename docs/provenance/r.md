@@ -533,6 +533,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `RtlIpv6StringToAddressW` | ntdll.dll | implemented | `runtime/src/net_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ip2string/nf-ip2string-rtlipv6stringtoaddressw) | – | Waits | Waits |
 | `RtlIsCriticalSectionLocked` | ntdll.dll | implemented | `runtime/src/nt_more.rt` | no page of its own | – | Waits | Waits |
 | `RtlIsCriticalSectionLockedByThread` | ntdll.dll | implemented | `runtime/src/nt_more.rt` | no page of its own | – | Waits | Waits |
+| `RtlIsEcCode` | ntdll.dll, kernelbase.dll, kernel32.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtliseccode) | – | Waits | Waits |
 | `RtlLeaveCriticalSection` | ntdll.dll | implemented | `runtime/src/rtl.rt` | no page of its own | – | Waits | Waits |
 | `RtlLookupFunctionEntry` | ntdll.dll, kernelbase.dll, kernel32.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtllookupfunctionentry) | 3 fields | Waits | Waits |
 | `RtlMoveMemory` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlmovememory) | – | Waits | Waits |

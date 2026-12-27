@@ -618,11 +618,45 @@ own, `mast-host-arm.app`.
 
 - DLSS and SDL2.dll, whose DLLs are only there for x86-64.
 - Results of 16 bytes, and structures of four floats as arguments of Direct2D's functions.
-- ARM64EC files, which are ARM64 code for x86-64 programs. Mast says so and doesn't start them.
 - `StackWalk64` for ARM64, and debugging one ARM64 program from another.
 - Callbacks that lie hidden in structures can't use thread-local data.
 
+- The functions of Windows that need no lock for an x86-64 program take it for an ARM64 one, so many threads at once wait for each other there.
+
 Code: `runtime/src/arm.rt`, `host/arm.c`, `host/arm.s`, `host/native.s`, `signatures/guest-arm.s`.
+
+### ARM64EC
+
+An ARM64EC file says that it is for x86-64, and has ARM64 code in it, x86-64 code, or both. Programs and DLLs of this kind run in Mast's
+arm64 build, together with x86-64 ones in the same process. To the program it is an x86-64 process: `GetNativeSystemInfo` and
+`IsWow64Process2` say so, and a CONTEXT is that of x86-64.
+
+- **Which code is which** is in the file's metadata. Its ARM64 code runs as it is, and the rest is translated.
+- **Calls** from one kind to the other go through the file's own thunks, as Microsoft's ABI describes them. A program can call a DLL of
+  the other kind, give it callbacks, and get structures, real numbers and any number of arguments across.
+- **Exceptions**, `longjmp` and unwinding pass through frames of both kinds.
+- **The Mac's code**, such as Direct3D or Media Foundation, calls functions and objects of the program by their own addresses. While a thread
+  runs the Mac's code it has no right to run ARM64EC code, by the switch that macOS has for translators. Each such call stops there,
+  and Mast passes it on with the function's types, as for an x86-64 program. Programs of other kinds never use the switch.
+- **Code that a program makes** is ARM64 code in memory of `VirtualAlloc2` with `MEM_EXTENDED_PARAMETER_EC_CODE`, and x86-64 code
+  in any other. A program without ARM64EC code of its own can't ask for such memory. `RtlIsEcCode` tells the two apart.
+- **Cost**, on an M6: a call of a function of Windows takes 35 ns instead of 20, one from ARM64EC code to an x86-64 DLL about 45,
+  and one that goes to the Mac's side, such as Direct3D's, about 70 instead of 25.
+
+**What isn't there**
+
+- ARM64X files, which hold an ARM64 and an ARM64EC program in one, and files whose metadata is damaged. Mast names them and doesn't start them.
+- Anything of this with Rosetta 2, which runs no ARM64 code in an x86-64 process. That build refuses such files and says that the arm64 build runs them.
+- The bitmap of ARM64EC code in the PEB, which Microsoft doesn't describe.
+- The helpers that read and write the x86-64 processor's state: they answer `STATUS_NOT_SUPPORTED`.
+- Recording such a program with a tape.
+- Types for a call from a thread that the Mac's frameworks started before the process had any ARM64EC code. That takes an x86-64 program that
+  loads its first ARM64EC DLL late. On such a thread the DLL's functions get numbers and pointers as they should, but an object of a bridge's
+  that Mast hasn't met yet can't be used, and thread-local data can't either. The same goes for a thread
+  on which a framework runs code that it made itself. The program's own threads and all others have no such limit.
+
+Code: `runtime/src/ec.rt`, `host/ec.c`, `host/ec.s`, `host/ec.h`. Tests: `tests/arm/ec`, and `KIND=arm64ec tests/arm/suites.sh` for the suites of x86-64 programs. Tests of `threads` that are
+written in x86-64's own instructions, or are about the cache of translated code, are left out there.
 
 ---
 

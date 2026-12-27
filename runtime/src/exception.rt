@@ -58,13 +58,18 @@ pub fn set_pc<S: Sys>(s: &S, context: u64, pc: u64) { poke(context + at_pc(s), p
 /// Where the thread itself stands.
 fn stack_of<S: Sys>(s: &S) -> u64 { if s.arm() { s.t(A_SP) } else { s.t(RSP) } }
 /// What a call gives back.
-fn set_result<S: Sys>(s: &S, context: u64, value: u64) { if s.arm() { poke(context + 8, value); } else { set_reg(context, 0, value); } }
+fn set_result<S: Sys>(s: &S, context: u64, value: u64) {
+    if s.arm() { poke(context + 8, value); return; }
+    set_reg(context, 0, value);
+    // ARM64 code finds it in x0, which is rcx.
+    if vm::is_ec(s, pc_of(s, context)) { set_reg(context, 1, value); }
+}
 
 /// Writes the processor's state as a CONTEXT into memory that was checked.
 pub fn capture<S: Sys>(s: &S, to: u64) { capture_at(s.thread(), to) }
 /// The same for the thread of these records.
 pub fn capture_at(t: u64, to: u64) {
-    if peek(t + ARM) != 0 { return arm::capture_at(t, to); }
+    if peek(t + ARM) == 1 { return arm::capture_at(t, to); }
     poke32(to + C_FLAGS, FULL);
     poke32(to + C_MXCSR, peek(t + MXCSR));
     poke16(to + 0x38, crate::narrow_gate::code_of(t));
@@ -124,9 +129,11 @@ pub fn settle_breaks<S: Sys>(s: &S, t: u64) {
 pub fn restore<S: Sys>(s: &S, from: u64) { restore_at(s.thread(), from); if s.arm() { return; } crate::k_process::take_upper(s, s.thread(), from); }
 /// The same for the thread of these records.
 pub fn restore_at(t: u64, from: u64) {
-    if peek(t + ARM) != 0 { return arm::restore_at(t, from); }
+    if peek(t + ARM) == 1 { return arm::restore_at(t, from); }
     let flags = peek32(from + C_FLAGS);
     if flags & 1 != 0 {
+        // In ARM64EC code all of the registers are what the CONTEXT says, and no call is under way.
+        poke(t + ARM_HOW, 2);
         poke(t + RIP, peek(from + C_RIP));
         poke(t + RSP, peek(from + C_RSP));
         poke(t + FLAGS, (peek32(from + C_EFLAGS) & 0x244DD5) | 0x202);
@@ -219,7 +226,7 @@ pub fn tell_stack<S: Sys>(s: &S, sp: u64) {
     let (mut i, mut told) = (0u64, 0u64);
     while i < 1024 && told < 24 {
         let v = match if word == 4 { s.r32(sp + 4 * i) } else { s.r64(sp + 8 * i) } { Ok(v) => v, Err(_) => break };
-        if let Some(m) = module::containing(s, v) { if v - peek(m + module::BASE) >= 0x1000 && vm::page(s.t(PAGES), v) & vm::EXECUTE != 0 { b.text(b" "); b.hex(v, 2 * word, false); told += 1; } }
+        if let Some(m) = module::containing(s, v) { if v - peek(m + module::BASE) >= 0x1000 && vm::executable(s, v) { b.text(b" "); b.hex(v, 2 * word, false); told += 1; } }
         i += 1;
     }
     s.tell(b.at, b.size);
@@ -263,7 +270,7 @@ fn lookup<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> {
             return match pe::function_entry(s, image, image.directory(s, pe::UNWIND_TABLE), address) { Some(e) => Some((e, base)), None => None };
         }
     };
-    match pe::function_entry(s, module::image(m), (peek(m + module::FUNCTIONS), peek(m + module::FUNCTIONS + 8)), address) { Some(e) => Some((e, peek(m + module::BASE))), None => None }
+    match pe::function_entry(s, module::image(m), module::functions(s, m, address), address) { Some(e) => Some((e, peek(m + module::BASE))), None => None }
 }
 pub fn function_entry<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> { lookup(s, address) }
 
@@ -277,6 +284,7 @@ pub fn unwind<S: Sys>(s: &S, kind: u64, base: u64, pc: u64, entry: u64, context:
 /// it was. 0 to 15 are rax to r15 and 16 to 31 xmm0 to xmm15; an ARM64 program's are those of `arm::load`.
 pub fn unwind_noting<S: Sys>(s: &S, kind: u64, base: u64, pc: u64, entry: u64, context: u64, places: u64) -> Result<(u64, u64, u64), Fault> {
     if s.arm() { return arm::unwind(s, kind, base, pc, entry, context, places); }
+    if vm::is_ec(s, pc) { return crate::ec::unwind(s, kind, base, pc, entry, context, places); }
     let mut e = entry;
     let mut offset = pc - base - peek32(e);
     let mut chained = false;
@@ -407,6 +415,11 @@ fn short(value: u64) -> u64 { if value & 0x80 != 0 { value | 0xFFFFFFFFFFFFFF00 
 /// One step from a context to its caller's. A function without an entry is a leaf: it has only its return address.
 pub fn step<S: Sys>(s: &S, kind: u64, context: u64) -> Result<(u64, u64, u64, u64, u64), Fault> {
     if s.arm() { return arm::step(s, kind, context); }
+    if s.mixed() { return crate::ec::step(s, kind, context); }
+    step_translated(s, kind, context)
+}
+/// The same where x86-64 code is.
+pub fn step_translated<S: Sys>(s: &S, kind: u64, context: u64) -> Result<(u64, u64, u64, u64, u64), Fault> {
     let pc = peek(context + C_RIP);
     match lookup(s, pc) {
         Some((entry, base)) => {
@@ -467,6 +480,7 @@ fn stand<S: Sys>(s: &S, size: u64, mark: u64) -> Result<Stand, Fault> {
     poke(low + 0x98, sp);
     poke(low + 0xA0, 0x2B);
     poke(low + MARK, if mark == 0 { 0 } else { at + mark });
+    if s.mixed() { crate::ec::leave_word(s, low); }
     s.set_t(RIP, s.p(CALL_RETURN));
     s.set_t(RSP, low);
     Ok(Stand { pc, sp, at, arm: (0, 0, 0) })
@@ -601,7 +615,7 @@ fn ask<S: Sys>(s: &S, r: u64, c: u64) -> Answer {
             if frame < s.t(STACK_LOW) || frame >= s.t(STACK_HIGH) { break; }
             dispatcher(own, pc, base, entry, frame, 0, context, handler, data, 0);
             poke32(own + 0x4C, called);
-            let answer = s.call(handler, &[record, frame, context, own])? & 0xFFFFFFFF;
+            let answer = crate::ec::call_part(s, handler, &[record, frame, context, own])? & 0xFFFFFFFF;
             poke(own + 0x28, 0);
             if nested == frame { poke32(record + R_FLAGS, peek32(record + R_FLAGS) & !NESTED); nested = 0; }
             match answer {
@@ -682,6 +696,7 @@ fn call_consolidated<S: Sys>(s: &S, function: u64, record: u64, target: u64) -> 
     poke(top + 0xA0, 0x2B);
     poke(top + 0xA8, 0);
     copy(top + 0xC0, target, CONTEXT_SIZE);
+    if s.mixed() { crate::ec::take_kept(s, target); }
     s.call_framed(function, &[record], s.p(CONSOLIDATE_RETURN), top)
 }
 
@@ -737,7 +752,7 @@ pub fn unwind_to<S: Sys>(s: &S, target: u64, target_pc: u64, given: u64, value: 
                 poke32(own + 0x4C, called);
                 poke32(record + R_FLAGS, (peek32(record + R_FLAGS) & !(TARGET_UNWIND | COLLIDED)) | more);
                 if frame == target { set_result(s, context, value); }
-                let answer = s.call(handler, &[record, frame, context, own])? & 0xFFFFFFFF;
+                let answer = crate::ec::call_part(s, handler, &[record, frame, context, own])? & 0xFFFFFFFF;
                 poke(own + 0x28, 0);
                 match answer {
                     1 => break,
@@ -776,6 +791,7 @@ pub fn unwind_to<S: Sys>(s: &S, target: u64, target_pc: u64, given: u64, value: 
 /// For the handlers of an ARM64 program: the registers that the frame in `walk` keeps go behind the DISPATCHER_CONTEXT. It tells
 /// whether the place in it is where a call returns to.
 fn keep_frame<S: Sys>(s: &S, walk: u64, own: u64) -> u64 {
+    if s.mixed() { return crate::ec::keep_frame(s, walk, own); }
     if !s.arm() { return 0; }
     arm::keep_of(walk, own + 0x60);
     poke(own + 0x50, own + 0x60);
@@ -783,6 +799,7 @@ fn keep_frame<S: Sys>(s: &S, walk: u64, own: u64) -> u64 {
 }
 /// Whether a step led to no frame further up. An ARM64 function may need no stack at all.
 pub fn no_further<S: Sys>(s: &S, walk: u64, pc: u64, before: u64) -> bool {
+    if s.mixed() { return crate::ec::no_further(s, walk, pc, before); }
     let sp = sp_of(s, walk);
     if s.arm() { sp < before || (sp == before && pc_of(s, walk) == pc) } else { sp <= before }
 }
@@ -790,11 +807,12 @@ pub fn no_further<S: Sys>(s: &S, walk: u64, pc: u64, before: u64) -> bool {
 /// __C_specific_handler, which compilers name for `__try`: the scope table after its address in `.xdata`.
 pub fn c_handler<S: Sys>(s: &S, record: u64, frame: u64, context: u64, own: u64) -> Answer {
     let base = s.r64(own + 8)?;
+    let native = crate::ec::native(s, s.r64(own)?);
     let mut pc = s.r64(own)? - base;
     // Where a call returns to may be in the next scope already.
-    if s.arm() && s.r32(own + 0x4C)? & 0xFF != 0 { pc -= 4; }
+    if native && s.r32(own + 0x4C)? & 0xFF != 0 { pc -= 4; }
     // What the blocks' functions get to find their function's variables with: on ARM64 it is that one's x29.
-    let place = if s.arm() { s.r64(s.r64(own + 0x50)? + 80)? } else { frame };
+    let place = if native { s.r64(s.r64(own + 0x50)? + 80)? } else { frame };
     let table = s.r64(own + 0x38)?;
     let count = s.r32(table)?;
     let flags = s.r32(record + R_FLAGS)?;
@@ -835,6 +853,7 @@ pub fn c_handler<S: Sys>(s: &S, record: u64, frame: u64, context: u64, own: u64)
 /// be, and everything else is an exception.
 pub fn stopped<S: Sys>(s: &S, stop: u64) {
     if s.arm() { return arm::stopped(s, stop); }
+    if crate::ec::stopped(s, stop) { return; }
     if (stop == 4 || stop == 10 || stop == 12) && crate::narrow_gate::crossed(s) { return; }
     // An exception in 64-bit code of a 32-bit program is one of the program's.
     crate::narrow_gate::leave(s);
@@ -887,6 +906,16 @@ pub fn stopped<S: Sys>(s: &S, stop: u64) {
     }
 }
 
+/// __fastfail at an address, with its code: no handler gets to see it.
+pub fn fail_fast<S: Sys>(s: &S, pc: u64, code: u64) -> ! {
+    let r = scratch(s, RECORD_SIZE);
+    fill(r, 0, RECORD_SIZE);
+    poke32(r, STACK_BUFFER_OVERRUN);
+    poke(r + R_ADDRESS, pc);
+    poke32(r + R_COUNT, 1);
+    poke(r + R_PARAMETERS, code);
+    fatal(s, r, 0)
+}
 /// An access that a page refused, in the guest's code or in a function of the API that got its address.
 pub fn access<S: Sys>(s: &S, address: u64, kind: u64) {
     // A bridge's function or memory: the guest goes on at the instruction, or in the function's stub.
@@ -928,6 +957,7 @@ pub fn walk<S: Sys>(s: &S, skip: u64, count: u64, to: u64) -> Answer {
         let sp = s.t(RSP);
         poke(c + C_RIP, s.r64(sp)?);
         poke(c + C_RSP, sp + 8);
+        crate::ec::behind_thunk(s, c)?;
     }
     let (mut i, mut n) = (0u64, 0u64);
     while n < count {

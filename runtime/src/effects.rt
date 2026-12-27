@@ -34,7 +34,9 @@ pub trait Place {
     /// Whether the process is a 32-bit program's, see `narrow`.
     fn narrow(&self) -> bool { self.p(NARROW) != 0 }
     /// Whether it is an ARM64 program's, whose code runs as it is, see `arm`.
-    fn arm(&self) -> bool { self.t(ARM) != 0 }
+    fn arm(&self) -> bool { self.t(ARM) == 1 }
+    /// Whether it is an x86-64 program's with ARM64EC code in it, see `ec`.
+    fn mixed(&self) -> bool { self.p(EC_MAP) != 0 }
     fn set_p(&self, field: u64, value: u64) { poke(self.t(PROCESS) + field, value); }
 }
 
@@ -135,6 +137,15 @@ pub trait Vm: Place {
     fn guard(&self, at: u64, size: u64, value: u64);
     /// Makes pages ones that the processor runs as they are, once they were looked through.
     fn make_code(&self, at: u64, size: u64) -> bool;
+    /// The maps of pages with ARM64EC code, so many of them, or 0 if this build or this process can't run any.
+    fn ec_start(&self, maps: u64) -> u64;
+    /// The address for one of the pointers that such an image wants of whoever loads it, by its number in host/ec.c.
+    fn ec_helper(&self, which: u64) -> u64;
+    /// Writes the thunk for functions without one, and gives where calls return to in it.
+    fn ec_thunk(&self, at: u64) -> u64;
+    /// Makes pages ones of such code, and ones that can be written again.
+    fn ec_code(&self, at: u64, size: u64) -> bool;
+    fn ec_data(&self, at: u64, size: u64) -> bool;
     /// Where the runtime reads KUSER_SHARED_DATA.
     fn shared_page(&self) -> u64 { if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED.wrapping_add(self.p(SHARED_MOVED)) } }
     /// An ARM64 program reads KUSER_SHARED_DATA for the first time: from now on it is kept up to date all the time.

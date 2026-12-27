@@ -5,6 +5,7 @@
 
 #include "host/state.h"
 #include "host/arm.h"
+#include "host/ec.h"
 #include "host/thunk.h"
 
 .text
@@ -62,12 +63,21 @@ Lrun:
     mov x0, x19
     // 0, for as long as it goes, or the number of instructions in 64-bit code of a 32-bit program.
     ldr x1, [x19, #THREAD_GATE]
-    // An ARM64 program's code runs as it is, see arm.s.
+    // An ARM64 program's code runs as it is, see arm.s, and so does the ARM64 code of an x86-64 one, see ec.s.
     ldr x9, [x19, #THREAD_ARM]
     cbnz x9, 1f
     bl _x86_run
     b 2f
-1:  bl _mast_arm_run
+1:
+#ifndef MAST_IOS
+    cmp x9, #ARM_MIXED
+    b.eq 3f
+#endif
+    bl _mast_arm_run
+#ifndef MAST_IOS
+    b 2f
+3:  bl _mast_ec_run
+#endif
 2:  mov x20, x0
     // 2: it runs no guest code while it waits for the lock. Whoever drops translated code need not wait until this one gets it,
     // among all that want it. To one that asks for its registers it is still on its way: what it stopped for is in them.
@@ -202,6 +212,7 @@ Labandoned:
     ret
 1:  ldr x9, [x19, #CPU_NARROW]
     ldr x10, [x19, #THREAD_ARM]
+    and x10, x10, #1
     orr x9, x9, x10
     cbnz x9, 2f
     mov x24, x30
@@ -325,7 +336,7 @@ _mast_bad_stack:
 .globl _mast_call_host
 _mast_call_host:
     ldr x9, [x19, #THREAD_ARM]
-    cbnz x9, 3f
+    tbnz w9, #0, 3f
     ldr w9, [x19, #CPU_MXCSR]
     ands w9, w9, #0x6000
     b.ne 1f

@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "host/arm.h"
+#include "host/ec.h"
 #include "host/bridge-parts.h"
 #include "host/calls.h"
 #include "host/tape.h"
@@ -1253,10 +1254,12 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             uint64_t at = arrays[i] + 8 * k;
             had[i][k] = k < lengths[i] && guests(at) && (page_of(at) & PAGE_READ) ? *(uint64_t *)at : 0;
         }
+    int side = mast_ec_to(EC_OUTSIDE);
 #if defined(__x86_64__)
     if (types->windows) mast_windows_invoke(n->function, registers, room, types->stack); else
 #endif
     mast_native_invoke(n->function, registers, room, types->stack);
+    mast_ec_back(side);
     uint64_t result = registers[0];
 #ifndef MAST_IOS
     if (matters) calls_end(&crossing, passed);
@@ -1333,7 +1336,9 @@ static inline __attribute__((always_inline)) uint64_t call_direct(uint64_t t, Na
     Crossing crossing;
     int matters = calls_matter(n->call);
     if (matters) calls_begin(&crossing, n, v);
+    int side = mast_ec_to(EC_OUTSIDE);
     uint64_t result = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))n->function)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    mast_ec_back(side);
     if (matters) calls_end(&crossing, v);
     if (doors_in) result = door_out(result);
     FIELD(t, RAX) = types->result == 'i' || types->result == 'I' ? (uint32_t)result : result;
@@ -1437,6 +1442,7 @@ static int see_newer(uint64_t t, uint64_t at) {
     os_unfair_lock_unlock(&tables);
     int seen = 0;
     mast_runtime_unlock();
+    int side = mast_ec_to(EC_OUTSIDE);
     for (size_t i = 0; i < count && !seen; i++) {
         void *it = NULL;
         // IUnknown's: QueryInterface 0 and Release 2.
@@ -1444,6 +1450,7 @@ static int see_newer(uint64_t t, uint64_t at) {
         if ((uint64_t)it == object) { see_object(object, newer[i], NULL); seen = 1; }
         ((uint32_t (*)(void *))(*(void ***)it)[2])(it);
     }
+    mast_ec_back(side);
     free(newer);
     mast_runtime_lock();
     return seen;
@@ -1794,8 +1801,10 @@ void mast_from_native(uint64_t function, uint64_t *registers) {
 // On a guest's thread, or when this is that stack already, it is a plain call.
 static void on_big_stack(void (*function)(void *), void *argument) {
     uint64_t here = (uint64_t)__builtin_frame_address(0);
+    int side = mast_ec_to(EC_INSIDE);
     if (!big_stack || (here >= (uint64_t)big_stack && here < (uint64_t)big_stack + BIG_STACK)) function(argument);
     else mast_on_stack((char *)big_stack + BIG_STACK - 64, function, argument);
+    mast_ec_back(side);
 }
 
 int bridge_enter(void (*function)(void *), void *argument) {
@@ -1828,6 +1837,7 @@ static void detached(void *value) {
     // is the stack that this runs on then, and it stays.
     uint64_t here = (uint64_t)__builtin_frame_address(0);
     if (here >= (uint64_t)a->stack && here < (uint64_t)a->stack + BIG_STACK) return;
+    mast_ec_back(EC_INSIDE);
     mast_on_stack((char *)a->stack + BIG_STACK - 64, end_thread, NULL);
     munmap(a->stack, BIG_STACK);
     free(a);
@@ -1861,8 +1871,7 @@ static uint64_t attach(void) {
 // other fault ends the process as it would without this.
 static void on_fault(int number, siginfo_t *info, void *context) {
     ucontext_t *u = context;
-    if (x86_fault(context)) return;
-    if (bridge_arm && mast_arm_signal(number, info, context)) return;
+    if (x86_fault(context) || (bridge_arm ? mast_arm_signal(number, info, context) : mast_ec_signal(number, info, context))) return;
     uint64_t pc = arm_thread_state64_get_pc(u->uc_mcontext->__ss);
     // An ARM64 program's function that native code called by its own address runs as native code does, without a TEB. The
     // first stub that it calls can't find its way then, and goes it from here, see _mast_arm_entry.
@@ -1871,12 +1880,27 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
     }
-    // In an ARM64 program's process it may be such a function itself that wants its TEB, which is no jump.
-    if (guests(pc) && page_of(pc) & PAGE_EXECUTE && (!bridge_arm || (uint64_t)info->si_addr == pc)) {
+#if defined(__arm64__) && !defined(MAST_IOS)
+    // The same of an ARM64EC function, on a thread that the Mac had before the process had such code: for others see mast_ec_side. It calls
+    // other code by a helper.
+    if (pc == (uint64_t)mast_ec_call && (uint64_t)info->si_addr == EC_TEB_THREAD) {
+        arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_from_native);
+        return;
+    }
+#endif
+    // Where a program has ARM64 code it may be such a function itself that wants its TEB, which is no jump.
+    if (guests(pc) && (page_of(pc) & PAGE_EXECUTE || mast_ec_at(pc)) && (!(bridge_arm || mast_ec_here) || (uint64_t)info->si_addr == pc)) {
         u->uc_mcontext->__ss.__x[16] = pc;
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
     }
+#if defined(__arm64__) && !defined(MAST_IOS)
+    if (!guests(pc) && (uint64_t)info->si_addr == pc && mast_ec_bound()) {
+        u->uc_mcontext->__ss.__x[16] = pc;
+        arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_free);
+        return;
+    }
+#endif
     char line[256];
     Dl_info at = {0};
     dladdr((void *)pc, &at);
@@ -1893,9 +1917,11 @@ static void on_fault(int number, siginfo_t *info, void *context) {
 typedef struct { uint64_t t, what, a, b, c, d, result; } Asking;
 static void asked(void *at) {
     Asking *q = at;
+    int side = mast_ec_to(EC_INSIDE);
     mast_runtime_lock();
     q->result = mast_bridge_ask(q->t, q->what, q->a, q->b, q->c, q->d);
     mast_runtime_unlock();
+    mast_ec_back(side);
 }
 // Whether this thread's own stack is too small for the runtime: the Mac gives a thread half a megabyte.
 static int small_stack(void) {
@@ -2665,7 +2691,8 @@ uint64_t mast_bridge(uint64_t t, uint64_t what, uint64_t a, uint64_t b, uint64_t
     // The records of bridges' own threads don't have it. The process says it, not what the thread runs now: a 64-bit program can have some
     // 32-bit code, as AION 2's protection does.
     if (t && FIELD(t, THREAD_PROCESS) && FIELD(FIELD(t, THREAD_PROCESS), PROCESS_NARROW)) bridge_narrow = 1;
-    if (t && FIELD(t, THREAD_ARM)) bridge_arm = 1;
+    // Not of an x86-64 program with ARM64EC code, ARM_MIXED: to its functions it is as any other for x86-64.
+    if (t && FIELD(t, THREAD_ARM) == 1) bridge_arm = 1;
     switch (what) {
     case BRIDGE_HAS:
         pthread_once(&scanned, scan);

@@ -50,7 +50,9 @@ const TURN: u64 = 208;
 /// 1 and the hash that the image's translations are kept under, as `pe::map` found it, or 0 if it has to be made from memory: then
 /// another process wrote to the image.
 pub const HASH: u64 = 216;
-const RECORD: u64 = 256;
+/// Where the entries of ARM64EC functions are, and their size, or zeros.
+const NATIVE: u64 = 256;
+const RECORD: u64 = 272;
 const MOST: u64 = 1024;
 
 const STARTED: u64 = 1;
@@ -422,9 +424,11 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
     let own = over || (found.root == layer && !mono);
     let file = if over { s.open(layer, spot.path, O_READ) } else { s.open(found.root, found.path, O_READ) }.map_err(from_host)?;
     let mut il = false;
+    let mut mixed = false;
     match pe::read_headers(s, file) {
         Ok((h, b)) => {
             il = pe::only_il(s, file, &h, b);
+            mixed = pe::is_mixed(s, file, &h, b);
             let why: &[u8] = match h.machine {
                 0x8664 | 0x14C | 0xAA64 if il => b"",
                 0xAA64 if s.arm() => b"",
@@ -432,7 +436,7 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
                 0x8664 if s.narrow() => b" is for 64-bit programs, and this process is a 32-bit one",
                 0x14C if s.narrow() => b"",
                 0x14C => b" is for 32-bit programs, and this process is a 64-bit one",
-                0x8664 if pe::is_mixed(s, file, &h, b) => b" is an ARM64EC file, ARM64 code for x86-64 programs, which Mast doesn't run yet",
+                0x8664 if mixed => crate::ec::refusal(s),
                 0x8664 => b"",
                 0xAA64 => b" is for ARM64 programs, and this process is an x86 one",
                 _ => b" is for a processor that Mast doesn't run",
@@ -445,7 +449,10 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
         }
         Err(_) => {}
     }
-    let m = enter_file(s, at, file, own)?;
+    let m = match enter_file(s, at, file, own) {
+        Ok(m) => m,
+        Err(e) => { if mixed && e == INVALID_IMAGE_FORMAT { say(s, &[(b"", at), (crate::ec::DAMAGED, NONE)]); } return Err(e); }
+    };
     // Its import and its entry point are for loaders that don't know .NET, and in the way of a process of the other kind.
     if il { poke(m + STATE, peek(m + STATE) | ONLY_IL); poke(m + ENTRY, 0); }
     // One of Mast's own, also when it is named by its whole path.
@@ -453,12 +460,15 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
     Ok(m)
 }
 
+/// The table that has the entry of the function at an address of a module: where in the image, and its size.
+pub fn functions<S: Sys>(s: &S, m: u64, address: u64) -> (u64, u64) { let at = m + if vm::is_ec(s, address) { NATIVE } else { FUNCTIONS }; (peek(at), peek(at + 8)) }
+
 /// The same of an open file that is an image for x86-64, which it closes.
 fn enter_file<S: Sys>(s: &S, at: Wide, file: u64, own: bool) -> Result<u64, u64> {
     let (id, volume) = match s.stat_open(file) { Ok(stat) => (stat.id, stat.volume), Err(_) => (0, 0) };
     // None of Mast's own is translated ahead.
-    let hash = scratch(s, RECORD - HASH);
-    fill(hash, 0, RECORD - HASH);
+    let hash = scratch(s, NATIVE - HASH);
+    fill(hash, 0, NATIVE - HASH);
     let mapped = pe::map(s, file, if own { 0 } else { hash });
     s.close(file);
     let (base, h) = mapped?;
@@ -468,7 +478,7 @@ fn enter_file<S: Sys>(s: &S, at: Wide, file: u64, own: bool) -> Result<u64, u64>
     poke(m + BASE, base);
     poke(m + SIZE, round_up(h.size, 4096));
     poke(m + PREFERRED, h.base);
-    copy(m + HASH, hash, RECORD - HASH);
+    copy(m + HASH, hash, NATIVE - HASH);
     poke(m + FILE_ID, id);
     poke(m + FILE_VOLUME, volume);
     // A program that another one loads is there for its resources and exports: none of its code runs.
@@ -478,6 +488,7 @@ fn enter_file<S: Sys>(s: &S, at: Wide, file: u64, own: bool) -> Result<u64, u64>
     let (functions, storage) = (image(m).directory(s, pe::UNWIND_TABLE), image(m).directory(s, pe::TLS));
     poke(m + FUNCTIONS, functions.0);
     poke(m + FUNCTIONS + 8, functions.1);
+    if s.mixed() { let (at, size) = crate::ec::functions(s, image(m)); poke(m + NATIVE, at); poke(m + NATIVE + 8, size); }
     poke(m + STORAGE, storage.0);
     poke(m + STORAGE + 8, storage.1);
     let kept = keep_wide(at);
@@ -808,6 +819,7 @@ fn bind<S: Sys>(s: &S, m: u64, look: Look, depth: u64) -> Result<(), u64> {
     let word = i.word(s);
     let top = 8 * word - 1;
     let folder = look.first(m);
+    let second = if s.mixed() { crate::ec::second_table(s, i) } else { 0 };
     let mut at = start;
     loop {
         let d = i.at(s, at, 20)?;
@@ -873,6 +885,7 @@ fn bind<S: Sys>(s: &S, m: u64, look: Look, depth: u64) -> Result<(), u64> {
             let slot = table + word * k;
             i.at(s, slot, word)?;
             if word == 4 { poke32(i.base + slot, address); } else { vm::put(s, i.base + slot, address); }
+            if second != 0 { crate::ec::bind(s, i, slot.wrapping_add(second), address)?; }
             k += 1;
         }
         at += 20;

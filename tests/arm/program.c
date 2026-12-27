@@ -66,6 +66,7 @@ static void numbers(void) {
 static volatile LONG count, stop, spins;
 static DWORD WINAPI adds(void *p) { for (int i = 0; i < 20000; i++) InterlockedIncrement(&count); return (DWORD)(ULONG_PTR)p; }
 static DWORD WINAPI spin(void *p) { while (!stop) spins++; return 5; }
+static DWORD WINAPI early(void *p) { return (DWORD)(ULONG_PTR)p; }
 static __thread int own = 11;
 static DWORD WINAPI local(void *p) { int before = own; own = 22; *(int *)p = before; return own; }
 static void threads(void) {
@@ -82,6 +83,21 @@ static void threads(void) {
     GetExitCodeThread(h[0], &code);
     CHECK(seen == 11 && code == 22 && own == 11);
     CloseHandle(h[0]);
+
+    // Its registers can be read and set from its first moment on, before its function's first instruction too.
+    int lost = 0;
+    for (int i = 0; i < 1500; i++) {
+        h[0] = CreateThread(NULL, 0, early, (void *)(ULONG_PTR)(i + 100), 0, NULL);
+        for (volatile int k = 0; k < i * 8; k++) { }
+        if (SuspendThread(h[0]) != (DWORD)-1) {
+            CONTEXT c = { .ContextFlags = CONTEXT_FULL };
+            if (GetThreadContext(h[0], &c)) SetThreadContext(h[0], &c);
+            ResumeThread(h[0]);
+        }
+        if (WaitForSingleObject(h[0], 5000) != WAIT_OBJECT_0 || !GetExitCodeThread(h[0], &code) || code != (DWORD)i + 100) lost++;
+        CloseHandle(h[0]);
+    }
+    CHECK(lost == 0);
 
     // One that never calls anything stops all the same, and goes on as if nothing had been.
     h[0] = CreateThread(NULL, 0, spin, NULL, 0, NULL);

@@ -7,7 +7,7 @@
 # DLLs that a bridge has as files. `host/build.sh` comes first.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-here=tests/bridge out=$PWD/build/tests/bridge
+here=tests/bridge out=${OUT:-$PWD/build/tests/bridge}
 rm -rf "$out" && mkdir -p "$out"/{bridges/echo,bridges/broken,program,own}
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 

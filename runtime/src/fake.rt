@@ -177,6 +177,11 @@ impl Vm for Fake {
     fn rights(&self, _at: u64, _size: u64, _value: u64) -> bool { false }
     fn guard(&self, _at: u64, _size: u64, _value: u64) {}
     fn make_code(&self, _at: u64, _size: u64) -> bool { false }
+    fn ec_start(&self, _maps: u64) -> u64 { 0 }
+    fn ec_helper(&self, _which: u64) -> u64 { 0 }
+    fn ec_thunk(&self, _at: u64) -> u64 { 0 }
+    fn ec_code(&self, _at: u64, _size: u64) -> bool { false }
+    fn ec_data(&self, _at: u64, _size: u64) -> bool { false }
     fn show_clocks(&self) {}
     fn one_apart(&self, _at: u64) -> u64 { 0 }
     fn cache_full(&self) -> bool { false }

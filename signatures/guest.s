@@ -87,12 +87,18 @@ QUICK KiUserExceptionDispatcher
 1:
 // The registers as the caller has them after the call, each of which it finds as it was: functions that see every system service's end
 // call this, and count on that. The debug registers aren't among them, and the flags say so: whoever restores the CONTEXT would
-// else get breakpoints from what was in that memory. A CONTEXT that isn't aligned is the runtime's to deal with.
+// else get breakpoints from what was in that memory. A CONTEXT that isn't aligned is the runtime's to deal with, and so is one for
+// ARM64EC code, whose call came by a thunk: that ends in `blr x16`, 0xD63F0200.
 QUICK RtlCaptureContext
     pushfq
     test cl, 15
     jnz 8f
     mov [rcx + 0x78], rax
+    mov rax, [rsp + 8]
+    test eax, 0xFFC
+    jz 7f
+    cmp dword ptr [rax - 4], 0xD63F0200
+    je 7f
     mov [rcx + 0x80], rcx
     mov [rcx + 0x88], rdx
     mov [rcx + 0x90], rbx
@@ -122,6 +128,7 @@ QUICK RtlCaptureContext
     mov rax, [rcx + 0x78]
     popfq
     ret
+7:  mov rax, [rcx + 0x78]
 8:  popfq
 QUICK GetCurrentThreadId
     mov eax, gs:[0x48]

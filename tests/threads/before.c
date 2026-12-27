@@ -13,6 +13,9 @@ static void CALLBACK called(ULONG_PTR p) { in = GetCurrentThreadId(); *(volatile
 
 // Before the entry point, where a DLL's DllMain would be too: without the C runtime.
 static void NTAPI attach(void *base, DWORD why, void *reserved) { if (why == DLL_PROCESS_ATTACH) QueueUserAPC(called, GetCurrentThread(), (ULONG_PTR)&first); }
+// Clang's linker leaves out the directory that names the callbacks unless something asks for it.
+extern char _tls_used[];
+void *tls_directory = _tls_used;
 #ifdef _WIN64
 __attribute__((section(".CRT$XLC"), used)) static PIMAGE_TLS_CALLBACK callback = attach;
 #else

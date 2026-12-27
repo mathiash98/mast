@@ -13,7 +13,16 @@
 
 #define API __stdcall
 typedef struct { int32_t x, y; } Two;
+#ifdef __arm64ec__
+// x86-64 gives such a structure by its address. Clang 23 does so from ARM64EC code only if it is told.
+typedef const struct Bytes { uint8_t r, g, b; } *Three;
+#define THREE(a, b, c) (&(struct Bytes){ a, b, c })
+#define THE(three) (*(three))
+#else
 typedef struct { uint8_t r, g, b; } Three;
+#define THREE(a, b, c) (Three){ a, b, c }
+#define THE(three) (three)
+#endif
 typedef struct { int32_t a, b, c; } Twelve;
 typedef struct { uint64_t a, b; } Sixteen;
 typedef struct { uint64_t a, b, c; } Large;
@@ -111,7 +120,7 @@ static int64_t API every(int8_t a, uint16_t d, int64_t f, float g, double h, SIZ
     fine = fine && *(uint32_t *)j == WordNow() && HandleNumber(k) == 5 && !strcmp(l, "text") && !wcscmp(m, L"abc");
     fine = fine && n[0].kind == 1 && n[0].size == 2 && !strcmp(n[0].name, "three") && *(uint32_t *)n[0].data == WordNow() && HandleNumber(n[0].handle) == 4;
     fine = fine && n[1].kind == 7 && !strcmp(n[1].name, "nine") && !n[1].data && n[1].large == 10 && n[1].small == 11 && n[0].small == -6;
-    fine = fine && p->v->Get(p) == 44 && q.x == 1 && q.w == 4 && r.r == 5 && r.b == 7 && s[0] == 1 && s[3] == 4;
+    fine = fine && p->v->Get(p) == 44 && q.x == 1 && q.w == 4 && THE(r).r == 5 && THE(r).b == 7 && s[0] == 1 && s[3] == 4;
     o->size = 4242;
     o->thing = p;
     o->small = -3;
@@ -127,13 +136,22 @@ static uint32_t API enters(void *at) {
     return CallAndLeave(leaves, at, 100, &item);
 }
 // The same with nothing but a jump, as .NET's handler does: nobody tells Mast.
+// Clang has no jump of its own for ARM64EC.
+#if defined(__arm64ec__) || defined(__aarch64__)
+#define JUMP_TO longjmp
+#define COME_BACK setjmp
+static jmp_buf place;
+#else
+#define JUMP_TO __builtin_longjmp
+#define COME_BACK __builtin_setjmp
 static void *place[5];
+#endif
 static volatile int came_back;
-static uint32_t API jumps(void *at) { if (at) __builtin_longjmp(place, 1); return 5; }
+static uint32_t API jumps(void *at) { if (at) JUMP_TO(place, 1); return 5; }
 static const Item one = { 1, 1, "x", 0, 0, 0, 0, 0 };
 static __attribute__((noinline)) void leave_by_a_jump(void) { volatile char deep[4096]; deep[0] = 0; CallAndLeave(jumps, (void *)deep, 100, &one); came_back++; }
 static __attribute__((noinline)) uint32_t left_by_a_jump(void) {
-    if (!__builtin_setjmp(place)) leave_by_a_jump();
+    if (!COME_BACK(place)) leave_by_a_jump();
     return came_back ? 0 : CallAndLeave(jumps, 0, 100, &one);
 }
 // Functions that are made while the program runs, at one place after the other.
@@ -209,7 +227,7 @@ int main(void) {
     CHECK(Half(5) == 2.5f && Half(-1e-40f) == -0.5e-40f);
     CHECK(Small(0x1FF) == -1 && Small(0x17F) == 127);
     Nothing();
-    int64_t s = Structures((Two){ 1, 2 }, (Three){ 1, 2, 3 }, (Twelve){ 1, 2, 3 }, (Sixteen){ 1, 2 }, (Large){ 1, 2, 3 }, (Two){ 3, 4 }, (Sixteen){ 2, 3 });
+    int64_t s = Structures((Two){ 1, 2 }, THREE(1, 2, 3), (Twelve){ 1, 2, 3 }, (Sixteen){ 1, 2 }, (Large){ 1, 2, 3 }, (Two){ 3, 4 }, (Sixteen){ 2, 3 });
     CHECK(s == 21 + 600 + 6000 + 300000 + 60000000 + 7000000000 + 500000000000, "%I64d", s);
     float r = Reals((Vector){ 1, 2, 3, 4 }, (Pair){ 5, 6 }, 7, (Vector){ 8, 9, 10, 11 });
     CHECK(r == 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 + 121, "%g", r);

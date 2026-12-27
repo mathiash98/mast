@@ -80,7 +80,7 @@ static int from_the_top(void) {
 }
 
 static SIZE_T held(void) { PROCESS_MEMORY_COUNTERS m = { sizeof m }; GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m); return m.PagefileUsage; }
-static __attribute__((noinline)) int deep(int n) { volatile char b[8192]; b[0] = n; b[8191] = n; return n ? deep(n - 1) + b[0] : b[8191]; }
+static __attribute__((noinline)) int deep(int n) { volatile char b[8192]; __asm__ volatile("" : : "r"(b) : "memory"); b[0] = n; b[8191] = n; return n ? deep(n - 1) + b[0] : b[8191]; }
 #define IS(c) do { if (!(c)) { printf("line %d: %s, error %lu\n", __LINE__, #c, GetLastError()); bad++; } } while (0)
 // What the calls about memory say, and what they cost of it.
 static int kinds(void) {

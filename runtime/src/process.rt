@@ -115,7 +115,7 @@ pub fn set_up_thread_of<S: Sys>(s: &S, t: u64, reserve: u64, commit: u64, number
     poke(teb + 0x1260, teb + 0x1268);
     poke(teb + 0x1478, low);
     poke(t + TEB, teb);
-    if peek(t + ARM) != 0 {
+    if peek(t + ARM) == 1 {
         poke(teb + 0x1F00, s.p(ARM_ENTRY));
         poke(teb + 0x1F08, t);
         poke(t + A_SP, high - 0x40);

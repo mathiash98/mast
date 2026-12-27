@@ -6,7 +6,7 @@
 //! moment in which another thread could take the place. JIT compilers and ring buffers use them.
 //!
 //! Partial: another process's memory takes no extended parameters and no placeholders. NUMA nodes and attributes are
-//! read and mean nothing here. A view in a placeholder begins at a multiple of 16 KB, the size of the Mac's pages.
+//! read and mean nothing here, but for memory that is to have ARM64EC code, see `ec`. A view in a placeholder begins at a multiple of 16 KB, the size of the Mac's pages.
 
 use crate::effects::*;
 use crate::state::*;
@@ -21,6 +21,20 @@ const REPLACE_PLACEHOLDER: u64 = 0x4000;
 /// MEM_PRESERVE_PLACEHOLDER, of VirtualFree and UnmapViewOfFile2.
 const PRESERVE: u64 = 2;
 
+/// MemExtendedParameterAttributeFlags, and MEM_EXTENDED_PARAMETER_EC_CODE in it.
+const ATTRIBUTES: u64 = 5;
+const EC_CODE: u64 = 0x40;
+
+/// Whether MEM_EXTENDED_PARAMETERs, which `limits` looked at, ask for memory for ARM64EC code.
+fn for_ec<S: Sys>(s: &S, at: u64, count: u64) -> Result<bool, Fault> {
+    let mut i = 0u64;
+    while i < count & 0xFFFFFFFF {
+        let p = at + 16 * i;
+        if s.r64(p)? & 0xFF == ATTRIBUTES && s.r64(p + 8)? & EC_CODE != 0 { return Ok(true); }
+        i += 1;
+    }
+    Ok(false)
+}
 /// Of MEM_EXTENDED_PARAMETERs, the lowest and highest address and the alignment that they ask for: 0 for none.
 fn limits<S: Sys>(s: &S, at: u64, count: u64) -> Result<Result<(u64, u64, u64), u64>, Fault> {
     let mut found = (0u64, 0u64, 0u64);
@@ -51,6 +65,9 @@ fn allocate<S: Sys>(s: &S, process: u64, at: u64, size: u64, kind: u64, protect:
     let bound = low | high | align != 0;
     if bound && at != 0 { return Ok(Err(INVALID_PARAMETER)); }
     let (kind, protect) = (kind & 0xFFFFFFFF, protect & 0xFFFFFFFF);
+    let ec = for_ec(s, more, count)?;
+    // A program without such code has an x64 processor here, which runs none. Only new memory gets to be of the other kind.
+    if ec && (!s.mixed() || p != 0 || kind & vm::MEM_RESERVE == 0 || kind & RESERVE_PLACEHOLDER != 0) { return Ok(Err(INVALID_PARAMETER)); }
     let special = kind & (RESERVE_PLACEHOLDER | REPLACE_PLACEHOLDER);
     if p != 0 {
         if bound || special != 0 { return Ok(Err(NOT_SUPPORTED)); }
@@ -59,7 +76,9 @@ fn allocate<S: Sys>(s: &S, process: u64, at: u64, size: u64, kind: u64, protect:
     if size == 0 { return Ok(Err(INVALID_PARAMETER)); }
     if special == REPLACE_PLACEHOLDER {
         if at & 0xFFF != 0 || size & 0xFFF != 0 || kind & vm::MEM_RESERVE == 0 { return Ok(Err(INVALID_PARAMETER)); }
-        return Ok(vm::fill_placeholder(s, at, size, kind & !special, protect));
+        let made = vm::fill_placeholder(s, at, size, kind & !special, protect);
+        if let Ok((at, whole)) = made { if ec { vm::make_ec(s, at, whole, protect); } }
+        return Ok(made);
     }
     if special != 0 && (special != RESERVE_PLACEHOLDER || kind & !(RESERVE_PLACEHOLDER | vm::MEM_TOP_DOWN) != vm::MEM_RESERVE || protect != 1 || size & 0xFFF != 0) { return Ok(Err(INVALID_PARAMETER)); }
     let at = if bound {
@@ -69,7 +88,7 @@ fn allocate<S: Sys>(s: &S, process: u64, at: u64, size: u64, kind: u64, protect:
         }
     } else { at };
     let made = vm::allocate(s, at, size, kind & !special, protect, 0);
-    if let Ok((at, _)) = made { if special != 0 { vm::mark_placeholder(s, at); } }
+    if let Ok((at, whole)) = made { if special != 0 { vm::mark_placeholder(s, at); } if ec { vm::make_ec(s, at, whole, protect); } }
     Ok(made)
 }
 pub fn VirtualAlloc2<S: Sys>(s: &S, process: u64, at: u64, size: u64, kind: u64, protect: u64, more: u64, count: u64) -> Answer {

@@ -21,12 +21,12 @@ pub const C_PC: u64 = 0x108;
 pub const C_SP: u64 = 0x100;
 const C_FLAGS: u64 = 0x00;
 const C_CPSR: u64 = 0x04;
-const C_X: u64 = 0x08;
+pub const C_X: u64 = 0x08;
 const C_LR: u64 = C_X + 8 * 30;
-const C_V: u64 = 0x110;
+pub const C_V: u64 = 0x110;
 const C_FPCR: u64 = 0x310;
 const C_FPSR: u64 = 0x314;
-const C_SIZE: u64 = 0x390;
+pub const C_SIZE: u64 = 0x390;
 const FULL: u64 = 0x400007;
 /// CONTEXT_UNWOUND_TO_CALL: the program counter is where a call returns to, and not what runs.
 const TO_CALL: u64 = 0x20000000;
@@ -150,8 +150,25 @@ pub fn capture_at(t: u64, to: u64) {
     poke32(to + C_FPSR, peek(t + A_FPSR));
     fill(to + 0x318, 0, 0x78);
 }
+/// A thread that stopped before the first instruction of a function that Mast calls: its registers are where x64's would be, and go
+/// to where the program's own are. It goes on with those.
+fn at_first(t: u64) {
+    if peek(t + ARM_HOW) != BEGINS { return; }
+    let rsp = peek(t + RSP);
+    poke(t + A_X, peek(t + RCX));
+    poke(t + A_X + 8, peek(t + RDX));
+    poke(t + A_X + 16, peek(t + R8));
+    poke(t + A_X + 24, peek(t + R9));
+    copy(t + A_X + 32, rsp + 40, 32);
+    poke(t + A_X + 8 * 30, peek(rsp));
+    copy(t + A_V, t + VECTORS, 64);
+    poke(t + A_SP, rsp + BELOW);
+    poke(t + A_PC, peek(t + RIP));
+    poke(t + ARM_HOW, WHOLE);
+}
 /// The same of another thread. One that waits in a call is about to return from it.
 pub fn capture_other(t: u64, to: u64) {
+    at_first(t);
     capture_at(t, to);
     if peek(t + ARM_HOW) == CALLED { returned(to); }
     if peek(t + ARM_HOW) != WHOLE { poke(to + C_X, peek(t + RAX)); }
@@ -178,6 +195,7 @@ pub fn restore_at(t: u64, from: u64) {
 }
 /// The same for another thread. What the call that it waits in gives is still to come.
 pub fn restore_other(t: u64, from: u64) {
+    at_first(t);
     let how = peek(t + ARM_HOW);
     if how == CALLED && peek32(from + C_FLAGS) & 1 == 0 { poke(t + A_PC, peek(t + A_X + 8 * 30)); }
     let (rip, rsp) = (peek(t + RIP), peek(t + RSP));
@@ -197,9 +215,17 @@ pub fn swap<S: Sys>(s: &S, at: u64) {
     while i < 19 { let v = s.t(kept(i)); s.set_t(kept(i), peek(at + 8 * i)); poke(at + 8 * i, v); i += 1; }
 }
 /// The second argument of a function that Mast called, by its frame: for a catch block it is the frame of the function that it is of.
-pub fn second<S: Sys>(s: &S, frame: u64) -> Answer { s.r64(frame - 64 + F_SECOND) }
+pub fn second<S: Sys>(s: &S, frame: u64) -> Answer { s.r64(if s.arm() { frame - 64 + F_SECOND } else { frame + 8 }) }
 /// Calls a funclet of the function whose DISPATCHER_CONTEXT this is.
 pub fn call_part<S: Sys>(s: &S, function: u64, arguments: &[u64], own: u64) -> Answer {
+    if own != 0 && s.mixed() && crate::ec::native(s, s.r64(own)?) {
+        let mine = scratch(s, KEPT);
+        copy(mine, s.span(s.r64(own + 0x50)?, KEPT, READ)?, KEPT);
+        crate::ec::swap(s, mine);
+        let r = crate::ec::call_part(s, function, arguments);
+        crate::ec::swap(s, mine);
+        return r;
+    }
     if !s.arm() || own == 0 { return s.call(function, arguments); }
     let from = s.r64(own + 0x50)?;
     if from == 0 { return s.call(function, arguments); }

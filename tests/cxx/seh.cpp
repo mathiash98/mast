@@ -37,7 +37,7 @@ static void translate(unsigned code, _EXCEPTION_POINTERS *p) {
 static void looks(unsigned, _EXCEPTION_POINTERS *) { calls++; }
 
 __declspec(noinline) static int load(volatile int *p) { return *p; }
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__arm64ec__)
 // The processor gives 0 for it. Microsoft's compiler looks before it divides, and Clang doesn't.
 __declspec(noinline) static int divide(volatile int *a, volatile int *b) { if (!*b) __asm__ volatile("brk #0xF004"); return *a / *b; }
 #else

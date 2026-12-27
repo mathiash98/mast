@@ -60,17 +60,17 @@ static void text(int unit) {
             int w = -1; for (int i = 0; i + size <= n && w < 0; i++) if (!memcmp(p + i * unit, q, size * unit)) w = i;
             check(find(p, q) == (w < 0 ? NULL : p + w * unit), "a text in another", n, o, k);
         }
-        put(q, unit, -1, 0x5A);
+        put(q - unit, unit, 0, 0x5A);
         memset(q, 0x33, (n + 1) * unit);
-        check(copy(q, p) == q && !memcmp(p, q, (n + 1) * unit) && at(q, unit, -1) == 0x5A, "the copy", n, o, 0);
+        check(copy(q, p) == q && !memcmp(p, q, (n + 1) * unit) && at(q - unit, unit, 0) == 0x5A, "the copy", n, o, 0);
         int m = any() % (n + 1);
         put(q, unit, m, 0);
-        check(append(q, p) == q && !memcmp(p, q, m * unit) && !memcmp(q + m * unit, p, (n + 1) * unit) && at(q, unit, -1) == 0x5A, "the text behind another", n, o, m);
+        check(append(q, p) == q && !memcmp(p, q, m * unit) && !memcmp(q + m * unit, p, (n + 1) * unit) && at(q - unit, unit, 0) == 0x5A, "the text behind another", n, o, m);
         for (int k = 0; k < 3; k++) {
             int count = k == 0 ? m : k == 1 ? n : n + 1 + any() % 40, good = 1;
             uint8_t *t = eb - (count + o) * unit;
-            put(t, unit, -1, 0x5A); memset(t, 0x33, count * unit);
-            good = some(t, p, count) == t && at(t, unit, -1) == 0x5A;
+            put(t - unit, unit, 0, 0x5A); memset(t, 0x33, count * unit);
+            good = some(t, p, count) == t && at(t - unit, unit, 0) == 0x5A;
             for (int i = 0; i < count; i++) good &= at(t, unit, i) == (i < n ? at(p, unit, i) : 0);
             check(good, "a part of a text", n, o, count);
         }

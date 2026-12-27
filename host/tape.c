@@ -560,8 +560,23 @@ static int clocks_keep(u64 page, uint64_t now) {
     return kept;
 }
 #endif
+static _Atomic uint64_t written;
+// ARM64EC code reads the page without anybody who hears of it, so a thread writes the times from the start of such a process on. It does
+// that as often as Windows with a program that asks for a fine clock, or nearly.
+static void *show_time(void *page) {
+    pthread_setname_np("Windows' clocks");
+    for (;;) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
+        if (now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks((u64)page);
+        usleep(4000);
+    }
+    return NULL;
+}
+void mast_show_time(u64 page) {
+    pthread_t t;
+    if (!pthread_create(&t, NULL, show_time, (void *)page)) pthread_detach(t);
+}
 u64 x86_host_clock_page(u64 state, u64 page) {
-    static _Atomic uint64_t written;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
     if (!mast_tape && last) {
 #if defined(__aarch64__)

@@ -348,6 +348,8 @@ fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u6
         }
         Shared::Gets(fd, facts) => give_image(s, fd, h, facts, base, hash),
     }
+    // Not before the image is this process's own: what the loader fills in for ARM64EC code differs between them.
+    if h.machine == 0x8664 && !flat { crate::ec::prepare(s, base, h)?; }
     // The rights come last, since the relocations may be in pages that the program can't write.
     if !flat && !vm::image_pages(s, base, h.headers, 0x02) { return Err(NO_MEMORY); }
     let mut i = 0u64;
@@ -624,7 +626,7 @@ pub fn function_entry<S: Sys>(s: &S, image: Image, place: (u64, u64), address: u
     if start == 0 { return None; }
     let Ok(table) = image.at(s, start, size) else { return None; };
     let offset = address - image.base;
-    if s.arm() { return crate::arm::entry_in(s, table, size / 8, image.base, offset); }
+    if crate::ec::native(s, address) { return crate::arm::entry_in(s, table, size / 8, image.base, offset); }
     let (mut low, mut high) = (0u64, size / 12);
     while low < high {
         let middle = (low + high) / 2;

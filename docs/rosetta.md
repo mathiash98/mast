@@ -240,7 +240,7 @@ Found by tests of its behaviour, `tests/intel/facts.c` among them:
 | **macOS 15** | A Mac with it. The compiler finds no function that is too new for it without a check, but nothing was run there. Files opened inside a folder only (`O_RESOLVE_BENEATH`) and the search for the Mac's thread block are the first to look at |
 | **Games** | Deadlock was played. What a [call costs](#what-a-call-costs) shows most in games with many small calls |
 | **.NET Framework** | Mono's own part for the Mac |
-| **ARM64 programs** | Never: Rosetta is for x86-64 processes only |
+| **ARM64 programs**, ARM64EC programs and DLLs | Never: Rosetta is for x86-64 processes only. Mast says that its arm64 build runs them |
 | **A Mac with an Intel processor** | Not a goal, and not tried |
 
 ## Rattle's own compiler
