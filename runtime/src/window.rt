@@ -3672,7 +3672,8 @@ pub fn GetKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
 pub fn GetAsyncKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
     let at = input(s) + I_PRESSED + (vk & 0xFF);
     let pressed = peek8(at);
-    poke8(at, 0);
+    // Not written when there is nothing to take away: games ask for many keys, from several threads.
+    if pressed != 0 { poke8(at, 0); }
     Ok(pressed | if key_state(s, vk) & 0x80 != 0 { 0x8000 } else { 0 })
 }
 /// The state of a key or a button from the Mac, from SendInput or from another process: down or up, and whether it is toggled.
