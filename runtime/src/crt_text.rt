@@ -677,8 +677,14 @@ pub fn _lfind_s<S: Sys>(s: &S, key: u64, base: u64, count: u64, size: u64, f: u6
 
 /// The generator that programs see on Windows, whose sequence after srand(1), 41, 18467, 6334, 26500, many rely on: the
 /// linear congruential one with the multiplier 214013 and the increment 2531011, of which rand gives bits 16 to 30.
-pub fn rand<S: Sys>(s: &S) -> Answer { let v = (crt::c(s, crt::SEED).wrapping_mul(214013).wrapping_add(2531011)) & 0xFFFFFFFF; crt::set_c(s, crt::SEED, v); Ok((v >> 16) & 0x7FFF) }
-pub fn srand<S: Sys>(s: &S, seed: u64) -> Answer { crt::set_c(s, crt::SEED, seed); Ok(0) }
+/// Each thread has a row of its own, which begins with the seed 1. What is kept is the seed changed by that 1, as a new block is all zeros.
+pub fn rand<S: Sys>(s: &S) -> Answer {
+    let at = crt::mine(s) + crt::SEED;
+    let v = ((peek32(at) ^ 1).wrapping_mul(214013).wrapping_add(2531011)) & 0xFFFFFFFF;
+    poke32(at, v ^ 1);
+    Ok((v >> 16) & 0x7FFF)
+}
+pub fn srand<S: Sys>(s: &S, seed: u64) -> Answer { poke32(crt::mine(s) + crt::SEED, seed ^ 1); Ok(0) }
 pub fn rand_s<S: Sys>(s: &S, to: u64) -> Answer { if to == 0 { return invalid(s, EINVAL, EINVAL); } let b = scratch(s, 8); s.random(b, 4); s.w32(to, peek32(b))?; Ok(0) }
 pub fn abs<S: Sys>(_s: &S, v: u64) -> Answer { Ok(if negative(v) { minus(v) } else { v }) }
 pub fn labs<S: Sys>(_s: &S, v: u64) -> Answer { Ok(if negative(v) { minus(v) } else { v }) }

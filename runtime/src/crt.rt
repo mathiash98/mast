@@ -25,7 +25,6 @@ pub const PAGE: u64 = 0x18;
 const INVALID: u64 = 0x28;
 const NEW: u64 = 0x30;
 const NEW_MODE: u64 = 0x38;
-pub const SEED: u64 = 0x40;
 pub const TOKEN: u64 = 0x48; // and for wide text
 const ABORTS: u64 = 0x58;
 const SIGNALS: u64 = 0x60; // up to 23 of them
@@ -74,6 +73,8 @@ const NUMBERS: u64 = 0x150; // errno's count, then pointers to the messages
 /// How many C++ exceptions were thrown and not yet caught, see `vcrt`.
 pub const UNCAUGHT: u64 = 0x1B8;
 pub const ONE: u64 = 0x1C0; // a character for the console
+/// What rand goes on from, in the thread's block.
+pub const SEED: u64 = 0x1C8;
 /// The catch blocks that run, see `cxx`: their count, then 16 entries of 32 bytes.
 pub const ACTIVE_CATCHES: u64 = 0x480;
 /// The thread's function of _set_se_translator, then an EXCEPTION_POINTERS for it.
@@ -108,7 +109,6 @@ pub fn record<S: Sys>(s: &S) -> u64 {
     s.set_p(CRT, r);
     let g = process::guest_keep(s, SIZE);
     poke(r + SHARED, g);
-    poke(r + SEED, 1);
     poke(r + ABORTS, 3);
     poke32(g + FILE_MODE, 0x4000);
     set_locale(s, 0);
@@ -662,7 +662,7 @@ fn replaced<S: Sys>(s: &S, which: u64) -> u64 {
     if last != 0 && at.wrapping_sub(peek(last + module::BASE)) < peek(last + module::SIZE) { m = c(s, ITS_RUNTIME); } else {
         let here = module::containing(s, at);
         match here { Some(own) => if peek(own + module::MALLOC) != 0 { m = own; }, None => {} }
-        // A DLL without a malloc of its own, such as vcruntime140, has ucrtbase's.
+        // A DLL without a malloc, such as vcruntime140, has ucrtbase's.
         if m == 0 { match module::loaded(s, ascii(s, b"ucrtbase.dll")) { Some(other) => { m = other; } None => return 0 } }
         match here { Some(own) => if peek(own + module::STATE) & peek(m + module::STATE) & module::SYSTEM != 0 { set_c(s, CALLED, own); set_c(s, ITS_RUNTIME, m); }, None => {} }
     }
