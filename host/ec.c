@@ -9,6 +9,7 @@
 
 #include <libkern/OSCacheControl.h>
 #include <pthread.h>
+#include <pthread/introspection.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -41,6 +42,28 @@ uint64_t mast_ec_thunk;
 static pthread_key_t key;
 
 static int is_ec(uint64_t at) { return at >> 47 == 0 && mast_ec_map[at >> 15] >> (at >> 12 & 7) & 1; }
+
+// The Mac's code calls the program's functions by their own addresses. Those of x86-64 are no code to the processor, so each such call is
+// a fault, and Mast makes a call of the program's of it, with the function's types and with objects that the program knows, see on_fault in
+// bridge.c. ARM64EC code would just run. But the Mac says for each thread whether it runs memory of a translator's or writes to it, and all
+// ARM64EC code is in such: while a thread runs the Mac's code it is the latter, and these calls are faults too.
+int mast_ec_here;
+static __thread int side_now;
+static pthread_introspection_hook_t hook_before;
+int mast_ec_side(int side) {
+    int was = side_now;
+    side_now = side;
+    pthread_jit_write_protect_np(side != EC_OUTSIDE);
+    return was;
+}
+int mast_ec_at(uint64_t at) { return mast_ec_here && is_ec(at); }
+int mast_ec_bound(void) { return side_now == EC_OUTSIDE; }
+// Threads that the Mac's code makes run nothing else. Those of the program come from host/threads.s, which says so.
+static void thread_event(unsigned event, pthread_t thread, void *at, size_t size) {
+    if (event == PTHREAD_INTROSPECTION_THREAD_START) mast_ec_side(EC_OUTSIDE);
+    if (hook_before) hook_before(event, thread, at, size);
+}
+void mast_ec_begin(void) { mast_ec_back(EC_INSIDE); }
 
 static void done_with(void *stack) {
     stack_t off = { .ss_flags = SS_DISABLE };
@@ -316,6 +339,9 @@ uint64_t mast_ec_start(uint64_t maps) {
     int wanted[] = { SIGILL, SIGTRAP, SIGFPE, SIGSEGV, SIGBUS, SIGEMT };
     for (unsigned i = 0; i < sizeof wanted / sizeof *wanted; i++) sigaction(wanted[i], &act, &before[wanted[i]]);
     mast_show_time(0x7FFE0000);
+    // In this order: a thread of the program's that starts now looks at the first after the second had its say.
+    __atomic_store_n(&mast_ec_here, 1, __ATOMIC_SEQ_CST);
+    hook_before = pthread_introspection_hook_install(thread_event);
     return (uint64_t)map;
 }
 // The helper for one of the pointers in the metadata, in their order there: call, return, check of a call, check of a pointer, reading

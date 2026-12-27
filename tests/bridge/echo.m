@@ -5,6 +5,7 @@
 // is program.c.
 
 #import <Metal/Metal.h>
+#include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -151,6 +152,27 @@ static uint64_t call_later(Plain f, void *context, mbi_handle done) {
     if (host->object_open(done, &event)) return 0;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{ f(context, 1000); host->event_set(event); host->object_close(event); });
     return 1;
+}
+// Code that a bridge makes itself and runs on a thread of its own, as what is in the Mac's frameworks may.
+static uint32_t own_code(void) {
+    __block uint32_t got = 0;
+#if defined(__arm64__)
+    uint32_t *code = mmap(NULL, 16384, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    if (code == MAP_FAILED) return 0;
+    pthread_jit_write_protect_np(0);
+    code[0] = 0x52800540;   // mov w0, #42; ret
+    code[1] = 0xD65F03C0;
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(code, 8);
+    dispatch_queue_t queue = dispatch_queue_create("own code", NULL);
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(queue, ^{ got = ((uint32_t (*)(void))code)(); dispatch_semaphore_signal(done); });
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    munmap(code, 16384);
+#else
+    got = 42;
+#endif
+    return got;
 }
 static uint64_t make_event(void) {
     mbi_handle h = 0;
@@ -497,7 +519,7 @@ static const mbi_export exports[] = {
     { "ConstantText", text, "S", 0, 0 }, { "WideText", wide_text, "W", 0, 0 }, { "CallEvery", call_every, "lc", every, 0 },
     { "UseMaker", use_maker, "iOO", to_maker_and_thing, 0 }, { "CallAndLeave", call_and_leave, "IcpI{in:Item}", named, 0 },
     { "SumOnThreads", sum_on_threads, "lcp", summing, 0 }, { "CallNamed", call_named, "LpId", 0, 0 }, { "ByHand", by_hand, "iZZ", 0, 0 },
-    { "IsNarrow", is_narrow, "I", 0, 0 }, { "MakeSignal", make_event, "k", 0, 0 }, { "WaitForHandle", wait_for, "ikI", 0, 0 },
+    { "IsNarrow", is_narrow, "I", 0, 0 }, { "OwnCode", own_code, "I", 0, 0 }, { "MakeSignal", make_event, "k", 0, 0 }, { "WaitForHandle", wait_for, "ikI", 0, 0 },
     { "MakeFresh", make_fresh, "iiqQ", 0, 0 }, { "AddMany", add_many, "vII", 0, 0 }, { "MakeNothing", make_nothing, "io", to_thing, 0 },
     { "WatchWindow", watch_window, "ik", 0, 0 }, { "UnwatchWindow", unwatch_window, "ik", 0, 0 },
     { "KeepFunction", keep_function, "vc", summing, 0 }, { "KeptFunction", kept_function, "p", 0, 0 },

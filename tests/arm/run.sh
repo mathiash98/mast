@@ -86,6 +86,8 @@ if wanted ec; then
         "$tools/$program-w64-mingw32-clang++" -O1 -static tests/arm/ec/objects.cpp "$out/ec/objects-$program.a" -o "$at/objects.exe" && try "ARM64EC: objects, a program of $program, a library of $library" "$at/objects.exe" || failed=$((failed + 1))
     done; done
     "$mast" run "$out/ec/arm64ec-with-x86_64/program.exe" speed
+    # What goes between such a program and a bridge: functions and objects of either, also on the Mac's threads.
+    KIND=arm64ec SUITES=bridge ARM_TOOLS="$tools" OUT="$out/bridge" bash tests/arm/suites.sh || failed=$((failed + 1))
 fi
 
 library() { # name, then the functions
