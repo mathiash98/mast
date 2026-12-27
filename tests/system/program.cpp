@@ -846,6 +846,21 @@ static void registry() {
     RegCloseKey(k);
     IS(RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\MastTest"), 0);
     IS(RegDisablePredefinedCache(), 0);
+    // When the container was made and the number it has, which are the same for both kinds of programs.
+    DWORD date[2] = {}, size; ULONGLONG time = 0; char product[2][64] = {};
+    const char *windows = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    for (int i = 0; i < 2; i++) {
+        IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, windows, 0, KEY_READ | (i ? KEY_WOW64_32KEY : KEY_WOW64_64KEY), &k), 0);
+        size = 4; IS(RegGetValueA(k, NULL, "InstallDate", RRF_RT_REG_DWORD, NULL, &date[i], &size), 0);
+        size = 8; IS(RegGetValueA(k, NULL, "InstallTime", RRF_RT_REG_QWORD, NULL, &time, &size), 0);
+        size = 64; IS(RegGetValueA(k, NULL, "ProductId", RRF_RT_REG_SZ, NULL, product[i], &size), 0);
+        size = 64; IS(RegGetValueA(k, NULL, "RegisteredOwner", RRF_RT_REG_SZ, NULL, b, &size), 0); CHECK(b[0]);
+        RegCloseKey(k);
+    }
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    DWORD now = (DWORD)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000 - 11644473600);
+    CHECK(date[0] == date[1] && date[0] <= now && date[0] > now - 86400 && time / 10000000 - 11644473600 == date[0]);
+    CHECK(!strncmp(product[0], "Mast-", 5) && strlen(product[0]) == 13 && !strcmp(product[0], product[1]));
 }
 
 static void images() {

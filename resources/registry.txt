@@ -45,6 +45,9 @@ CurrentType = sz "Multiprocessor Free"
 SystemRoot = sz "C:\\Windows"
 PathName = sz "C:\\Windows"
 UBR = dword 1
+# InstallDate, InstallTime and ProductId are each container's own, see runtime/src/machine.rt.
+RegisteredOwner = sz "User"
+RegisteredOrganization = sz ""
 [Registry\Machine\Software\Microsoft\Windows\CurrentVersion]
 ProgramFilesDir = sz "C:\\Program Files"
 "ProgramFilesDir (x86)" = sz "C:\\Program Files (x86)"

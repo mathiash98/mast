@@ -80,6 +80,8 @@ static void machine() {
         same_text(o, L"BuildNumber", std::to_wstring(v.dwBuildNumber));
         same_text(o, L"Caption", L"Microsoft " + key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName"));
         same_text(o, L"OSArchitecture", L"64-bit");
+        same_text(o, L"SerialNumber", key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId")); check(!get(o, L"SerialNumber").empty(), "Windows has a number");
+        check(get(o, L"InstallDate").size() == 25, "InstallDate");
         wchar_t t[MAX_PATH];
         GetWindowsDirectoryW(t, MAX_PATH);
         check(!_wcsicmp(get(o, L"WindowsDirectory").c_str(), t), "WindowsDirectory");

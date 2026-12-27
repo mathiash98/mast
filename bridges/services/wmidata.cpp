@@ -114,7 +114,7 @@ static void operating_system(std::vector<Row> &rows) {
         { u"ServicePackMajorVersion", v.get<WORD>(276) }, { u"ServicePackMinorVersion", v.get<WORD>(278) }, { u"SystemDirectory", windows + u"\\system32" }, { u"WindowsDirectory", windows }, { u"SystemDrive", windows.substr(0, 2) },
         { u"SystemDevice", u"\\Device\\HarddiskVolume1" }, { u"BootDevice", u"\\Device\\HarddiskVolume1" }, { u"LastBootUpTime", moment(file_time() - up * 10000) }, { u"LocalDateTime", moment(file_time()) },
         { u"InstallDate", installed ? Value(moment((installed + 11644473600) * 10000000)) : Value() }, { u"CurrentTimeZone", bias }, { u"Locale", u"0409" }, { u"OSLanguage", 1033 }, { u"CountryCode", u"1" }, { u"CodeSet", u"1252" },
-        { u"MUILanguages", std::vector<Value>{ u"en-US" } }, { u"NumberOfUsers", 1 }, { u"NumberOfLicensedUsers", 0 }, { u"RegisteredUser", user_name() }, { u"Primary", true }, { u"Debug", false }, { u"Distributed", false },
+        { u"MUILanguages", std::vector<Value>{ u"en-US" } }, { u"NumberOfUsers", 1 }, { u"NumberOfLicensedUsers", 0 }, { u"RegisteredUser", registry(VERSION, u"RegisteredOwner") }, { u"Organization", registry(VERSION, u"RegisteredOrganization") }, { u"SerialNumber", registry(VERSION, u"ProductId") }, { u"Primary", true }, { u"Debug", false }, { u"Distributed", false },
         { u"PortableOperatingSystem", false }, { u"DataExecutionPrevention_Available", true }, { u"DataExecutionPrevention_32BitApplications", true }, { u"DataExecutionPrevention_Drivers", true }, { u"DataExecutionPrevention_SupportPolicy", 2 },
         { u"EncryptionLevel", 256 }, { u"ForegroundApplicationBoost", 2 }, { u"Status", u"OK" },
     });

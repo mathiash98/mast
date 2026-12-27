@@ -54,6 +54,33 @@ pub fn describe<S: Sys>(s: &S) {
     }
     let _ = number(s);
     let _ = profile(s);
+    installed(s);
+}
+/// When Windows was installed, which is when the container was made, and the number of this Windows, which is plainly Mast's and no
+/// licence's. 64-bit and 32-bit programs each have the key, and both find the same.
+fn installed<S: Sys>(s: &S) {
+    let path = ascii(s, b"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion");
+    let (date, time, product) = (ascii(s, b"InstallDate"), ascii(s, b"InstallTime"), ascii(s, b"ProductId"));
+    for view in [0x100u64, 0x200].iter() {
+        s.set_t(KEY_VIEW, *view);
+        let k = registry::open(s, 0, path).unwrap_or(0);
+        if k != 0 && (registry::get(k, date).is_err() || registry::get(k, product).is_err()) {
+            let when = match s.stat_open(s.p(ROOT_OVERLAY)) { Ok(stat) => stat.created, Err(_) => s.now() };
+            let at = scratch(s, 8);
+            poke(at, when);
+            let _ = registry::set(s, k, time, 11, at, 8);
+            poke(at, crate::nt::unix(when));
+            let _ = registry::set(s, k, date, 4, at, 4);
+            s.set_t(KEY_VIEW, 0x100);
+            let id = number(s);
+            let mut b = Buffer::new(s);
+            b.ascii(b"Mast-");
+            b.wide(id.from(least(id.count, 28)));
+            let w = b.done();
+            let _ = registry::set(s, k, product, 1, w.at, 2 * w.count + 2);
+        }
+    }
+    s.set_t(KEY_VIEW, 0);
 }
 /// MachineGuid, 36 characters: made if there is none.
 fn number<S: Sys>(s: &S) -> Wide { made_once(s, b"\\Registry\\Machine\\Software\\Microsoft\\Cryptography", b"MachineGuid", false) }
