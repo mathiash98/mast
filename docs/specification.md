@@ -660,7 +660,8 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | Subject | How it works | Today |
 | --- | --- | :-: |
 | **Waits** | Up to 64 objects, any or all. Without a rival no system call is made; shared objects keep their state in mapped memory | ● |
-| **Files** | Drives, sharing, locks, deletion while open, change notifications, overlapped I/O, completion ports. No symbolic links are made | ● |
+| **Files** | Drives, sharing, locks, deletion while open, change notifications, overlapped I/O, completion ports | ● |
+| **Links of the Mac's** | A symbolic link in a program's folder or in the container is told as one that `mklink` made, so what deletes a folder takes the links in it and leaves what they lead to. Files are found and changed through one that stays in its drive. One that leads out of it can be seen, moved and taken away, and not followed: a folder elsewhere is picked in a file panel. The links in Mast's own system files look like plain files. Programs make none | ● |
 | **Alternate data streams** | A file has only its data, which `::$DATA` names too | ○ |
 | **Registry** | Two layers, keys for 32-bit programs, notifications, private hives | ● |
 | **Time and region** | The Mac's clock, zone, region and languages | ◐ |

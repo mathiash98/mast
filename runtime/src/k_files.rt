@@ -41,7 +41,7 @@ pub fn create_file<S: Sys>(s: &S, name: Wide, access: u64, share: u64, how: u64,
     create_at(s, spot, access, share, how, action, flags)
 }
 fn create_at<S: Sys>(s: &S, spot: path::Spot, access: u64, share: u64, how: u64, action: u64, flags: u64) -> Answer {
-    let mut options = if flags & 0x2000000 != 0 { 0 } else { file::ONLY_FILE };
+    let mut options = if flags & 0x2000000 != 0 { 0 } else { file::ONLY_FILE } | flags & file::ITSELF;
     let mut wanted = access | 0x100080;
     if flags & 0x4000000 != 0 { options |= file::DELETE_ON_CLOSE; wanted |= file::DELETE; }
     match file::create(s, spot, wanted, flags & 0xFFFF, share, action, options) {
@@ -246,7 +246,7 @@ pub fn SetFilePointer<S: Sys>(s: &S, h: u64, low: u64, high: u64, from: u64) -> 
 pub fn stat_of<S: Sys>(s: &S, h: u64) -> Result<(u64, Stat), u64> {
     let o = file_of(s, h)?;
     if peek(o + file::DEVICE) != 0 { return Err(INVALID_DEVICE_REQUEST); }
-    Ok((o, s.stat_open(peek(o + file::FD)).map_err(from_host)?))
+    Ok((o, file::facts(s, o)?))
 }
 pub fn GetFileSizeEx<S: Sys>(s: &S, h: u64, to: u64) -> Answer { match stat_of(s, h) { Ok((_, stat)) => { s.w64(to, stat.size)?; Ok(1) } Err(e) => refuse(s, e) } }
 pub fn GetFileSize<S: Sys>(s: &S, h: u64, high: u64) -> Answer {
@@ -306,18 +306,34 @@ pub fn SetFileTime<S: Sys>(s: &S, h: u64, created: u64, accessed: u64, written: 
     settle(s, file::set_times(s, o, c, a, w))
 }
 
-pub fn found<S: Sys>(s: &S, name: Wide) -> Result<file::Found, u64> {
+pub fn found<S: Sys>(s: &S, name: Wide) -> Result<file::Found, u64> { found_at(s, name, false) }
+/// The same, but a link is itself, see `file::find_itself`.
+pub fn found_itself<S: Sys>(s: &S, name: Wide) -> Result<file::Found, u64> { found_at(s, name, true) }
+fn found_at<S: Sys>(s: &S, name: Wide, itself: bool) -> Result<file::Found, u64> {
     // `\\?\D:` alone is the volume. Steam asks for what a folder has with it, the free space too, so it stands for the root here.
     let name = if name.count == 6 && name.starts(b"\\\\?\\") && name.get(5) == 58 { let mut b = Buffer::new(s); b.wide(name.from(4)); b.unit(92); b.done() } else { name };
     let spot = path::resolve(s, name)?;
     if spot.drive <= path::DISK_DEVICE { return Err(OBJECT_NAME_INVALID); }
-    let f = file::find(s, spot.drive, spot.path)?;
+    let f = if itself { file::find_itself(s, spot.drive, spot.path)? } else { file::find(s, spot.drive, spot.path)? };
     if spot.full.count > 3 && spot.full.get(spot.full.count - 1) == 92 && f.stat.kind != FOLDER { return Err(OBJECT_NAME_INVALID); }
     Ok(f)
 }
+/// Whether a link leads to a folder that it is in, or nowhere that a program can go: nothing goes on into such a one, as a copy that
+/// did would never end.
+pub fn turns_back<S: Sys>(s: &S, link: Wide) -> bool {
+    let Ok(f) = found(s, link) else { return true; };
+    let mut w = link;
+    while w.count > 3 {
+        let k = w.after_last(92);
+        if k < 3 { break; }
+        w = w.first(if k == 3 { 3 } else { k - 1 });
+        if let Ok(g) = found(s, w) { if g.stat.id == f.stat.id && g.stat.volume == f.stat.volume { return true; } }
+    }
+    false
+}
 /// Whether a folder is there.
 pub fn folder_exists<S: Sys>(s: &S, name: Wide) -> bool { match found(s, name) { Ok(f) => file::attributes(s, f.root, &f.stat) & 0x10 != 0, Err(_) => false } }
-pub fn get_attributes<S: Sys>(s: &S, name: Wide) -> Answer { match found(s, name) { Ok(f) => Ok(file::attributes(s, f.root, &f.stat)), Err(e) => { refuse(s, e)?; Ok(0xFFFFFFFF) } } }
+pub fn get_attributes<S: Sys>(s: &S, name: Wide) -> Answer { match found_itself(s, name) { Ok(f) => Ok(file::attributes(s, f.root, &f.stat)), Err(e) => { refuse(s, e)?; Ok(0xFFFFFFFF) } } }
 pub fn GetFileAttributesW<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, false)?; get_attributes(s, w) }
 pub fn GetFileAttributesA<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, true)?; get_attributes(s, w) }
 /// The first 36 bytes of WIN32_FIND_DATA and of WIN32_FILE_ATTRIBUTE_DATA.
@@ -332,12 +348,12 @@ fn describe<S: Sys>(s: &S, to: u64, f: &file::Found) {
 }
 fn attributes_ex<S: Sys>(s: &S, name: Wide, level: u64, to: u64) -> Answer {
     if level != 0 { return fail(s, ERROR_BAD_PARAMETER); }
-    match found(s, name) { Ok(f) => { describe(s, s.span(to, 36, WRITE)?, &f); Ok(1) } Err(e) => refuse(s, e) }
+    match found_itself(s, name) { Ok(f) => { describe(s, s.span(to, 36, WRITE)?, &f); Ok(1) } Err(e) => refuse(s, e) }
 }
 pub fn GetFileAttributesExW<S: Sys>(s: &S, name: u64, level: u64, to: u64) -> Answer { let w = name_of(s, name, false)?; attributes_ex(s, w, level, to) }
 pub fn GetFileAttributesExA<S: Sys>(s: &S, name: u64, level: u64, to: u64) -> Answer { let w = name_of(s, name, true)?; attributes_ex(s, w, level, to) }
 pub fn set_attributes<S: Sys>(s: &S, name: Wide, bits: u64) -> Answer {
-    let h = match opened(s, name, 0x100, 0) { Ok(h) => h, Err(e) => return refuse(s, e) };
+    let h = match opened(s, name, 0x100, file::ITSELF) { Ok(h) => h, Err(e) => return refuse(s, e) };
     let r = match file_of(s, h) { Ok(o) => if peek(o + file::DEVICE) != 0 { Err(OBJECT_NAME_INVALID) } else { file::set_attributes(s, o, bits) }, Err(e) => Err(e) };
     object::close(s, h);
     settle(s, r)
@@ -359,9 +375,9 @@ pub fn GetCompressedFileSizeA<S: Sys>(s: &S, name: u64, high: u64) -> Answer { l
 pub fn SetFileAttributesW<S: Sys>(s: &S, name: u64, bits: u64) -> Answer { let w = name_of(s, name, false)?; set_attributes(s, w, bits) }
 pub fn SetFileAttributesA<S: Sys>(s: &S, name: u64, bits: u64) -> Answer { let w = name_of(s, name, true)?; set_attributes(s, w, bits) }
 
-/// Opens something to take it away, and says that it goes when it closes.
+/// Opens something to take it away, and says that it goes when it closes. A link goes itself, however full the folder is that it leads to.
 fn delete<S: Sys>(s: &S, name: Wide, folder: bool) -> Result<(), u64> {
-    let h = opened(s, name, file::DELETE, if folder { file::ONLY_FOLDER } else { file::ONLY_FILE })?;
+    let h = opened(s, name, file::DELETE, file::ITSELF | if folder { file::ONLY_FOLDER } else { file::ONLY_FILE })?;
     let o = file_of(s, h)?;
     let b = scratch(s, 8);
     poke(b, 1);
@@ -483,7 +499,7 @@ pub fn CopyFileA<S: Sys>(s: &S, from: u64, to: u64, only_new: u64) -> Answer { l
 pub fn moved<S: Sys>(s: &S, from: Wide, to: Wide, flags: u64) -> Answer { moved_with(s, from, to, flags, QUIETLY) }
 fn moved_with<S: Sys>(s: &S, from: Wide, to: Wide, flags: u64, p: Progress) -> Answer {
     let spot = match path::resolve(s, to) { Ok(spot) => spot, Err(e) => return refuse(s, e) };
-    let h = match opened(s, from, file::DELETE | 0x80, 0) { Ok(h) => h, Err(e) => return refuse(s, e) };
+    let h = match opened(s, from, file::DELETE | 0x80, file::ITSELF) { Ok(h) => h, Err(e) => return refuse(s, e) };
     let r = match file_of(s, h) { Ok(o) => if peek(o + file::DEVICE) != 0 { Err(ACCESS_DENIED) } else { file::rename(s, o, spot, flags & 1 != 0) }, Err(e) => Err(e) };
     object::close(s, h);
     if r == Err(NOT_SAME_DEVICE) && flags & 2 != 0 {
@@ -510,7 +526,7 @@ fn move_ex<S: Sys>(s: &S, from: u64, to: u64, flags: u64, narrow: bool) -> Answe
     if flags & 4 == 0 { let b = name_of(s, to, narrow)?; return moved(s, a, b, flags); }
     if !crate::token::elevated(crate::token::own(s)) { return fail(s, ERROR_DENIED); }
     let b = if to == 0 { Wide { at: 0, count: 0 } } else { path::full(s, name_of(s, to, narrow)?) };
-    if let Err(e) = found(s, a) { return refuse(s, e); }
+    if let Err(e) = found_itself(s, a) { return refuse(s, e); }
     if at_next_start(s, path::full(s, a), b) { Ok(1) } else { fail(s, ERROR_DENIED) }
 }
 pub fn MoveFileExW<S: Sys>(s: &S, from: u64, to: u64, flags: u64) -> Answer { move_ex(s, from, to, flags, false) }
@@ -546,7 +562,7 @@ pub fn do_waiting<S: Sys>(s: &S) {
         w = rest.from(b.count + 1);
         let (a, b) = (plain_path(a), plain_path(b));
         if a.count == 0 { continue; }
-        let _ = if b.count != 0 { moved(s, a, b, 3) } else if folder_exists(s, a) { remove_folder(s, a) } else { delete_file(s, a) };
+        let _ = if b.count != 0 { moved(s, a, b, 3) } else if get_attributes(s, a).unwrap_or(0) & 0x10 != 0 { remove_folder(s, a) } else { delete_file(s, a) };
     }
     give_back(list.at);
     if let Ok(k) = crate::registry::open(s, 0, ascii(s, WAITING)) { let _ = crate::registry::unset(s, k, ascii(s, b"PendingFileRenameOperations")); }
@@ -599,6 +615,8 @@ fn give_found<S: Sys>(s: &S, o: u64, p: u64, narrow: bool) -> Result<(), u64> {
     let (name, f) = file::next(s, o)?;
     fill(p, 0, if narrow { 320 } else { 592 });
     describe(s, p, &f);
+    // dwReserved0.
+    poke32(p + 36, file::tag(&f.stat));
     if narrow {
         let (at, n, _) = text::narrow(s, text::ANSI, name, 63);
         copy(p + 44, at, least(n, 259));
@@ -730,7 +748,7 @@ pub fn GetFinalPathNameByHandleW<S: Sys>(s: &S, h: u64, to: u64, room: u64, flag
     let volume = flags & 7;
     if flags & !15 != 0 || (volume & (volume.wrapping_sub(1))) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
     // FILE_NAME_OPENED is 8. Else the names are as the folders have them.
-    let full = if flags & 8 != 0 { full } else { match s.path_of(peek(o + file::FD)) { Ok(real) => respelled(s, full, real), Err(_) => full } };
+    let full = if flags & 8 != 0 { full } else { match s.path_of(peek(o + file::FD)) { Ok(real) => match by_root(s, o, full, real) { Some(w) => w, None => respelled(s, full, real) }, Err(_) => full } };
     let mut b = Buffer::new(s);
     // VOLUME_NAME_DOS, _GUID, _NT and _NONE.
     match volume {
@@ -740,6 +758,20 @@ pub fn GetFinalPathNameByHandleW<S: Sys>(s: &S, h: u64, to: u64, room: u64, flag
         _ => { b.ascii(b"\\\\?\\"); b.wide(full); }
     }
     put_wide(s, to, room, b.done())
+}
+/// The path that an open file has in its drive in fact, where the links that it was opened through lead: `real` is the host's. None for
+/// one of a layer below the container, whose files show elsewhere than they are.
+fn by_root<S: Sys>(s: &S, o: u64, full: Wide, real: u64) -> Option<Wide> {
+    let root = peek(o + file::ROOT);
+    if root == 0 || file::lower_layer(s, root) || full.count < 3 { return None; }
+    let Ok(top) = s.path_of(root) else { return None; };
+    let n = file::size(top);
+    if file::size(real) <= n + 1 || !crate::own::same(top, real, n) || peek8(real + n) != 47 { return None; }
+    let (rest, _) = text::widen(s, text::UTF8, real + n, file::size(real) - n);
+    let mut b = Buffer::new(s);
+    b.wide(full.first(2));
+    for i in 0..rest.count { let c = rest.get(i); b.unit(if c == 47 { 92 } else { c }); }
+    Some(b.done())
 }
 /// A path with the names of its files as `real`, the host's path in UTF-8, spells them, from the last on. Those that differ in more than
 /// case, as a folder that is somewhere else on the host, stay.

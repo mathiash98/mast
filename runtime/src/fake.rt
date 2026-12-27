@@ -230,6 +230,8 @@ impl Fs for Fake {
     }
     fn seek(&self, file: u64, offset: u64, whence: u64) -> Done { let f = self.slot(file); if whence == 0 { poke(f + 8, offset); } Ok(peek(f + 8)) }
     fn stat(&self, root: u64, path: u64) -> Result<Stat, u64> { self.turn()?; Ok(self.what(self.at(root, path)?)) }
+    fn stat_itself(&self, root: u64, path: u64) -> Result<Stat, u64> { self.stat(root, path) }
+    fn link_text(&self, _path: u64) -> Done { Err(22) }
     fn stat_open(&self, file: u64) -> Result<Stat, u64> { self.turn()?; Ok(self.what(peek(self.slot(file)))) }
     fn resize(&self, file: u64, size: u64) -> Done { self.turn()?; poke(self.node(peek(self.slot(file))) + 24, size); Ok(0) }
     fn flush(&self, _file: u64) -> Done { self.turn()?; Ok(0) }

@@ -191,6 +191,10 @@ pub trait Fs: Place {
     fn flush_apart(&self, file: u64) -> Done;
     fn seek(&self, file: u64, offset: u64, whence: u64) -> Done;
     fn stat(&self, root: u64, path: u64) -> Result<Stat, u64>;
+    /// The same, but of a link itself where the path's last name is one, see `file::LINK`: as a folder if it leads to one.
+    fn stat_itself(&self, root: u64, path: u64) -> Result<Stat, u64>;
+    /// What a link leads to, as it has it: UTF-8 and a zero, by its full path on the Mac.
+    fn link_text(&self, path: u64) -> Done;
     fn stat_open(&self, file: u64) -> Result<Stat, u64>;
     fn resize(&self, file: u64, size: u64) -> Done;
     fn flush(&self, file: u64) -> Done;
