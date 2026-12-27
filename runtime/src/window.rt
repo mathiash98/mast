@@ -245,6 +245,7 @@ const C_EXTRA: u64 = 120;
 /// Which of Mast's own classes, by the B_ numbers, or 0.
 pub const C_BUILTIN: u64 = 128;
 const C_SIZE: u64 = 160;
+const CS_GLOBALCLASS: u64 = 0x4000;
 
 // Mast's own classes and their procedures.
 pub const B_BUTTON: u64 = 1;
@@ -466,7 +467,9 @@ const I_CLICK_AT: u64 = 824;
 const I_CLICK_BUTTON: u64 = 840;
 // The keys as the messages taken so far left them, which GetKeyState gives: Windows' synchronous state.
 const I_SYNC: u64 = 848;
-const I_SIZE: u64 = 1104;
+/// A byte for each key: 1 if it went down since GetAsyncKeyState last looked.
+const I_PRESSED: u64 = 1104;
+const I_SIZE: u64 = 1360;
 
 pub fn gen_bump<S: Sys>(s: &S) { let sc = screen(s); poke(sc + S_GENERATION, peek(sc + S_GENERATION) + 1); }
 
@@ -661,24 +664,44 @@ fn class_name<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<Wide, Fault> {
     if at >> 16 == 0 { return Ok(Wide { at: at, count: 0xFFFFFFFF }); }
     if narrow { crate::k_base::narrow_in(s, at) } else { s.wide(at) }
 }
-fn find_class<S: Sys>(s: &S, name: Wide) -> u64 {
-    let c = find_class_once(s, name);
+/// The class of this name that a module means: its own, then one for all modules, then Mast's. Several modules may each have one of the
+/// same name.
+fn find_class<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
+    let c = find_class_once(s, name, instance);
     if c != 0 { return c; }
     // comctl32's classes are there once it is loaded.
-    if crate::common::register_if_loaded(s) { return find_class_once(s, name); }
-    if crate::rich::register_if_loaded(s) { return find_class(s, name); }
-    if name.count != 0xFFFFFFFF && crate::common::load_for(s, name) { return find_class_once(s, name); }
+    if crate::common::register_if_loaded(s) { return find_class_once(s, name, instance); }
+    if crate::rich::register_if_loaded(s) { return find_class(s, name, instance); }
+    if name.count != 0xFFFFFFFF && crate::common::load_for(s, name) { return find_class_once(s, name, instance); }
     0
 }
-fn find_class_once<S: Sys>(s: &S, name: Wide) -> u64 {
+/// The same, and if there is none any module's, for programs that name another module than the one that registered the class.
+fn find_any_class<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
+    let c = find_class(s, name, instance);
+    if c != 0 { return c; }
+    let mut c = s.p(CLASSES);
+    while c != 0 && !named(c, name) { c = peek(c + C_NEXT); }
+    c
+}
+fn named(c: u64, name: Wide) -> bool {
+    if name.count == 0xFFFFFFFF { peek(c + C_ATOM) == name.at & 0xFFFF } else { crate::text::same(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }, name) }
+}
+/// A class's module: none is the program itself.
+fn class_module<S: Sys>(s: &S, instance: u64) -> u64 { if instance == 0 { crate::module::image(crate::module::nth(s, 0)).base } else { instance } }
+fn find_class_once<S: Sys>(s: &S, name: Wide, instance: u64) -> u64 {
     ready(s);
+    let instance = class_module(s, instance);
+    let (mut all, mut own) = (0u64, 0u64);
     let mut c = s.p(CLASSES);
     while c != 0 {
-        if name.count == 0xFFFFFFFF { if peek(c + C_ATOM) == name.at & 0xFFFF { return c; } }
-        else if crate::text::same(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }, name) { return c; }
+        if named(c, name) {
+            if peek(c + C_BUILTIN) != 0 { if own == 0 { own = c; } }
+            else if peek(c + C_STYLE) & CS_GLOBALCLASS != 0 { if all == 0 { all = c; } }
+            else if class_module(s, peek(c + C_INSTANCE)) == instance { return c; }
+        }
         c = peek(c + C_NEXT);
     }
-    0
+    if all != 0 { all } else { own }
 }
 pub fn class_by_builtin<S: Sys>(s: &S, kind: u64) -> u64 {
     let mut c = s.p(CLASSES);
@@ -757,21 +780,31 @@ fn register<S: Sys>(s: &S, at: u64, ex: bool, narrow: bool) -> Answer {
     let name_at = s.r64(base + 64)?;
     let name = class_name(s, name_at, narrow)?;
     if name.count == 0xFFFFFFFF || name.count == 0 { return crate::k_base::fail(s, 87); }
-    let existing = find_class(s, name);
-    if existing != 0 && peek(existing + C_BUILTIN) == 0 { return crate::k_base::fail(s, 1410); }
+    let instance = s.r64(base + 24)?;
+    let global = style & CS_GLOBALCLASS;
+    // Classes of one name have one atom.
+    let (mut x, mut atom) = (if find_any_class(s, name, instance) != 0 { s.p(CLASSES) } else { 0 }, 0u64);
+    while x != 0 {
+        if named(x, name) {
+            if peek(x + C_BUILTIN) == 0 && peek(x + C_STYLE) & CS_GLOBALCLASS == global && (global != 0 || class_module(s, peek(x + C_INSTANCE)) == class_module(s, instance)) {
+                return crate::k_base::fail(s, 1410);
+            }
+            atom = peek(x + C_ATOM);
+        }
+        x = peek(x + C_NEXT);
+    }
     let c = keep(C_SIZE);
     let kept = keep_wide(name);
     poke(c + C_NAME, kept.at);
     poke(c + C_NAME_COUNT, kept.count);
-    let atom = peek(screen(s) + S_ATOM);
-    poke(screen(s) + S_ATOM, atom + 1);
+    if atom == 0 { atom = peek(screen(s) + S_ATOM); poke(screen(s) + S_ATOM, atom + 1); }
     poke(c + C_ATOM, atom);
     poke(c + C_STYLE, style);
     poke(c + C_PROC, proc);
     poke(c + C_UNICODE, if narrow { 0 } else { 1 });
     poke(c + C_CLS_EXTRA, s.r32(base + 16)?);
     poke(c + C_WND_EXTRA, s.r32(base + 20)?);
-    poke(c + C_INSTANCE, s.r64(base + 24)?);
+    poke(c + C_INSTANCE, instance);
     poke(c + C_ICON, s.r64(base + 32)?);
     poke(c + C_CURSOR, s.r64(base + 40)?);
     poke(c + C_BRUSH, s.r64(base + 48)?);
@@ -788,9 +821,10 @@ pub fn RegisterClassW<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, false,
 pub fn RegisterClassA<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, false, true) }
 pub fn RegisterClassExW<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, true, false) }
 pub fn RegisterClassExA<S: Sys>(s: &S, at: u64) -> Answer { register(s, at, true, true) }
-fn unregister<S: Sys>(s: &S, at: u64, narrow: bool) -> Answer {
+fn unregister<S: Sys>(s: &S, at: u64, instance: u64, narrow: bool) -> Answer {
     let name = class_name(s, at, narrow)?;
-    let c = find_class(s, name);
+    // Another module's class isn't taken away by one that names itself.
+    let c = if instance == 0 { find_any_class(s, name, 0) } else { find_class(s, name, instance) };
     if c == 0 || peek(c + C_BUILTIN) != 0 { return crate::k_base::fail(s, 1411); }
     let mut link = 0u64;
     let mut x = s.p(CLASSES);
@@ -798,11 +832,11 @@ fn unregister<S: Sys>(s: &S, at: u64, narrow: bool) -> Answer {
     if link == 0 { s.set_p(CLASSES, peek(c + C_NEXT)); } else { poke(link + C_NEXT, peek(c + C_NEXT)); }
     Ok(1)
 }
-pub fn UnregisterClassW<S: Sys>(s: &S, at: u64, _instance: u64) -> Answer { unregister(s, at, false) }
-pub fn UnregisterClassA<S: Sys>(s: &S, at: u64, _instance: u64) -> Answer { unregister(s, at, true) }
-fn class_info<S: Sys>(s: &S, at: u64, to: u64, ex: bool, narrow: bool) -> Answer {
+pub fn UnregisterClassW<S: Sys>(s: &S, at: u64, instance: u64) -> Answer { unregister(s, at, instance, false) }
+pub fn UnregisterClassA<S: Sys>(s: &S, at: u64, instance: u64) -> Answer { unregister(s, at, instance, true) }
+fn class_info<S: Sys>(s: &S, instance: u64, at: u64, to: u64, ex: bool, narrow: bool) -> Answer {
     let name = class_name(s, at, narrow)?;
-    let c = find_class(s, name);
+    let c = if instance == 0 { find_any_class(s, name, 0) } else { find_class(s, name, instance) };
     if c == 0 { return crate::k_base::fail(s, 1411); }
     // See register: only the style's place differs. WNDCLASS's padding after it is cleared.
     let base = to;
@@ -819,10 +853,10 @@ fn class_info<S: Sys>(s: &S, at: u64, to: u64, ex: bool, narrow: bool) -> Answer
     if ex { s.w64(base + 72, peek(c + C_ICON_SMALL))?; }
     Ok(peek(c + C_ATOM))
 }
-pub fn GetClassInfoW<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, false, false) }
-pub fn GetClassInfoA<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, false, true) }
-pub fn GetClassInfoExW<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, true, false) }
-pub fn GetClassInfoExA<S: Sys>(s: &S, _instance: u64, at: u64, to: u64) -> Answer { class_info(s, at, to, true, true) }
+pub fn GetClassInfoW<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, false, false) }
+pub fn GetClassInfoA<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, false, true) }
+pub fn GetClassInfoExW<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, true, false) }
+pub fn GetClassInfoExA<S: Sys>(s: &S, instance: u64, at: u64, to: u64) -> Answer { class_info(s, instance, at, to, true, true) }
 fn class_long<S: Sys>(s: &S, h: u64, index: u64, value: u64, set: bool) -> Answer {
     let w = if set { record(s, h) } else { any(s, h) };
     if w == 0 { return crate::k_base::fail(s, 1400); }
@@ -1491,7 +1525,7 @@ fn create<S: Sys>(s: &S, exstyle: u64, class_at: u64, name_at: u64, style: u64, 
                   parent_h: u64, menu: u64, instance: u64, param: u64, narrow: bool) -> Answer {
     ready(s);
     let cname = class_name(s, class_at, narrow)?;
-    let c = find_class(s, cname);
+    let c = find_any_class(s, cname, instance);
     if c == 0 { return crate::k_base::fail(s, 1407); }
     let (exstyle, mut style) = (exstyle & 0xFFFFFFFF, style & 0xFFFFFFFF);
     let mut parent = 0u64;
@@ -2578,7 +2612,7 @@ fn find<S: Sys>(s: &S, parent: u64, after: u64, class_at: u64, title_at: u64, na
     let mut known = true;
     if class_at != 0 {
         class = class_name(s, class_at, narrow)?;
-        let c = find_class(s, class);
+        let c = find_any_class(s, class, 0);
         known = c != 0;
         if class.count == 0xFFFFFFFF { if !known { return crate::k_base::fail(s, 1407); } class = Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }; }
     }
@@ -3180,6 +3214,8 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
         poke(p, handle(target));
         return Ok(true);
     }
+    // The window is asked about the place, with WM_NCHITTEST and WM_SETCURSOR, before the message is the program's.
+    crate::user::note(s, to)?;
     // The mouse: lParam has the screen's point, wParam the MK_ flags.
     let (x, y) = (signed32(peek(p + 24) & 0xFFFFFFFF) as i64, signed32(peek(p + 24) >> 32) as i64);
     let capture = s.p(CAPTURE);
@@ -3246,7 +3282,13 @@ fn translate<S: Sys>(s: &S, to: u64) -> Result<bool, Fault> {
     }
     Ok(true)
 }
-pub fn GetMessagePos<S: Sys>(s: &S) -> Answer { let i = input(s); Ok(pack(peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64)) }
+/// GetMessagePos: where the pointer was as the last message that the thread took was made.
+pub fn GetMessagePos<S: Sys>(s: &S) -> Answer {
+    let at = queue_of(s.thread()) + crate::user::Q_PLACE;
+    Ok(pack(peek32(at) as i64, peek32(at + 4) as i64))
+}
+/// The pointer's place on the screen.
+pub fn cursor_place<S: Sys>(s: &S) -> (u64, u64) { let i = input(s); (peek(i + I_CURSOR_X), peek(i + I_CURSOR_Y)) }
 pub fn GetMessageExtraInfo<S: Sys>(_s: &S) -> Answer { Ok(0) }
 /// GetInputState: whether keys or the mouse's buttons wait.
 pub fn GetInputState<S: Sys>(s: &S) -> Answer { Ok(if crate::user::kinds(s) & 5 != 0 { 1 } else { 0 }) }
@@ -3317,21 +3359,19 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
             if a >= 10 {
                 if a > 15 { return; }
                 let (button, what) = (1 + (a - 10) / 3, (a - 10) % 3);
-                poke8(i + I_KEYS + 4 + button, if what == 1 { 0 } else { 0x80 });
+                set_key(i, 4 + button, what != 1, 0);
                 if !quiet { post_raw(s, w, 0x20B + what, button << 16 | mouse_flags(d), pack32(sx, sy)); }
                 return;
             }
             let buttons = [0u64, 1, 2, 3, 1, 2, 3, 1, 2, 3];
             let button = if a < 10 { buttons[a as usize] } else { 0 };
             let vk = [0u64, 1, 2, 4];
-            if a >= 1 && a <= 3 { poke8(i + I_KEYS + vk[button as usize], 0x80); }
-            if a >= 7 && a <= 9 { poke8(i + I_KEYS + vk[button as usize], 0x80); }
-            if a >= 4 && a <= 6 { poke8(i + I_KEYS + vk[button as usize], 0); }
+            if a != 0 { set_key(i, vk[button as usize], a < 4 || a > 6, 0); }
             let message = if a == 0 { WM_MOUSEMOVE } else if a <= 3 { [0u64, 0x201, 0x204, 0x207][a as usize] }
                 else if a <= 6 { [0u64, 0x202, 0x205, 0x208][(a - 3) as usize] } else { [0u64, 0x203, 0x206, 0x209][(a - 6) as usize] };
             let wp = mouse_flags(d);
             if quiet { return; }
-            if a == 0 && crate::user::replace_last(queue_of(peek(w + W_THREAD)), handle(w), message, wp, pack32(sx, sy), RAW) { return; }
+            if a == 0 && crate::user::replace_last(s, queue_of(peek(w + W_THREAD)), handle(w), message, wp, pack32(sx, sy), RAW) { return; }
             post_raw(s, w, message, wp, pack32(sx, sy));
         }
         EV_WHEEL => {
@@ -3392,13 +3432,13 @@ fn key_input<S: Sys>(s: &S, w: u64, vk: u64, scan: u64, b: u64, c: u64, d: u64) 
             let down = b != 0;
             let old = peek8(i + I_KEYS + vk);
             let toggled = if down && b == 1 { (old & 1) ^ 1 } else { old & 1 };
-            poke8(i + I_KEYS + vk, if down { 0x80 | toggled } else { toggled });
+            set_key(i, vk, down, toggled);
             // Left and right kinds of the modifiers, by the scan code. The key without a side is down while one is.
             let right = scan & 0x100 != 0 || (vk == 0x10 && scan == 0x36);
             let left_key = match vk { 0x10 => 0xA0, 0x11 => 0xA2, 0x12 => 0xA4, _ => 0 };
             if left_key != 0 {
                 let side = if right { left_key + 1 } else { left_key };
-                poke8(i + I_KEYS + side, if down { 0x80 } else { 0 });
+                set_key(i, side, down, 0);
                 if !down && peek8(i + I_KEYS + (left_key ^ 1 ^ if right { 1 } else { 0 })) & 0x80 != 0 { poke8(i + I_KEYS + vk, 0x80 | toggled); }
             }
             let alt = d & 4 != 0;
@@ -3473,12 +3513,12 @@ pub fn input_from<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, charact
         let vk = wp & 0xFF;
         let old = peek8(i + I_KEYS + vk);
         let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-        poke8(i + I_KEYS + vk, if down { 0x80 | if old & 0x80 == 0 { (old & 1) ^ 1 } else { old & 1 } } else { old & 1 });
+        set_key(i, vk, down, if down && old & 0x80 == 0 { (old & 1) ^ 1 } else { old & 1 });
         if down { poke16(i + I_CHARS + 2 * vk, character); }
     } else {
         poke(i + I_CURSOR_X, signed32(lp & 0xFFFFFFFF));
         poke(i + I_CURSOR_Y, signed32(lp >> 32));
-        for (bit, vk) in [(1u64, 1u64), (2, 2), (0x10, 4), (0x20, 5), (0x40, 6)].iter() { poke8(i + I_KEYS + *vk, if wp & *bit != 0 { 0x80 } else { 0 }); }
+        for (bit, vk) in [(1u64, 1u64), (2, 2), (0x10, 4), (0x20, 5), (0x40, 6)].iter() { set_key(i, *vk, wp & *bit != 0, 0); }
     }
     post_raw(s, w, message, wp, lp);
 }
@@ -3508,7 +3548,19 @@ pub fn GetKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
     let k = sync_key_state(s, vk);
     Ok((if k & 0x80 != 0 { 0xFF80 } else { 0 }) | (k & 1))
 }
-pub fn GetAsyncKeyState<S: Sys>(s: &S, vk: u64) -> Answer { Ok(if key_state(s, vk) & 0x80 != 0 { 0x8000 } else { 0 }) }
+/// GetAsyncKeyState: whether the key is down now, and in the lowest bit whether it went down since the last call.
+pub fn GetAsyncKeyState<S: Sys>(s: &S, vk: u64) -> Answer {
+    let at = input(s) + I_PRESSED + (vk & 0xFF);
+    let pressed = peek8(at);
+    poke8(at, 0);
+    Ok(pressed | if key_state(s, vk) & 0x80 != 0 { 0x8000 } else { 0 })
+}
+/// The state of a key or a button from the Mac, from SendInput or from another process: down or up, and whether it is toggled.
+fn set_key(i: u64, vk: u64, down: bool, toggled: u64) {
+    let at = i + I_KEYS + (vk & 0xFF);
+    if down && peek8(at) & 0x80 == 0 { poke8(i + I_PRESSED + (vk & 0xFF), 1); }
+    poke8(at, if down { 0x80 | toggled } else { toggled });
+}
 pub fn GetKeyboardState<S: Sys>(s: &S, to: u64) -> Answer { s.give(to, input(s) + I_SYNC, 256)?; Ok(1) }
 pub fn SetKeyboardState<S: Sys>(s: &S, at: u64) -> Answer { let p = s.span(at, 256, READ)?; copy(input(s) + I_SYNC, p, 256); Ok(1) }
 /// A message of input taken from the queue: the keys' synchronous state follows it. Shift, Ctrl and Alt set their
@@ -3670,7 +3722,7 @@ fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
     if w == 0 {
         // No window: only the keys' state.
         let old = peek8(i + I_KEYS + vk);
-        poke8(i + I_KEYS + vk, if up { old & 1 } else { 0x80 | ((old & 1) ^ 1) });
+        set_key(i, vk, !up, if up { old & 1 } else { (old & 1) ^ 1 });
         return;
     }
     key_input(s, w, vk, scan, if up { 0 } else if repeat { 2 } else { 1 }, ch, mods);
@@ -3699,7 +3751,7 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
     for k in keys.iter() {
         let (vk, down_message, down, up) = *k;
         if flags & down != 0 {
-            poke8(i + I_KEYS + vk, 0x80);
+            set_key(i, vk, true, 0);
             buttons |= 1;
             if top != 0 {
                 // A second press soon, near the first, is a double click.
@@ -3716,7 +3768,7 @@ fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
             }
         }
         if flags & up != 0 {
-            poke8(i + I_KEYS + vk, 0);
+            set_key(i, vk, false, 0);
             if top != 0 { post_raw(s, top, down_message + 1, mouse_state(s), at); }
         }
     }

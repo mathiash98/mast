@@ -283,8 +283,8 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `InitVariantFromVariantArrayElem` | propsys.dll | implemented | `runtime/src/propsys.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/propvarutil/nf-propvarutil-initvariantfromvariantarrayelem) | – | Waits | Waits |
 | `InjectSyntheticPointerInput` | user32.dll | stub | `runtime/src/user_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-injectsyntheticpointerinput) | – | Waits | Waits |
 | `InjectTouchInput` | user32.dll | implemented | `runtime/src/user_more.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-injecttouchinput) | – | Waits | Waits |
-| `InSendMessage` | user32.dll | partial | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessage) | – | Waits | Waits |
-| `InSendMessageEx` | user32.dll | partial | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex) | – | Waits | Waits |
+| `InSendMessage` | user32.dll | implemented | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessage) | – | Waits | Waits |
+| `InSendMessageEx` | user32.dll | implemented | `runtime/src/window.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insendmessageex) | – | Waits | Waits |
 | `InsertMenuA` | user32.dll | implemented | `runtime/src/menu.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insertmenua) | – | Waits | Waits |
 | `InsertMenuItemA` | user32.dll | implemented | `runtime/src/menu.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insertmenuitema) | – | Waits | Waits |
 | `InsertMenuItemW` | user32.dll | implemented | `runtime/src/menu.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-insertmenuitemw) | – | Waits | Waits |

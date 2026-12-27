@@ -585,15 +585,18 @@ pub fn ScrollWindowEx<S: Sys>(s: &S, h: u64, dx: u64, dy: u64, scroll_at: u64, c
     if flags & SW_INVALIDATE != 0 && !region::is_empty(bad) { invalidate(s, w, bad, flags & SW_ERASE != 0, KIDS_BY_STYLE, false); }
     if flags & SW_SCROLLCHILDREN != 0 {
         let list = window::children_list(w);
+        let mut n = 0u64;
+        while peek(list + 8 * n) != 0 { poke(list + 8 * n, handle(peek(list + 8 * n))); n += 1; }
         let mut i = 0u64;
-        loop {
-            let c = peek(list + 8 * i);
-            if c == 0 { break; }
+        while i < n {
+            // One that hears of its new place may destroy others.
+            let c = record(s, peek(list + 8 * i));
+            if c == 0 { i += 1; continue; }
             let r = window::rect_in_parent(c);
             if scroll_at == 0 || r.and(scroll).width() > 0 {
                 let _ = window::SetWindowPos(s, handle(c), 0, (r.l + dx) as u64, (r.t + dy) as u64, 0, 0,
                                              window::SWP_NOZORDER | window::SWP_NOSIZE | window::SWP_NOACTIVATE | window::SWP_NOREDRAW)?;
-                if clip_children { invalidate_all(s, c, true); }
+                if clip_children && record(s, peek(list + 8 * i)) != 0 { invalidate_all(s, c, true); }
             }
             i += 1;
         }

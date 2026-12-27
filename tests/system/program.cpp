@@ -1628,6 +1628,162 @@ static void small() {
     for (auto &o : others) from(o[0], o[1], (FARPROC)NULL);
 }
 
+// What windows are told and by whom: message-only windows and ones that are never shown.
+static int menus, commands, told_times, held, old_ones, busy_ones, texts_told;
+static LPARAM last_menu, last_command;
+static HWND neighbour;
+static DWORD in_send;
+static std::wstring setting;
+static LRESULT CALLBACK listener(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CONTEXTMENU: menus++; last_menu = l; return 0;
+    case WM_APPCOMMAND: commands++; last_command = l; return TRUE;
+    case WM_APP: in_send = InSendMessageEx(NULL); return 7;
+    case WM_APP + 1: { BOOL r = ReplyMessage(5); in_send = InSendMessageEx(NULL); Sleep(300); held = r; return 9; }
+    case WM_APP + 2: Sleep(400); return 0;
+    case WM_APP + 3: told_times++; return 0;
+    case WM_APP + 4: if (neighbour && neighbour != h) { HWND n = neighbour; neighbour = NULL; DestroyWindow(n); } told_times++; return 0;
+    case WM_SETTINGCHANGE: if (l) { setting = (LPCWSTR)l; texts_told++; in_send = InSendMessageEx(NULL); } return 0;
+    case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE && neighbour) { HWND n = neighbour; neighbour = NULL; DestroyWindow(n); DestroyWindow(h); return 0; } break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static LRESULT CALLBACK another(HWND h, UINT m, WPARAM w, LPARAM l) { return m == WM_APP ? 22 : DefWindowProcW(h, m, w, l); }
+static HWND lonely(LPCWSTR c, HWND parent = HWND_MESSAGE) { return CreateWindowExW(0, c, L"", WS_POPUP, 0, 0, 10, 10, parent, NULL, GetModuleHandleW(NULL), NULL); }
+static HWND over_there, top_there;
+static DWORD WINAPI listens(void *ready) {
+    over_there = lonely(L"MastListener"); top_there = lonely(L"MastListener", NULL);
+    SetEvent((HANDLE)ready);
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    DestroyWindow(over_there); DestroyWindow(top_there);
+    return 0;
+}
+static void CALLBACK old_timer(HWND, UINT, UINT_PTR, DWORD) { old_ones++; }
+static void CALLBACK busy_timer(HWND, UINT, UINT_PTR, DWORD) { busy_ones++; Sleep(15); }
+static SIZE_T in_use() { PROCESS_MEMORY_COUNTERS c = { sizeof c }; GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c); return c.PagefileUsage; }
+static void messages() {
+    WNDCLASSW c = {};
+    c.lpfnWndProc = listener; c.hInstance = GetModuleHandleW(NULL); c.lpszClassName = L"MastListener";
+    CHECK(RegisterClassW(&c));
+    HWND h = lonely(L"MastListener");
+    CHECK(h != NULL);
+    // The context menu: from the mouse with its place, from the keyboard with -1, -1.
+    SendMessageW(h, WM_RBUTTONUP, 0, MAKELPARAM(3, 4)); IS(menus, 1); IS(last_menu, MAKELPARAM(3, 4));
+    SendMessageW(h, WM_NCRBUTTONUP, HTCAPTION, MAKELPARAM(5, 6)); IS(menus, 2); IS(last_menu, MAKELPARAM(5, 6));
+    SendMessageW(h, WM_KEYUP, VK_APPS, 0); IS(menus, 3); IS(last_menu, -1);
+    BYTE keys[256];
+    GetKeyboardState(keys); keys[VK_SHIFT] = 0x80; SetKeyboardState(keys);
+    SendMessageW(h, WM_SYSKEYDOWN, VK_F10, 0); IS(menus, 4); IS(last_menu, -1);
+    keys[VK_SHIFT] = 0; SetKeyboardState(keys);
+    SendMessageW(h, WM_SYSKEYDOWN, VK_F10, 0); IS(menus, 4);
+    for (LPCWSTR name : { L"SysListView32", L"SysTreeView32" }) {
+        // These tell of it as the button goes down, once.
+        LoadLibraryW(L"comctl32.dll");
+        HWND p = lonely(L"MastListener", NULL), v = CreateWindowExW(0, name, L"", WS_CHILD, 0, 0, 50, 50, p, NULL, NULL, NULL);
+        CHECK(v != NULL);
+        menus = 0;
+        SendMessageW(v, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(3, 4)); SendMessageW(v, WM_RBUTTONUP, 0, MAKELPARAM(3, 4));
+        IS(menus, 1);
+        DestroyWindow(p);
+    }
+    // The mouse's side buttons go back and forward.
+    SendMessageW(h, WM_XBUTTONUP, MAKEWPARAM(MK_CONTROL, XBUTTON1), 0); IS(commands, 1);
+    IS(GET_APPCOMMAND_LPARAM(last_command), APPCOMMAND_BROWSER_BACKWARD); IS(GET_DEVICE_LPARAM(last_command), FAPPCOMMAND_MOUSE); IS(GET_KEYSTATE_LPARAM(last_command), MK_CONTROL);
+    SendMessageW(h, WM_NCXBUTTONUP, MAKEWPARAM(HTCAPTION, XBUTTON2), 0); IS(commands, 2); IS(GET_APPCOMMAND_LPARAM(last_command), APPCOMMAND_BROWSER_FORWARD);
+    // When and where the last message was made.
+    MSG m;
+    PostMessageW(h, WM_USER, 0, 0);
+    Sleep(30);
+    CHECK(GetMessageW(&m, NULL, 0, 0));
+    Sleep(120);
+    IS((DWORD)GetMessageTime(), m.time);
+    IS(GetMessagePos(), (DWORD)MAKELONG(m.pt.x, m.pt.y));
+    POINT at;
+    GetCursorPos(&at);
+    IS(m.pt.x, at.x); IS(m.pt.y, at.y);
+    // A timer that is always due doesn't keep the others from theirs.
+    UINT_PTR a = SetTimer(NULL, 0, 100, old_timer), b = SetTimer(NULL, 0, 10, busy_timer);
+    for (ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) if (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&m); else Sleep(1);
+    KillTimer(NULL, a); KillTimer(NULL, b);
+    CHECK(old_ones >= 4); CHECK(busy_ones >= 20);
+    // A key that went down since the last look, though it is up again.
+    GetAsyncKeyState(VK_F13);
+    keybd_event(VK_F13, 0, 0, 0); keybd_event(VK_F13, 0, KEYEVENTF_KEYUP, 0);
+    IS((USHORT)GetAsyncKeyState(VK_F13), 1); IS((USHORT)GetAsyncKeyState(VK_F13), 0);
+    // Between threads.
+    HANDLE ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+    DWORD id;
+    HANDLE t = CreateThread(NULL, 0, listens, ready, 0, &id);
+    IS(WaitForSingleObject(ready, 10000), WAIT_OBJECT_0);
+    SendMessageW(h, WM_APP, 0, 0); IS(in_send, ISMEX_NOSEND);
+    IS(SendMessageW(over_there, WM_APP, 0, 0), 7); IS(in_send, ISMEX_SEND);
+    ULONGLONG from = GetTickCount64();
+    IS(SendMessageW(over_there, WM_APP + 1, 0, 0), 5);
+    CHECK(GetTickCount64() - from < 250);
+    IS(SendMessageW(over_there, WM_NULL, 0, 0), 0);
+    IS(held, TRUE); IS(in_send, ISMEX_SEND | ISMEX_REPLIED);
+    IS(ReplyMessage(0), FALSE);
+    for (int i = 0; i < 1000; i++) SendMessageW(over_there, WM_APP, 0, 0);
+    SIZE_T before = in_use();
+    for (int i = 0; i < 60000; i++) SendMessageW(over_there, WM_APP, 0, 0);
+    SIZE_T after = in_use();
+    CHECK(after < before + 8 * 1024 * 1024);
+    // To all windows without waiting for a thread that is busy, and with a text of the sender's that it changes at once.
+    PostMessageW(over_there, WM_APP + 2, 0, 0);
+    Sleep(50);
+    wchar_t text[] = L"Environment";
+    from = GetTickCount64();
+    CHECK(SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)text));
+    CHECK(SendNotifyMessageW(top_there, WM_APP + 3, 0, 0));
+    CHECK(SendNotifyMessageA(top_there, WM_SETTINGCHANGE, 0, (LPARAM)"narrow"));
+    CHECK(GetTickCount64() - from < 250);
+    text[0] = 0;
+    SendMessageW(top_there, WM_NULL, 0, 0);
+    IS(told_times, 1); IS(texts_told, 2); IS(in_send, ISMEX_NOTIFY); CHECK(setting == L"narrow");
+    PostThreadMessageW(id, WM_QUIT, 0, 0);
+    IS(WaitForSingleObject(t, 10000), WAIT_OBJECT_0);
+    FAILS(SendNotifyMessageW(top_there, WM_APP, 0, 0), ERROR_INVALID_WINDOW_HANDLE);
+    // Windows that end others while all are told something.
+    for (int round = 0; round < 50; round++) {
+        HWND w[4];
+        for (HWND &x : w) x = lonely(L"MastListener", NULL);
+        told_times = 0; neighbour = w[round % 4];
+        SendMessageW(HWND_BROADCAST, WM_APP + 4, 0, 0);
+        CHECK(told_times == 3 || told_times == 4);
+        SetActiveWindow(w[(round + 1) % 4]);
+        neighbour = w[(round + 2) % 4];
+        SetActiveWindow(neighbour);
+        CHECK(!IsWindow(w[(round + 1) % 4]) && !IsWindow(w[(round + 2) % 4]));
+        neighbour = NULL;
+        for (HWND x : w) if (IsWindow(x)) DestroyWindow(x);
+    }
+    // Two modules have a class of the same name.
+    HINSTANCE me = c.hInstance, dll = GetModuleHandleW(L"kernel32.dll");
+    WNDCLASSW d = {}, got;
+    d.lpfnWndProc = another; d.hInstance = dll; d.lpszClassName = L"MastListener";
+    ATOM second = RegisterClassW(&d);
+    CHECK(second != 0);
+    FAILS(RegisterClassW(&d), ERROR_CLASS_ALREADY_EXISTS);
+    FAILS(RegisterClassW(&c), ERROR_CLASS_ALREADY_EXISTS);
+    HWND x = CreateWindowExW(0, L"MastListener", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, dll, NULL);
+    IS(SendMessageW(x, WM_APP, 0, 0), 22); IS(SendMessageW(h, WM_APP, 0, 0), 7);
+    HWND y = CreateWindowExW(0, MAKEINTRESOURCEW(second), L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, me, NULL);
+    IS(SendMessageW(y, WM_APP, 0, 0), 7);
+    CHECK(GetClassInfoW(dll, L"MastListener", &got)); CHECK(got.lpfnWndProc == another);
+    CHECK(GetClassInfoW(me, L"MastListener", &got)); CHECK(got.lpfnWndProc == listener);
+    CHECK(GetClassInfoW(dll, L"Button", &got));
+    DestroyWindow(x); DestroyWindow(y);
+    CHECK(UnregisterClassW(L"MastListener", dll));
+    FAILS(UnregisterClassW(L"MastListener", dll), ERROR_CLASS_DOES_NOT_EXIST);
+    CHECK(GetClassInfoW(me, L"MastListener", &got));
+    DestroyWindow(h);
+    // One for all modules is found from any.
+    c.style = CS_GLOBALCLASS; c.lpszClassName = L"MastForAll";
+    CHECK(RegisterClassW(&c)); CHECK(GetClassInfoW(dll, L"MastForAll", &got));
+    CHECK(UnregisterClassW(L"MastForAll", me)); CHECK(UnregisterClassW(L"MastListener", me));
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     char t[MAX_PATH];
@@ -1641,7 +1797,7 @@ int main(int argc, char **argv) {
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
-        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small },
+        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "messages", messages },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

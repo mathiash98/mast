@@ -243,8 +243,20 @@ pub fn def<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, narrow: bool) 
             }
             Ok(0)
         }
-        // WM_NCRBUTTONUP: the context menu.
+        // WM_NCRBUTTONUP and WM_RBUTTONUP: the context menu, at the point on the screen.
         0xA5 => { let _ = window::send(s, w, 0x7B, h, lp)?; Ok(0) }
+        0x205 => {
+            let (ox, oy) = window::client_origin(s, w);
+            let _ = window::send(s, w, 0x7B, h, window::pack(signed16(lp) + ox, signed16(lp >> 16) + oy))?;
+            Ok(0)
+        }
+        // WM_XBUTTONUP and WM_NCXBUTTONUP: WM_APPCOMMAND with APPCOMMAND_BROWSER_BACKWARD 1 or _FORWARD 2, from the mouse.
+        0x20C | 0xAC => {
+            let button = (wp >> 16) & 0xFFFF;
+            let keys = if message == 0x20C { wp & 0xFFFF } else { 0 };
+            if button == 1 || button == 2 { let _ = window::send(s, w, 0x319, h, keys | (button | 0x8000) << 16)?; }
+            Ok(0)
+        }
         0x0F => {
             let mark = window::room_mark(s);
             let ps = window::room(s, 72);
@@ -358,10 +370,13 @@ pub fn def<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, narrow: bool) 
             }
             Ok(0)
         }
-        // WM_SYSKEYDOWN: Alt+F4 closes, F10 goes to the menu.
+        // WM_KEYUP: the key for context menus, VK_APPS. A point of -1, -1 says that it was a key.
+        0x101 => { if wp & 0xFFFF == 0x5D { let _ = window::send(s, w, 0x7B, h, 0xFFFFFFFFFFFFFFFF)?; } Ok(0) }
+        // WM_SYSKEYDOWN: Alt+F4 closes, F10 goes to the menu, and with Shift it is for the context menu.
         0x104 => {
             let top = window::top_of(s, w);
             if wp & 0xFFFF == 0x73 && lp & (1 << 29) != 0 { let _ = window::PostMessageW(s, handle(top), 0x112, 0xF060, 0)?; }
+            else if wp & 0xFFFF == 0x79 && window::sync_key_state(s, 0x10) & 0x80 != 0 { let _ = window::send(s, w, 0x7B, h, 0xFFFFFFFFFFFFFFFF)?; }
             else if wp & 0xFFFF == 0x79 { poke(window::screen(s) + window::S_ALT_ALONE, 0); let _ = window::send(s, top, 0x112, 0xF100, 0)?; }
             else if wp & 0xFFFF == 0x12 { poke(window::screen(s) + window::S_ALT_ALONE, if lp & (1 << 30) == 0 { 1 } else { peek(window::screen(s) + window::S_ALT_ALONE) }); }
             else { poke(window::screen(s) + window::S_ALT_ALONE, 0); }

@@ -1130,6 +1130,8 @@ pub fn proc<S: Sys>(s: &S, hw: u64, m: u64, wp: u64, lp: u64) -> Answer {
         0x201 => { press(s, w, t, common::x_of(lp), common::y_of(lp), false, false)?; Ok(0) }
         0x203 => { press(s, w, t, common::x_of(lp), common::y_of(lp), false, true)?; Ok(0) }
         0x204 => { press(s, w, t, common::x_of(lp), common::y_of(lp), true, false)?; Ok(0) }
+        // The press has told of the context menu.
+        0x205 => Ok(0),
         0x206 => { press(s, w, t, common::x_of(lp), common::y_of(lp), true, true)?; Ok(0) }
         0x200 => {
             let (x, y) = (common::x_of(lp), common::y_of(lp));
