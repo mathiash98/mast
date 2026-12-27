@@ -4403,7 +4403,10 @@ mast_display_GetPixelFormat runtime::api::display_GetPixelFormat ii>i
 mast_display_SwapBuffers runtime::api::display_SwapBuffers ii>i
 mast_display_SetDeviceGammaRamp runtime::api::display_SetDeviceGammaRamp iii>i
 mast_display_GetDeviceGammaRamp runtime::api::display_GetDeviceGammaRamp iii>i
+mast_d3dkmt_D3DKMTEnumAdapters runtime::api::d3dkmt_D3DKMTEnumAdapters ii>i
 mast_d3dkmt_D3DKMTEnumAdapters2 runtime::api::d3dkmt_D3DKMTEnumAdapters2 ii>i
+mast_d3dkmt_D3DKMTEnumAdapters3 runtime::api::d3dkmt_D3DKMTEnumAdapters3 ii>i
+mast_d3dkmt_D3DKMTOpenAdapterFromDeviceName runtime::api::d3dkmt_D3DKMTOpenAdapterFromDeviceName ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromLuid runtime::api::d3dkmt_D3DKMTOpenAdapterFromLuid ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromGdiDisplayName runtime::api::d3dkmt_D3DKMTOpenAdapterFromGdiDisplayName ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromHdc runtime::api::d3dkmt_D3DKMTOpenAdapterFromHdc ii>i
@@ -4455,6 +4458,8 @@ mast_d3dkmt_D3DKMTWaitForSynchronizationObject2 runtime::api::d3dkmt_D3DKMTWaitF
 mast_d3dkmt_D3DKMTQueryVideoMemoryInfo runtime::api::d3dkmt_D3DKMTQueryVideoMemoryInfo ii>i
 mast_d3dkmt_D3DKMTQueryStatistics runtime::api::d3dkmt_D3DKMTQueryStatistics ii>i
 mast_d3dkmt_D3DKMTCheckVidPnExclusiveOwnership runtime::api::d3dkmt_D3DKMTCheckVidPnExclusiveOwnership ii>i
+mast_d3dkmt_D3DKMTCheckExclusiveOwnership runtime::api::d3dkmt_D3DKMTCheckExclusiveOwnership i>i
+mast_d3dkmt_D3DKMTGetMultiPlaneOverlayCaps runtime::api::d3dkmt_D3DKMTGetMultiPlaneOverlayCaps ii>i
 mast_d3dkmt_D3DKMTSetVidPnSourceOwner runtime::api::d3dkmt_D3DKMTSetVidPnSourceOwner ii>i
 mast_d3dkmt_D3DKMTGetScanLine runtime::api::d3dkmt_D3DKMTGetScanLine ii>i
 mast_d3dkmt_D3DKMTSetVidPnSourceOwner1 runtime::api::d3dkmt_D3DKMTSetVidPnSourceOwner1 ii>i

@@ -23,7 +23,7 @@ namespace {
 
 constexpr GUID HID_INTERFACE = mbi::guid_of("4D1E55B2-F16F-11CF-88CB-001111000030"), HID_CLASS = mbi::guid_of("745A17A0-74D3-11D0-B6FE-00A0C90F57DA"), DISPLAY_CLASS = mbi::guid_of("4D36E968-E325-11CE-BFC1-08002BE10318"),
     MONITOR_CLASS = mbi::guid_of("4D36E96E-E325-11CE-BFC1-08002BE10318"), MONITOR_INTERFACE = mbi::guid_of("E6F07B5F-EE97-4A90-B076-33F57BF4EAA7"),
-    DISPLAY_INTERFACE = mbi::guid_of("5B45201D-F2F2-4F3B-85BB-30FF1F953599"), PCI_BUS = mbi::guid_of("C8EBDFB0-B510-11D0-80E5-00A0C92542E3"), USB_BUS = mbi::guid_of("9D7DEBBC-C85D-11D1-9EB4-006008C3A19A");
+    DISPLAY_INTERFACE = mbi::guid_of("5B45201D-F2F2-4F3B-85BB-30FF1F953599"), DISPLAY_ARRIVAL = mbi::guid_of("1CA05180-A699-450A-9A0C-DE4FBE3DDD89"), PCI_BUS = mbi::guid_of("C8EBDFB0-B510-11D0-80E5-00A0C92542E3"), USB_BUS = mbi::guid_of("9D7DEBBC-C85D-11D1-9EB4-006008C3A19A");
 constexpr DWORD BAD_HANDLE = 6, BAD_DATA = 13, BAD_PARAMETER = 87, SMALL = 122, NO_MORE = 259, NO_SUCH = 1168, NO_SUCH_DEVINST = 0xE000020B, NO_SUCH_INTERFACE = 0xE0000225, INVALID_CLASS = 0xE0000206;
 
 // A device node, by its number, which stays: 1 is the root, and what goes away keeps its number.
@@ -39,6 +39,15 @@ struct Node {
 std::mutex lock;
 std::vector<Node> nodes;
 std::string upper(std::string s) { for (auto &c : s) c = static_cast<char>(toupper(c)); return s; }
+// Whether a device has an interface of this class, which it is given with then. The graphics adapter has two, whose paths differ
+// in the class at their end; all else has one.
+bool shows(Node &n, const GUID &kind) {
+    if (n.interface == kind) return true;
+    if (n.kind != DISPLAY_CLASS || !(kind == DISPLAY_INTERFACE || kind == DISPLAY_ARRIVAL)) return false;
+    n.interface = kind;
+    n.path = n.path.substr(0, n.path.rfind('#') + 1) + (kind == DISPLAY_ARRIVAL ? "{1ca05180-a699-450a-9a0c-de4fbe3ddd89}" : "{5b45201d-f2f2-4f3b-85bb-30ff1f953599}");
+    return true;
+}
 std::string hex4(WORD v) { char t[8]; snprintf(t, sizeof t, "%04X", v); return t; }
 
 // The paths of the monitors' interfaces, by EnumDisplayDevices, which also puts what they are into the registry.
@@ -111,7 +120,7 @@ HANDLE class_devices(const GUID *kind, const std::string &enumerator, DWORD flag
     Set s = { {}, kind ? *kind : GUID_NULL, (flags & INTERFACES) != 0 };
     auto e = upper(enumerator);
     for (auto &n : update()) {
-        if (kind && !(flags & ALL) && *kind != (s.interfaces ? n.interface : n.kind)) continue;
+        if (kind && !(flags & ALL) && !(s.interfaces ? shows(n, *kind) : n.kind == *kind)) continue;
         // With DIGCF_DEVICEINTERFACE the enumerator is an instance's name; else a bus such as "PCI".
         if (!e.empty() && e != n.enumerator && upper(n.id).compare(0, e.size(), e)) continue;
         s.devices.push_back(n);
@@ -156,7 +165,7 @@ BOOL SetupDiEnumDeviceInterfaces(HANDLE h, const DEVINFO *of, const GUID *kind, 
     if (!kind) return no(BAD_PARAMETER);
     if (!out || out->size != sizeof *out) return no(1784);
     for (auto &n : s.devices) {
-        if (n.interface != *kind || (of && of->instance != n.number) || !s.interfaces) continue;
+        if (!s.interfaces || (of && of->instance != n.number) || !shows(n, *kind)) continue;
         if (index--) continue;
         out->kind = n.interface;
         out->flags = 1;     // SPINT_ACTIVE
@@ -172,6 +181,7 @@ template <class T> BOOL detail(HANDLE h, const INTERFACE *i, DWORD *out, DWORD r
     // Its size is that of a DWORD and one character, which 32-bit programs have without padding.
     const DWORD fixed = host->narrow ? 4 + sizeof(T) : 8;
     if (out && (*out != fixed || room < fixed)) return no(1784);
+    shows(n, i->kind);
     auto path = text_as<T>(n.path);
     auto bytes = static_cast<DWORD>(4 + (path.size() + 1) * sizeof(T));
     if (need) *need = bytes;
@@ -343,7 +353,7 @@ HANDLE SetupDiOpenDevRegKey(HANDLE, const DEVINFO *d, DWORD, DWORD, DWORD type, 
 }
 HANDLE SetupDiOpenDeviceInterfaceRegKey(HANDLE, const INTERFACE *, DWORD, DWORD) { host->set_last_error(2); return NO_HANDLE; }
 BOOL add_interface(HANDLE h, const std::string &path, mbi::io<INTERFACE> out) {
-    for (auto &n : update()) if (!strcasecmp(n.path.c_str(), path.c_str())) {
+    for (auto &n : update()) if (!strcasecmp(n.path.c_str(), path.c_str()) || (shows(n, DISPLAY_ARRIVAL) && !strcasecmp(n.path.c_str(), path.c_str()))) {
         std::lock_guard g(lock);
         auto i = sets.find(h);
         if (i == sets.end()) return no(BAD_HANDLE);
@@ -693,7 +703,7 @@ DWORD CM_Get_DevNode_Registry_PropertyW(DWORD d, ULONG w, ULONG *t, uint8_t *o, 
 // small: SDL looks for the pads that XInput has by an "&IG_" in these.
 template <class T> std::basic_string<T> interfaces(const GUID *kind, const std::string &id) {
     std::basic_string<T> all;
-    for (auto &n : update()) if (kind && n.interface == *kind && (id.empty() || !strcasecmp(id.c_str(), n.id.c_str()))) { all += text_as<T>(hid::spelled(n.path)); all += T(0); }
+    for (auto &n : update()) if (kind && shows(n, *kind) && (id.empty() || !strcasecmp(id.c_str(), n.id.c_str()))) { all += text_as<T>(hid::spelled(n.path)); all += T(0); }
     all += T(0);        // each path ends with a zero, and the list with one more
     return all;
 }

@@ -895,6 +895,58 @@ static void registry() {
     IS(RegDeleteTreeA(HKEY_LOCAL_MACHINE, "Software\\Classes\\MastBoth"), 0);
 }
 
+// The graphics kernel's adapter, by each of the ways there are to it.
+static void adapters() {
+    struct Info { UINT handle; LUID luid; ULONG sources; BOOL precise; } one = {};
+    struct Two { ULONG count; Info *list; } two = { 1, &one };
+    struct Three { ULONG64 filter; ULONG count; Info *list; } three = { 3, 0, NULL };
+    struct { ULONG count; Info list[16]; ULONG guard; } all;
+    struct { struct { const WCHAR *name; UINT handle; LUID luid; } a; ULONG guard; } named;
+    HMODULE gdi = GetModuleHandleA("gdi32.dll");
+    typedef LONG (WINAPI *Ask)(void *);
+    auto ask = [&](const char *name) { Ask f = (Ask)(void *)GetProcAddress(gdi, name); if (!f) { printf("  no %s\n", name); failures++; } return f; };
+    Ask first = ask("D3DKMTEnumAdapters"), second = ask("D3DKMTEnumAdapters2"), third = ask("D3DKMTEnumAdapters3"), by_name = ask("D3DKMTOpenAdapterFromDeviceName"),
+        close = ask("D3DKMTCloseAdapter"), owned = ask("D3DKMTCheckVidPnExclusiveOwnership"), planes = ask("D3DKMTGetMultiPlaneOverlayCaps");
+    if (!first || !second || !third || !by_name || !close || !owned || !planes) return;
+    IS(second(&two), 0); IS(two.count, 1); CHECK(one.handle && one.sources >= 1);
+    IS(third(&three), 0); IS(three.count, 1);
+    Info again = {}; three.list = &again; three.count = 0;
+    IS(third(&three), (LONG)0xC0000023);
+    three.count = 4; IS(third(&three), 0); IS(three.count, 1); CHECK(!memcmp(&again, &one, sizeof one));
+    memset(&all, 0xEE, sizeof all);
+    IS(first(&all), 0); IS(all.count, 1); CHECK(!memcmp(&all.list[0], &one, sizeof one)); IS(all.guard, 0xEEEEEEEE);
+    IS(first(NULL), (LONG)0xC000000D); IS(third(NULL), (LONG)0xC000000D); IS(by_name(NULL), (LONG)0xC000000D);
+    // The names of the adapter's two interfaces lead to it, and no other name does.
+    FROM("cfgmgr32.dll", DWORD, CM_Get_Device_Interface_ListW, (const GUID *, const WCHAR *, WCHAR *, ULONG, ULONG)) {
+        const GUID classes[] = { { 0x5B45201D, 0xF2F2, 0x4F3B, { 0x85, 0xBB, 0x30, 0xFF, 0x1F, 0x95, 0x35, 0x99 } }, { 0x1CA05180, 0xA699, 0x450A, { 0x9A, 0x0C, 0xDE, 0x4F, 0xBE, 0x3D, 0xDD, 0x89 } } };
+        for (auto &c : classes) {
+            WCHAR path[400] = L"";
+            IS(pCM_Get_Device_Interface_ListW(&c, NULL, path, 400, 0), 0); CHECK(path[0]);
+            memset(&named, 0xEE, sizeof named);
+            named.a.name = path;
+            IS(by_name(&named), 0); IS(named.a.handle, one.handle); CHECK(!memcmp(&named.a.luid, &one.luid, sizeof(LUID))); IS(named.guard, 0xEEEEEEEE);
+            IS(close(&named.a.handle), 0);
+        }
+    }
+    named.a.name = L"\\\\?\\PCI#VEN_0000&DEV_0000#1#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"; IS(by_name(&named), (LONG)0xC000000D);
+    named.a.name = L""; IS(by_name(&named), (LONG)0xC000000D);
+    named.a.name = NULL; IS(by_name(&named), (LONG)0xC000000D);
+    // Nobody has a display alone, and there is one plane.
+    UINT of[8] = { one.handle, 0 };
+    IS(owned(of), 0); of[1] = 77; IS(owned(of), (LONG)0xC000000D); of[1] = 0;
+    IS(planes(of), 0); IS(of[2], 1); IS(of[3], 1); IS(of[4], 0); IS(of[5], 0); CHECK(((float *)of)[6] == 1 && ((float *)of)[7] == 1);
+    of[0] = 1; IS(planes(of), (LONG)0xC000000D);
+    FROM("gdi32.dll", BOOLEAN, D3DKMTCheckExclusiveOwnership, (void)) IS(pD3DKMTCheckExclusiveOwnership(), FALSE);
+    // The memory is what the registry says.
+    ULONG64 sizes[3] = {}, known = 0; DWORD n = sizeof known;
+    struct { UINT handle, type; void *data; UINT size; } q = { one.handle, 3, sizes, sizeof sizes };
+    Ask query = ask("D3DKMTQueryAdapterInfo");
+    IS(query(&q), 0);
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000", "HardwareInformation.qwMemorySize", RRF_RT_ANY, NULL, &known, &n), 0);
+    CHECK(sizes[0] == known && sizes[2] > 0);
+    UINT count = 9; q.type = 30; q.data = &count; q.size = 4; IS(query(&q), 0); IS(count, 1);
+}
+
 static void images() {
     std::string copy = "sum.exe";
     CHECK(CopyFileA(self.c_str(), copy.c_str(), FALSE));
@@ -1686,7 +1738,7 @@ int main(int argc, char **argv) {
     static const struct { const char *name; void (*run)(); } parts[] = {
         { "power", power }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
-        { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
+        { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry }, { "adapters", adapters },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small },
     };

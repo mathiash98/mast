@@ -16,7 +16,7 @@ export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" M
 ${KIND:-x86_64}-w64-mingw32-gcc -s -O2 -Wall "$here/sdl.c" -o "$out/sdl.exe"
 cd "$out"        # the program sees the folder that it was started in
 parts=("$@")
-[ $# != 0 ] || parts=(power atoms contexts resources volumes memory process texts paths pool crypto trustees services credentials registry images shell network windows drawing glyphs old_metafiles dde barriers shown small)
+[ $# != 0 ] || parts=(power atoms contexts resources volumes memory process texts paths pool crypto trustees services credentials registry adapters images shell network windows drawing glyphs old_metafiles dde barriers shown small)
 failed=0
 for name in "${parts[@]}"; do
   [ "$name" != sdl ] && [ "$name" != zones ] && [ "$name" != remap ] && [ "$name" != exports ] || continue

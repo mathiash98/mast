@@ -225,7 +225,10 @@ SwapBuffers bool(handle) implemented
 SetDeviceGammaRamp bool(handle,ptr) implemented
 GetDeviceGammaRamp bool(handle,ptr) implemented
 module d3dkmt d3dkmthk
+D3DKMTEnumAdapters i32(ptr) implemented
 D3DKMTEnumAdapters2 i32(ptr) implemented
+D3DKMTEnumAdapters3 i32(ptr) implemented
+D3DKMTOpenAdapterFromDeviceName i32(ptr) implemented
 D3DKMTOpenAdapterFromLuid i32(ptr) implemented
 D3DKMTOpenAdapterFromGdiDisplayName i32(ptr) implemented
 D3DKMTOpenAdapterFromHdc i32(ptr) implemented
@@ -276,7 +279,9 @@ D3DKMTWaitForSynchronizationObject i32(ptr) partial
 D3DKMTWaitForSynchronizationObject2 i32(ptr) partial
 D3DKMTQueryVideoMemoryInfo i32(ptr) partial
 D3DKMTQueryStatistics i32(ptr) partial
-D3DKMTCheckVidPnExclusiveOwnership i32(ptr) partial
+D3DKMTCheckVidPnExclusiveOwnership i32(ptr) implemented
+D3DKMTCheckExclusiveOwnership u8() implemented
+D3DKMTGetMultiPlaneOverlayCaps i32(ptr) implemented
 D3DKMTSetVidPnSourceOwner i32(ptr) partial
 D3DKMTGetScanLine i32(ptr) partial
 D3DKMTSetVidPnSourceOwner1 i32(ptr) partial
