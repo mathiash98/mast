@@ -295,16 +295,18 @@ pub fn fill_screen<S: Sys>(s: &S, w: u64, on: bool, size: u64) -> Result<(), Fau
 /// The LUID of the GPU, the one that DXGI and Vulkan have for it.
 pub fn adapter<S: Sys>(s: &S) -> u64 { let b = scratch(s, 8); poke(b, 0); s.ui(UI_MODE, 0xFFFFFFFFFFFFFFFE, b, 0, 0, 0, 0); peek(b) }
 const TARGET: u64 = 256;
-pub fn GetDisplayConfigBufferSizes<S: Sys>(s: &S, _flags: u64, paths: u64, modes: u64) -> Answer {
-    if paths == 0 || modes == 0 { return Ok(87); }
+pub fn GetDisplayConfigBufferSizes<S: Sys>(s: &S, flags: u64, paths: u64, modes: u64) -> Answer {
+    // One of QDC_ALL_PATHS 1, QDC_ONLY_ACTIVE_PATHS 2 and QDC_DATABASE_CURRENT 4.
+    if paths == 0 || modes == 0 || !matches!(flags & 7, 1 | 2 | 4) { return Ok(87); }
     let n = crate::monitors::places(s, 0).2;
     s.w32(paths, n)?;
     s.w32(modes, 2 * n)?;
     Ok(0)
 }
 /// DISPLAYCONFIG_PATH_INFO has 72 bytes: the source to 20, the target to 68 and flags. DISPLAYCONFIG_MODE_INFO has 64.
-pub fn QueryDisplayConfig<S: Sys>(s: &S, _flags: u64, path_count: u64, paths: u64, mode_count: u64, modes: u64, topology: u64) -> Answer {
-    if path_count == 0 || mode_count == 0 || paths == 0 || modes == 0 { return Ok(87); }
+pub fn QueryDisplayConfig<S: Sys>(s: &S, flags: u64, path_count: u64, paths: u64, mode_count: u64, modes: u64, topology: u64) -> Answer {
+    // The topology is for QDC_DATABASE_CURRENT, and for that alone.
+    if path_count == 0 || mode_count == 0 || paths == 0 || modes == 0 || !matches!((flags & 7, topology != 0), (1 | 2, false) | (4, true)) { return Ok(87); }
     let count = crate::monitors::places(s, 0).2;
     if s.r32(path_count)? < count || s.r32(mode_count)? < 2 * count { return Ok(122); }
     let p = s.span(paths, 72 * count, WRITE)?;
@@ -400,18 +402,22 @@ pub fn DisplayConfigGetDeviceInfo<S: Sys>(s: &S, at: u64) -> Answer {
         }
         // GET_TARGET_PREFERRED_MODE.
         3 => {
-            if size < 76 { return Ok(87); }
+            if size < 80 { return Ok(122); }
             let number = s.r32(at + 16)? & 0xFF;
             if number >= crate::monitors::places(s, 0).2 { return Ok(87); }
             let own = mode(s, 0xFFFFFFFFFFFFFFFF, number).0;
-            fill(b + 20, 0, 56);
+            // The signal begins at 32, as its first number has 64 bits.
+            fill(b + 20, 0, 60);
             poke32(b + 20, own[0]); poke32(b + 24, own[1]);
-            poke(b + 28, own[0] * own[1] * own[2]);
-            poke32(b + 36, own[1] * own[2]); poke32(b + 40, 1); poke32(b + 44, own[2]); poke32(b + 48, 1);
-            poke32(b + 52, own[0]); poke32(b + 56, own[1]); poke32(b + 60, own[0]); poke32(b + 64, own[1]); poke32(b + 68, 255); poke32(b + 72, 1);
+            poke(b + 32, own[0] * own[1] * own[2]);
+            poke32(b + 40, own[1] * own[2]); poke32(b + 44, 1); poke32(b + 48, own[2]); poke32(b + 52, 1);
+            poke32(b + 56, own[0]); poke32(b + 60, own[1]); poke32(b + 64, own[0]); poke32(b + 68, own[1]); poke32(b + 72, 255); poke32(b + 76, 1);
         }
         // GET_ADAPTER_NAME.
         4 => { if size < 276 { return Ok(87); } fill(b + 20, 0, 256); let n = ascii(s, b"\\\\?\\PCI#VEN_10DE&DEV_2704&SUBSYS_16EB10DE&REV_A1#4&1a2b3c4&0&0008#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"); copy(b + 20, n.at, 2 * n.count); }
+        // GET_TARGET_BASE_TYPE: how it is connected, as in its name. GET_SUPPORT_VIRTUAL_RESOLUTION: not disabled.
+        6 => { if size < 24 { return Ok(122); } poke32(b + 20, if crate::monitors::built_in(s, s.r32(at + 16)? & 0xFF) { 0x80000000 } else { 10 }); }
+        7 => { if size < 24 { return Ok(122); } poke32(b + 20, 0); }
         // GET_ADVANCED_COLOR_INFO: HDR is there and on where the display has it, as the Mac shows both at once.
         9 => { if size < 32 { return Ok(87); } poke32(b + 20, if now[3] != 0 { 3 } else { 0 }); poke32(b + 24, 0); poke32(b + 28, if now[3] != 0 { 10 } else { 8 }); }
         // GET_SDR_WHITE_LEVEL: thousandths of 80 nits.
@@ -420,8 +426,23 @@ pub fn DisplayConfigGetDeviceInfo<S: Sys>(s: &S, at: u64) -> Answer {
     }
     Ok(0)
 }
-/// The display keeps what it has.
-pub fn DisplayConfigSetDeviceInfo<S: Sys>(_s: &S, at: u64) -> Answer { Ok(if at == 0 { 87 } else { 0 }) }
+/// The display keeps what it has: whoever wants its advanced color switched hears that this can't be done, unless it is so already.
+pub fn DisplayConfigSetDeviceInfo<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 { return Ok(87); }
+    let (kind, size) = (s.r32(at)?, s.r32(at + 4)?);
+    if size < 20 { return Ok(87); }
+    match kind {
+        // SET_TARGET_PERSISTENCE, SET_SUPPORT_VIRTUAL_RESOLUTION.
+        5 | 8 => Ok(0),
+        // SET_ADVANCED_COLOR_STATE: bit 0 is whether it is to be on.
+        10 => {
+            if size < 24 { return Ok(122); }
+            let on = mode(s, 0xFFFFFFFFFFFFFFFF, s.r32(at + 16)? & 0xFF).0[3] != 0;
+            Ok(if (s.r32(at + 20)? & 1 != 0) == on { 0 } else { 50 })
+        }
+        _ => Ok(87),
+    }
+}
 /// Partial: only a test of the configuration there is, or its use, succeeds.
 pub fn SetDisplayConfig<S: Sys>(_s: &S, _paths: u64, _path_at: u64, _modes: u64, _mode_at: u64, _flags: u64) -> Answer { Ok(0) }
 
