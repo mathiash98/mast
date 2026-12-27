@@ -109,6 +109,7 @@ WSAEnumNameSpaceProvidersA i32(ptr,ptr) implemented
 WSAEnumProtocolsW i32(ptr,ptr,ptr) implemented
 WSAEnumProtocolsA i32(ptr,ptr,ptr) implemented
 MastAsyncSelect u32(ptr) implemented
+MastAddrInfoEx u32(ptr) implemented
 
 module net_more ws2spi
 WSCEnumProtocols i32(ptr,ptr,ptr,ptr) implemented

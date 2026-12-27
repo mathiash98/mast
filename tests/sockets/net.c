@@ -765,6 +765,54 @@ static void names(void) {
 }
 
 // A socket that another process gets: inherited, and duplicated.
+// GetAddrInfoExW beside the program: with a routine, with an event, and cancelled.
+// The two are in the library of the compiler, but not in its headers.
+INT WSAAPI GetAddrInfoExCancel(LPHANDLE handle);
+INT WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED overlapped);
+static struct { HANDLE told; DWORD error, thread; void *pointer; LONG times; } asked;
+static void CALLBACK on_answer(DWORD error, DWORD bytes, LPWSAOVERLAPPED o) {
+    (void)bytes;
+    asked.error = error; asked.thread = GetCurrentThreadId(); asked.pointer = ((OVERLAPPED *)o)->Pointer;
+    InterlockedIncrement(&asked.times);
+    SetEvent(asked.told);
+}
+static void lookups(void) {
+    ADDRINFOEXW *a = NULL, hints = {0};
+    OVERLAPPED o = {0};
+    HANDLE cancel = NULL;
+    WCHAR name[32] = L"127.0.0.1";
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    asked.told = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(GetAddrInfoExW(name, L"80", NS_DNS, NULL, &hints, &a, NULL, &o, on_answer, &cancel) == WSA_IO_PENDING && cancel);
+    name[0] = 0; // it has its own copy
+    CHECK(WaitForSingleObject(asked.told, 5000) == 0 && asked.error == 0 && asked.pointer == &a && asked.thread != GetCurrentThreadId());
+    CHECK(a && a->ai_family == AF_INET && ((struct sockaddr_in *)a->ai_addr)->sin_port == htons(80) && !a->ai_next);
+    CHECK(GetAddrInfoExOverlappedResult(&o) == 0);
+    CHECK(GetAddrInfoExCancel(&cancel) == WSA_INVALID_HANDLE); // it ended
+    if (a) FreeAddrInfoExW(a);
+    // By an event, and a name that isn't there.
+    OVERLAPPED e = {0};
+    e.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hints.ai_flags = AI_NUMERICHOST;
+    CHECK(GetAddrInfoExW(L"no number", NULL, NS_DNS, NULL, &hints, &a, NULL, &e, NULL, NULL) == WSA_IO_PENDING);
+    CHECK(WaitForSingleObject(e.hEvent, 5000) == 0 && !a && GetAddrInfoExOverlappedResult(&e) == WSAHOST_NOT_FOUND);
+    // Cancelled, if that comes first: told once either way.
+    for (int i = 0; i < 20; i++) {
+        asked.times = 0;
+        LONG r = GetAddrInfoExW(L"127.0.0.1", L"80", NS_DNS, NULL, &hints, &a, NULL, &o, on_answer, &cancel);
+        CHECK(r == WSA_IO_PENDING);
+        r = GetAddrInfoExCancel(&cancel);
+        CHECK(WaitForSingleObject(asked.told, 5000) == 0);
+        CHECK(r == 0 ? asked.error == WSA_E_CANCELLED && !a : r == WSA_INVALID_HANDLE && asked.error == 0 && a);
+        CHECK(GetAddrInfoExOverlappedResult(&o) == (INT)asked.error);
+        if (a) FreeAddrInfoExW(a);
+        Sleep(2);
+        CHECK(asked.times == 1);
+    }
+    CHECK(GetAddrInfoExOverlappedResult(NULL) == WSAEINVAL);
+    CloseHandle(e.hEvent); CloseHandle(asked.told);
+}
+
 static void children(void) {
     struct sockaddr_storage a;
     int an = sizeof a;
@@ -933,7 +981,7 @@ int main(int argc, char **argv) {
     struct { const char *name; void (*run)(void); } checks[] = {
         {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams}, {"closing", closing},
         {"sharing", sharing}, {"options", options}, {"overlapped", overlapped_port}, {"routines", routines_and_events},
-        {"extensions", extensions}, {"messages", messages}, {"files", files}, {"names", names}, {"children", children}, {"news", news}, {"adapters", adapters},
+        {"extensions", extensions}, {"messages", messages}, {"files", files}, {"names", names}, {"lookups", lookups}, {"children", children}, {"news", news}, {"adapters", adapters},
     };
     for (unsigned i = 0; i < sizeof checks / sizeof *checks; i++) {
         if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news || checks[i].run == adapters) continue;

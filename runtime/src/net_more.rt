@@ -128,17 +128,100 @@ pub fn WSCGetProviderPath<S: Sys>(s: &S, _provider: u64, to: u64, size: u64, err
 
 /// GetAddrInfoEx: ADDRINFOEX is ADDRINFO with a blob, its length and a provider before the next one: seven words behind
 /// the four numbers.
-/// Partial: the answer is there at once, which the page allows, so no routine is called and an OVERLAPPED is done.
-pub fn GetAddrInfoExW<S: Sys>(s: &S, name: u64, service: u64, _space: u64, _provider: u64, hints: u64, to: u64, _time: u64, overlapped: u64, _routine: u64, handle: u64) -> Answer {
-    info_ex(s, name, service, hints, to, overlapped, handle, 2)
+/// Partial: the time limit is ignored.
+pub fn GetAddrInfoExW<S: Sys>(s: &S, name: u64, service: u64, _space: u64, _provider: u64, hints: u64, to: u64, _time: u64, overlapped: u64, routine: u64, handle: u64) -> Answer {
+    if handle != 0 { crate::layout::set_handle(s, handle, 0)?; }
+    if overlapped == 0 { return info_ex(s, name, service, hints, to, 2); }
+    if s.p(WSA_STARTED) == 0 { set_last_error(s, 10093); return Ok(10093); }
+    // What was given may be gone before the lookup's thread reads it.
+    let n = if name == 0 { 0 } else { 2 * (s.length(name, 2)? + 1) };
+    let v = if service == 0 { 0 } else { 2 * (s.length(service, 2)? + 1) };
+    let at = guest_keep(s, ASKED_NAMES + n + v);
+    if at == 0 { return Ok(8); }
+    s.clear(at, ASKED_NAMES)?;
+    if hints != 0 { let p = s.span(hints, 16, READ)?; s.give(at + 16, p, 16)?; }
+    if n != 0 { let p = s.span(name, n, READ)?; s.give(at + ASKED_NAMES, p, n)?; }
+    if v != 0 { let p = s.span(service, v, READ)?; s.give(at + ASKED_NAMES + n, p, v)?; }
+    s.wp(to, 0)?;
+    crate::layout::set_result(s, overlapped, 0x103, 0)?;
+    let o = object::held(s, object::HELD_ASKED);
+    s.w64(at, o)?;
+    poke(o + A_BLOCK, at);
+    poke(o + A_NAME, if n != 0 { at + ASKED_NAMES } else { 0 });
+    poke(o + A_SERVICE, if v != 0 { at + ASKED_NAMES + n } else { 0 });
+    poke(o + A_HINTS, if hints != 0 { at + 16 } else { 0 });
+    poke(o + A_TO, to);
+    poke(o + A_OVERLAPPED, overlapped);
+    poke(o + A_ROUTINE, routine);
+    // The thread's reference.
+    poke(o + object::COUNT, 1);
+    if handle != 0 { let h = object::open(s, o)?; poke(o + A_HANDLE, h); crate::layout::set_handle(s, handle, h)?; }
+    // Without a thread it is looked up here, and told as it would be.
+    if !asked_thread(s, at) { MastAddrInfoEx(s, at)?; }
+    // WSA_IO_PENDING
+    set_last_error(s, 997);
+    Ok(997)
+}
+/// A lookup that goes on beside the program: what was given, in memory of the guest's; where the answer goes, whom to tell, the handle
+/// that cancels it, and its end.
+const A_BLOCK: u64 = 48;
+const A_NAME: u64 = 56;
+const A_SERVICE: u64 = 64;
+const A_HINTS: u64 = 72;
+const A_TO: u64 = 80;
+const A_OVERLAPPED: u64 = 88;
+const A_ROUTINE: u64 = 96;
+const A_HANDLE: u64 = 104;
+const A_DONE: u64 = 112;
+const A_ERROR: u64 = 120;
+/// The block has the object's place, room for the answer at 8, and the hints at 16, before the names.
+const ASKED_NAMES: u64 = 32;
+pub fn asked_closed<S: Sys>(s: &S, o: u64) { crate::heap::free(s, s.p(HEAP), peek(o + A_BLOCK)); }
+fn asked_thread<S: Sys>(s: &S, parameter: u64) -> bool {
+    let routine = match crate::module::loaded(s, crate::own::ascii(s, b"ws2_32.dll")) { Some(m) => crate::module::own(s, m, b"MastAddrInfoEx"), None => 0 };
+    match if routine == 0 { Err(8) } else { crate::threads::create(s, 0, 0, routine, parameter, 0) } { Ok((t, _)) => { let _ = object::close(s, t); true } Err(_) => false }
+}
+/// The end of one, once: the answer and the error where the program looks for them, and the event. Its handle isn't valid any more.
+fn asked_done<S: Sys>(s: &S, o: u64, list: u64, error: u64) -> Result<(), Fault> {
+    poke(o + A_DONE, 1);
+    poke(o + A_ERROR, error);
+    let h = peek(o + A_HANDLE);
+    poke(o + A_HANDLE, 0);
+    if h != 0 { let _ = object::close(s, h); }
+    let (to, overlapped) = (peek(o + A_TO), peek(o + A_OVERLAPPED));
+    s.wp(to, list)?;
+    // The OVERLAPPED's Pointer is where the answer is.
+    s.wp(overlapped + 2 * s.word(overlapped), to)?;
+    crate::layout::set_result(s, overlapped, error, 0)?;
+    if peek(o + A_ROUTINE) == 0 {
+        let event = crate::layout::event(s, overlapped)?;
+        if event != 0 { crate::k_base::SetEvent(s, event)?; }
+    }
+    Ok(())
+}
+/// The thread of a lookup; or with 1 added to the block's place, the one that tells the routine that it was cancelled.
+pub fn MastAddrInfoEx<S: Sys>(s: &S, at: u64) -> Answer {
+    let (at, telling) = (at & !1, at & 1 != 0);
+    let o = s.r64(at)?;
+    if !telling {
+        let e = if peek(o + A_DONE) != 0 { 0 } else { info_ex(s, peek(o + A_NAME), peek(o + A_SERVICE), peek(o + A_HINTS), at + 8, 2)? };
+        let list = s.rp(at + 8)?;
+        // Cancelled meanwhile: that was told, and nobody wants the answer.
+        if peek(o + A_DONE) != 0 { FreeAddrInfoExW(s, list)?; object::release(s, o); return Ok(0); }
+        asked_done(s, o, list, e)?;
+    }
+    let (routine, error, overlapped) = (peek(o + A_ROUTINE), peek(o + A_ERROR), peek(o + A_OVERLAPPED));
+    object::release(s, o);
+    if routine != 0 { s.call(routine, &[error, 0, overlapped])?; }
+    Ok(0)
 }
 /// GetAddrInfoExA: the page wants its last four arguments to be NULL. 10022 is WSAEINVAL.
 pub fn GetAddrInfoExA<S: Sys>(s: &S, name: u64, service: u64, _space: u64, _provider: u64, hints: u64, to: u64, time: u64, overlapped: u64, routine: u64, handle: u64) -> Answer {
     if time | overlapped | routine | handle != 0 { set_last_error(s, 10022); return Ok(10022); }
-    info_ex(s, name, service, hints, to, 0, 0, 1)
+    info_ex(s, name, service, hints, to, 1)
 }
 /// `unit` is a character's size.
-fn info_ex<S: Sys>(s: &S, name: u64, service: u64, hints: u64, to: u64, overlapped: u64, handle: u64, unit: u64) -> Answer {
+fn info_ex<S: Sys>(s: &S, name: u64, service: u64, hints: u64, to: u64, unit: u64) -> Answer {
     let room = guest_keep(s, 64);
     if room == 0 { return Ok(8); }
     s.clear(room, 64)?;
@@ -148,7 +231,6 @@ fn info_ex<S: Sys>(s: &S, name: u64, service: u64, hints: u64, to: u64, overlapp
     let list = s.rp(room)?;
     let word = if s.narrow() { 4u64 } else { 8 };
     crate::heap::free(s, s.p(HEAP), room);
-    if handle != 0 { s.wp(handle, 0)?; }
     if e == 0 {
         let (mut from, mut last) = (list, to);
         s.wp(to, 0)?;
@@ -170,11 +252,6 @@ fn info_ex<S: Sys>(s: &S, name: u64, service: u64, hints: u64, to: u64, overlapp
         }
         if unit == 2 { FreeAddrInfoW(s, list)?; } else { freeaddrinfo(s, list)?; }
     }
-    if overlapped != 0 {
-        s.wp(overlapped, e)?;
-        let event = crate::layout::event(s, overlapped)?;
-        if event != 0 { crate::k_base::SetEvent(s, event)?; }
-    }
     set_last_error(s, e);
     Ok(e)
 }
@@ -184,9 +261,27 @@ pub fn FreeAddrInfoExW<S: Sys>(s: &S, list: u64) -> Answer {
     while at != 0 { let next = s.rp(at + 16 + 6 * s.word(at))?; crate::heap::free(s, s.p(HEAP), at); at = next; }
     Ok(0)
 }
-/// A query is never underway: WSA_INVALID_HANDLE.
-pub fn GetAddrInfoExCancel<S: Sys>(_s: &S, _handle: u64) -> Answer { Ok(6) }
-pub fn GetAddrInfoExOverlappedResult<S: Sys>(s: &S, overlapped: u64) -> Answer { if overlapped == 0 { return Ok(10022); } Ok(crate::layout::status(s, overlapped)? & 0xFFFFFFFF) }
+/// GetAddrInfoExCancel: tells the event or the routine at once, with WSA_E_CANCELLED 10111; the host's lookup ends by itself, unheard.
+/// WSA_INVALID_HANDLE 6 for one that ended.
+pub fn GetAddrInfoExCancel<S: Sys>(s: &S, handle: u64) -> Answer {
+    if handle == 0 { return Ok(6); }
+    let h = crate::layout::handle(s, handle)?;
+    let Ok(o) = object::get_held(s, h, object::HELD_ASKED) else { return Ok(6); };
+    if peek(o + A_DONE) != 0 { return Ok(6); }
+    let at = peek(o + A_BLOCK);
+    // For the thread that tells the routine.
+    if peek(o + A_ROUTINE) != 0 { poke(o + object::COUNT, peek(o + object::COUNT) + 1); }
+    let tells = peek(o + A_ROUTINE) != 0;
+    asked_done(s, o, 0, 10111)?;
+    if tells && !asked_thread(s, at | 1) { MastAddrInfoEx(s, at | 1)?; }
+    Ok(0)
+}
+/// GetAddrInfoExOverlappedResult: the lookup's error, or WSAEINPROGRESS 10036 before its end.
+pub fn GetAddrInfoExOverlappedResult<S: Sys>(s: &S, overlapped: u64) -> Answer {
+    if overlapped == 0 { return Ok(10022); }
+    let e = crate::layout::status(s, overlapped)? & 0xFFFFFFFF;
+    Ok(if e == 0x103 { 10036 } else { e })
+}
 
 // Windows Sockets 1.1's messages to a window.
 
