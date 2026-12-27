@@ -298,8 +298,23 @@ pub fn _ui64tow_s<S: Sys>(s: &S, v: u64, to: u64, room: u64, base: u64) -> Answe
 /// strxfrm: in "C" the text itself, and else a key whose order is that of strcoll.
 fn transform<S: Sys>(s: &S, to: u64, from: u64, room: u64, unit: u64) -> Answer {
     let n = s.length(from, unit)?;
-    if n < room { copy_text(s, to, from, unit)?; } else if room != 0 && to != 0 { put(s, to, unit, 0)?; }
-    Ok(n)
+    if page(s) == 0 || n == 0 {
+        if n < room { copy_text(s, to, from, unit)?; } else if room != 0 && to != 0 { put(s, to, unit, 0)?; }
+        return Ok(n);
+    }
+    // The sort key of LCMapString goes by the same order. It is bytes and a zero, each of which a wide text has as a unit.
+    let w = if unit == 2 { s.units(from, n)? } else { text::widen(s, text_page(s), s.span(from, n, READ)?, n).0 };
+    let words = crt::guest(s, 2 * w.count + 2);
+    if words == 0 { return Ok(TRUNCATE); }
+    s.give(words, w.at, 2 * w.count)?;
+    let size = crate::k_text::LCMapStringW(s, 0x400, 0x400, words, w.count, 0, 0)?;
+    let key = crt::guest(s, size);
+    if key == 0 { crt::guest_free(s, words); return Ok(TRUNCATE); }
+    crate::k_text::LCMapStringW(s, 0x400, 0x400, words, w.count, key, size)?;
+    if size <= room { let mut i = 0u64; while i < size { put(s, to + i * unit, unit, s.r8(key + i)?)?; i += 1; } } else if room != 0 && to != 0 { put(s, to, unit, 0)?; }
+    crt::guest_free(s, key);
+    crt::guest_free(s, words);
+    Ok(size - 1)
 }
 
 // Numbers.

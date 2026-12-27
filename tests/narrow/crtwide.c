@@ -63,6 +63,25 @@ static void text(void) {
     CHECK(!strcmp(_strnset(strcpy(b, "abcd"), 'z', 2), "zzcd") && _mbsnbcnt((unsigned char *)"abc", 2) == 2 && _mbsinc((unsigned char *)b) == (unsigned char *)b + 1);
     CHECK(_ismbcalpha('a') && !_ismbcdigit('a') && !_ismbblead('a') && _mbctoupper('a') == 'A' && _mbclen((unsigned char *)"a") == 1);
     CHECK(towctrans(L'a', wctrans("toupper")) == L'A' && iswctype(L'1', wctype("digit")));
+    // The keys of strxfrm have the order of strcoll, in "C" and in a language.
+    static const char *some[] = {"", "a", "B", "b", "A", "ab", "aB", "Zebra", "zebra", "z", "a b", "a-b", "1", "10", "été", "ete", "etf", "Été"};
+    for (int english = 0; english < 2; english++) {
+        CHECK(setlocale(LC_ALL, english ? "" : "C") != 0);
+        for (int i = 0; i < 18; i++) for (int j = 0; j < 18; j++) {
+            char x[100], y[100];
+            wchar_t p[20], q[20], u[100], v[100];
+            for (int k = 0; k < 20; k++) { p[k] = (unsigned char)some[i][k]; if (!some[i][k]) break; }
+            for (int k = 0; k < 20; k++) { q[k] = (unsigned char)some[j][k]; if (!some[j][k]) break; }
+            size_t m = strxfrm(x, some[i], 100), n = strxfrm(y, some[j], 100);
+            CHECK(m == strlen(x) && n == strlen(y) && strxfrm(0, some[i], 0) == m);
+            int a = strcoll(some[i], some[j]), b = strcmp(x, y);
+            CHECK((a > 0) - (a < 0) == (b > 0) - (b < 0));
+            CHECK(wcsxfrm(u, p, 100) == wcslen(u) && wcsxfrm(v, q, 100) == wcslen(v));
+            a = wcscoll(p, q); b = wcscmp(u, v);
+            CHECK((a > 0) - (a < 0) == (b > 0) - (b < 0));
+        }
+    }
+    setlocale(LC_ALL, "C");
     done("wide text");
 }
 
