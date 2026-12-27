@@ -11,8 +11,6 @@
 #include <deque>
 
 using media::SECOND, media::Time;
-namespace {
-constexpr HRESULT E_ABORT = hr(0x80004004), VFW_S_DUPLICATE_NAME = 0x0004022D, VFW_S_VIDEO_NOT_RENDERED = 0x00040257, VFW_S_AUDIO_NOT_RENDERED = 0x00040258, VFW_E_NO_TIME_FORMAT = hr(0x8004022C);
 
 bool is_out(IPin *p) { int32_t d = 0; return !failed(p->QueryDirection({ &d })) && d == 1; }
 Ref<IPin> peer_of(IPin *p) { IPin *o = nullptr; return !failed(p->ConnectedTo(&o)) ? Ref<IPin>(o) : Ref<IPin>(); }
@@ -30,6 +28,10 @@ std::vector<Ref<IPin>> pins_of(IBaseFilter *f, bool out) {
     }
 }
 Ref<IBaseFilter> filter_of(IPin *p) { PinInfo i{}; return !failed(p->QueryPinInfo({ &i })) ? Ref<IBaseFilter>(i.filter) : Ref<IBaseFilter>(); }
+
+namespace {
+constexpr HRESULT E_ABORT = hr(0x80004004), VFW_S_DUPLICATE_NAME = 0x0004022D, VFW_S_VIDEO_NOT_RENDERED = 0x00040257, VFW_S_AUDIO_NOT_RENDERED = 0x00040258, VFW_E_NO_TIME_FORMAT = hr(0x8004022C);
+
 
 class Graph final : public Object<IFilterGraph2, IMediaControl, IMediaEventEx, IMediaEventSink, IMediaPosition, IMediaSeeking, IBasicAudio, IMediaFilter> {
     struct Entry { Ref<IBaseFilter> filter; std::u16string name; };
@@ -487,18 +489,18 @@ public:
     HRESULT put_Balance(LONG v) override { auto a = sound(); return a ? a->put_Balance(v) : E_NOTIMPL; }
     HRESULT get_Balance(LONG *v) override { auto a = sound(); return a ? a->get_Balance(v) : E_NOTIMPL; }
 };
-HRESULT make_graph(const GUID &iid, mbi::any out) { return answer(static_cast<IFilterGraph2 *>(new Graph), iid, out); }
 HRESULT make_file(const GUID &iid, mbi::any out) { return answer(new_file_filter(), iid, out); }
 HRESULT make_clock(const GUID &iid, mbi::any out) { return new_clock()->QueryInterface(iid, out); }
 HRESULT make_allocator(const GUID &iid, mbi::any out) { return answer(new_allocator(), iid, out); }
 template <const GUID &id> HRESULT make_picture(const GUID &iid, mbi::any out) { return make_picture_renderer(id, iid, out); }
 } // namespace
 
+HRESULT make_graph(const GUID &iid, mbi::any out) { return answer(static_cast<IFilterGraph2 *>(new Graph), iid, out); }
 std::vector<Class> show_classes() {
     return { { CLSID_FilterGraph, make_graph }, { CLSID_FilterGraphNoThread, make_graph }, { CLSID_AsyncReader, make_file }, { CLSID_SystemClock, make_clock }, { CLSID_MemoryAllocator, make_allocator },
         { CLSID_VideoRenderer, make_picture<CLSID_VideoRenderer> }, { CLSID_VideoRendererDefault, make_picture<CLSID_VideoRendererDefault> }, { CLSID_VideoMixingRenderer, make_picture<CLSID_VideoMixingRenderer> },
         { CLSID_VideoMixingRenderer9, make_picture<CLSID_VideoMixingRenderer9> }, { CLSID_EnhancedVideoRenderer, make_picture<CLSID_EnhancedVideoRenderer> }, { CLSID_DSoundRender, make_sound_renderer }, { CLSID_AudioRender, make_sound_renderer },
-        { CLSID_SampleGrabber, make_grabber }, { CLSID_NullRenderer, make_null_renderer } };
+        { CLSID_SampleGrabber, make_grabber }, { CLSID_NullRenderer, make_null_renderer }, { CLSID_CaptureGraphBuilder2, make_capture_builder } };
 }
 static DWORD GetErrorText(HRESULT r, mbi::out<WCHAR, mbi::times(2)> to, DWORD room) {
     char t[32];

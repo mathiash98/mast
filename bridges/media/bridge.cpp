@@ -61,7 +61,7 @@ extern "C" __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_e
         IMFPMediaPlayer, IMFPMediaItem, IMFPMediaPlayerCallback,
         IPersist, IMediaFilter, IBaseFilter, IPin, IMemInputPin, IMemAllocator, IMediaSample, IEnumPins, IEnumFilters, IEnumMediaTypes, IFilterGraph, IGraphBuilder, IFilterGraph2, IFileSourceFilter, IReferenceClock, IDispatch, IMediaControl, IMediaEvent,
         IMediaEventEx, IMediaEventSink, IMediaPosition, IMediaSeeking, IBasicAudio, IBasicVideo, IBasicVideo2, IVideoWindow, ISampleGrabber, ISampleGrabberCB, IVMRWindowlessControl, IVMRWindowlessControl9, IVMRFilterConfig, IVMRFilterConfig9, IAMFilterMiscFlags,
-        ICreateDevEnum, IEnumMoniker, IPersistStream, IMoniker, IPropertyBag, IFilterMapper2>() });
+        ICreateDevEnum, IEnumMoniker, IPersistStream, IMoniker, IPropertyBag, IFilterMapper2, ICaptureGraphBuilder2>() });
     static const std::vector<mbi_structure> structures = { mbi::structure<PropBlob>, mbi::structure<PropValue>, mbi::structure<STATSTG>, mbi::structure<TransformOutput>, mbi::structure<PlayEvent>, mbi::structure<MediaType>, mbi::structure<PinInfo>, mbi::structure<FilterInfo>, mbi::structure<AllocatorProperties> };
     static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "media", "1.0", "AGPL-3.0-only", modules.data(), modules.size(), interfaces.data(), interfaces.size(), attach, nullptr, structures.data(), structures.size() };
     return &bridge;

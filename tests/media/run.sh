@@ -34,7 +34,7 @@ play() { # NAME [HZ LEVEL SECONDS]
 play layout
 for part in reader hevc sound files async streams platform sources decoders converters registered write; do play $part; done
 for part in session grab sink engine texture play; do play $part; done
-for part in graph windowless grabber custom devices; do play $part; done
+for part in graph windowless grabber capture custom devices; do play $part; done
 play show-sound 440 0.25 2
 printf '1 48000 2\n' > devices
 MAST_AUDIO_DEVICES=$out/devices play moved-sound 440 0 2 5

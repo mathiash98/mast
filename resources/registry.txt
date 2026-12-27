@@ -382,6 +382,11 @@ ThreadingModel = sz "Both"
 [Registry\Machine\Software\Classes\CLSID\{FA10746C-9B63-4B6C-BC49-FC300EA5F256}\InprocServer32]
 @ = expand "%SystemRoot%\\System32\\evr.dll"
 ThreadingModel = sz "Both"
+[Registry\Machine\Software\Classes\CLSID\{BF87B6E1-8C27-11D0-B3F0-00AA003761C5}]
+@ = sz "Capture Graph Builder 2"
+[Registry\Machine\Software\Classes\CLSID\{BF87B6E1-8C27-11D0-B3F0-00AA003761C5}\InprocServer32]
+@ = expand "%SystemRoot%\\System32\\quartz.dll"
+ThreadingModel = sz "Both"
 [Registry\Machine\Software\Classes\CLSID\{C1F400A0-3F08-11D3-9F0B-006008039E37}]
 @ = sz "SampleGrabber"
 [Registry\Machine\Software\Classes\CLSID\{C1F400A0-3F08-11D3-9F0B-006008039E37}\InprocServer32]
