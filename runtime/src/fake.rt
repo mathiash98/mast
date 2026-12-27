@@ -353,6 +353,8 @@ impl Threads for Fake {
         true
     }
     fn stop_now(&self, _record: u64) {}
+    fn brief_lock(&self, _at: u64) -> bool { false }
+    fn brief_unlock(&self, _at: u64) {}
     fn give_way(&self) {}
     fn folder_begin(&self, _kind: u64) -> u64 { 0 }
     fn folder_block(&self, _folder: u64, _data: u64, _packed: u64, _plain: u64) -> u64 { 0 }

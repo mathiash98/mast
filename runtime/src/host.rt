@@ -234,6 +234,8 @@ pub fn mast_start_watcher(a: u64) -> u64 { 0 }
 /// See `Threads::exchange` and `Clock::counter_scale`.
 pub fn mast_exchange(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
 pub fn mast_folder_begin(a: u64) -> u64 { 0 }
+pub fn mast_lock_word(a: u64) -> u64 { 0 }
+pub fn os_unfair_lock_unlock(a: u64) -> u64 { 0 }
 pub fn mast_folder_block(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
 pub fn mast_folder_end(a: u64) -> u64 { 0 }
 pub fn mast_counter_scale() -> u64 { 0 }

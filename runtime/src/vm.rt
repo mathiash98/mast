@@ -114,6 +114,23 @@ pub fn check(pages: u64, at: u64, size: u64, need: u64) -> Result<(), Fault> {
 /// The table's bits for a PAGE_ constant.
 fn bits(protect: u64) -> Option<u64> {
     let base = match protect & 0xFF {
+/// Whether all of these pages can be read and written, and are nothing else: no guard, no code, no copy.
+pub fn plain(pages: u64, at: u64, size: u64) -> bool {
+    let mut here = at & !0xFFF;
+    while here < at + size {
+        if here & 0x7FFF == 0 && at + size - here > 0x7000 {
+            // Eight at a time.
+            let part = if here >> 47 == 0 { peek(pages + (here >> 32) * 8) } else { 0 };
+            if part == 0 || peek(part + ((here >> 12) & 0xFFFFF)) != (READ | WRITE | COMMITTED_PAGE) * 0x0101010101010101 { return false; }
+            here += 0x8000;
+            continue;
+        }
+        if page(pages, here) != READ | WRITE | COMMITTED_PAGE { return false; }
+        here += 4096;
+    }
+    true
+}
+
         0x01 => 0, 0x02 => READ, 0x04 => READ | WRITE, 0x08 => READ | WRITE | COPY, 0x10 => READ | EXECUTE | ONLY_EXECUTE,
         0x20 => READ | EXECUTE, 0x40 => READ | WRITE | EXECUTE, 0x80 => READ | WRITE | EXECUTE | COPY,
         _ => return None,
@@ -640,6 +657,16 @@ pub fn drop_image<S: Vm>(s: &S, at: u64) {
 }
 
 /// Where the host has the page that the guest sees at SHARED.
+/// Where the region with this address ends, or 0 if there is none.
+pub fn end_of<S: Place>(s: &S, at: u64) -> u64 { match find(s, at) { Some(r) => peek(r) + peek(r + 8), None => 0 } }
+
+/// What one page is: its protection and the kind of its memory, or None if it isn't committed.
+pub fn page_kind<S: Place>(s: &S, at: u64) -> Option<(u64, u64)> {
+    let may = page(s.t(PAGES), at) & !CODE;
+    if may & COMMITTED_PAGE == 0 { return None; }
+    match find(s, at) { Some(r) => Some((constant(may), peek(r + 24) & KIND)), None => None }
+}
+
 pub fn shared_here<S: Place>(s: &S) -> u64 { SHARED.wrapping_add(s.p(SHARED_MOVED)) }
 
 /// `KUSER_SHARED_DATA`, which is in none of the regions that a program can free.

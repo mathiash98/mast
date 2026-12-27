@@ -21,6 +21,11 @@ enum { LOOKS = 128 };
 enum { SPIN = 0x40000 };
 // Times are in 1024 ticks of the clock, about 43 microseconds on Apple silicon.
 static uint32_t late, given_up;
+#if defined(__x86_64__)
+#define PAUSE() __builtin_ia32_pause()
+#else
+#define PAUSE() __asm__ volatile("isb")
+#endif
 
 // `sleepers`: how many in the low 12 bits, which round of them in the next 20, and since when in the high 32.
 static uint32_t count_of(uint64_t s) { return s & 0xFFF; }
@@ -69,11 +74,7 @@ void mast_lock_wait(struct mast_lock *l) {
     }
     for (int i = 0; i < LOOKS; i++) {
         if (!*(volatile uint32_t *)&l->lock && os_unfair_lock_trylock(&l->lock)) return;
-#if defined(__x86_64__)
-        __builtin_ia32_pause();
-#else
-        __asm__ volatile("isb");
-#endif
+        PAUSE();
     }
     sleep_for(l, SPIN);
 }
@@ -81,23 +82,41 @@ void mast_lock_wait(struct mast_lock *l) {
 // lock's line to the others, which with many short calls is worth a quarter of what they do.
 void mast_lock_missed(struct mast_lock *l) { sleep_for(l, 0); }
 
+// A lock that is held for a moment only, as a heap's: one word of memory. 1 if another thread had it. To sleep takes far longer than the
+// others need, and so do all their looks at it, so each look is later than the one before.
+static void sleep_on(os_unfair_lock *l, uint32_t how);
+uint64_t mast_lock_word(uint64_t at) {
+    os_unfair_lock *l = (os_unfair_lock *)at;
+    if (os_unfair_lock_trylock(l)) return 0;
+    for (int i = 0, wait = 4; i < LOOKS; i++) {
+        for (int k = 0; k < wait; k++) PAUSE();
+        if (wait < 64) wait += wait / 2;
+        if (!*(volatile uint32_t *)l && os_unfair_lock_trylock(l)) return 1;
+    }
+    sleep_on(l, SPIN);
+    return 1;
+}
+
 static void sleep_for(struct mast_lock *l, uint32_t how) {
     uint64_t s = __atomic_load_n(&l->sleepers, __ATOMIC_RELAXED), mine;
     do mine = count_of(s) ? s + 1 : made(now(), round_of(s), 1);
     while (!__atomic_compare_exchange_n(&l->sleepers, &s, mine, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
-#if defined(MAST_IOS)
-    // It came with iOS 18, and is a weak symbol for an app that runs on 17.4 too.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunguarded-availability-new"
-    if (&os_unfair_lock_lock_with_flags) os_unfair_lock_lock_with_flags(&l->lock, how);
-    else os_unfair_lock_lock(&l->lock);
-#pragma clang diagnostic pop
-#else
-    os_unfair_lock_lock_with_flags(&l->lock, how);
-#endif
+    sleep_on(&l->lock, how);
     s = __atomic_load_n(&l->sleepers, __ATOMIC_RELAXED);
     do if (round_of(s) != round_of(mine) || !count_of(s)) return;
     while (!__atomic_compare_exchange_n(&l->sleepers, &s, count_of(s) == 1 ? made(0, round_of(s) + 1, 0) : s - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
     // The last of a round: who waits outside comes in. If nobody came to wait, this costs no system call that matters.
     if (count_of(s) == 1 && now() - (uint32_t)(s >> 32) >= late) open_again(l);
+}
+static void sleep_on(os_unfair_lock *l, uint32_t how) {
+#if defined(MAST_IOS)
+    // It came with iOS 18, and is a weak symbol for an app that runs on 17.4 too.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+    if (&os_unfair_lock_lock_with_flags) os_unfair_lock_lock_with_flags(l, how);
+    else os_unfair_lock_lock(l);
+#pragma clang diagnostic pop
+#else
+    os_unfair_lock_lock_with_flags(l, how);
+#endif
 }

@@ -336,10 +336,28 @@ _mast_intel_end:
     cmp eax, STOP_SYSCALL
     jne Llocked
     mov r14d, [rbx + RAX]
+    xor r13d, r13d
     mov ecx, r14d
     shr ecx, 30
     cmp ecx, 1
+    je 2f
+    // What the heaps do with a lock of their own: bit 62 in the function's row, and what it is, from 4 on.
+    test r14d, r14d
+    jns Llocked
+    mov ecx, r14d
+    and ecx, 0x3FFFFFFF
+    cmp rcx, [rip + _mast_export_limit]
+    jae Llocked
+    lea rdx, [rip + _mast_exports]
+    shl rcx, 5
+    mov rdx, [rdx + rcx + 24]
+    mov r13d, edx
+    shr rdx, 62
+    cmp edx, 1
     jne Llocked
+    cmp r13d, 4
+    jb Llocked
+2:
     cmp qword ptr [rbx + CPU_NARROW], 0
     jne Llocked
     mov rax, [rbx + THREAD_PROCESS]
@@ -360,8 +378,10 @@ _mast_intel_end:
     mov rax, [rax + W_OWN + 0x58]
     mov gs:[0x58], rax
 1:  mov [rbx + THREAD_EXPORT], r14
-    mov qword ptr [rbx + THREAD_IN_GUEST], 0
     mov rdi, rbx
+    test r13d, r13d
+    jnz Lheap
+    mov qword ptr [rbx + THREAD_IN_GUEST], 0
     mov esi, r14d
     and esi, 0x3FFFFFFF
     call _mast_native_free
@@ -371,6 +391,26 @@ _mast_intel_end:
     mov qword ptr [rbx + THREAD_IN_GUEST], 1
     mfence
     jmp Lunlocked
+// Who asks for the thread's registers waits for the result: 2, see host/dispatch.s.
+Lheap:
+    mov qword ptr [rbx + THREAD_IN_GUEST], 2
+    mov esi, r13d
+    call _mast_heap
+    cmp rax, 2
+    je Llocked
+    mov [rbx + I_HOST], rsp
+    mov qword ptr [rbx + THREAD_IN_GUEST], 1
+    mfence
+    cmp qword ptr [rbx + THREAD_SAFEPOINT], 0
+    jne 1f
+    mov [rbx + RAX], rax
+    jmp Lunlocked
+1:  mov r13, rax
+    mov qword ptr [rbx + THREAD_IN_GUEST], 2
+    call _mast_runtime_lock
+    mov [rbx + RAX], r13
+    mov qword ptr [rbx + THREAD_IN_GUEST], 0
+    jmp _mast_returned
 Llocked:
     // 2: it runs no guest code while it waits for the lock, see host/dispatch.s.
     mov qword ptr [rbx + THREAD_IN_GUEST], 2

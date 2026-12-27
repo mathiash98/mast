@@ -5,11 +5,21 @@
 //! is the host's, and a header is only believed with the right check in it, so a program that writes past a block
 //! can hurt no memory of the runtime's.
 //!
+//! A heap has pieces of memory, and hands out runs of their pages. A run is one block, or many of one class of sizes, up to MANY. A run
+//! that has no block in use any more is free: it joins the free runs beside it, serves any other size, and once enough is free, what it
+//! holds goes back to the Mac. Blocks over LARGE have memory of their own.
+//!
 //! Most calls of a game are for small blocks, from many threads at once. So each thread has a stock of free blocks for
 //! the first few heaps of its process, and signatures/guest.s takes and gives them without the runtime and its lock.
 //! The stock is in the TEB's pages past what Windows has there: for each of these heaps its handle, a list for each
 //! class up to 1024 bytes and how long each is. A block in a stock has the next in its header; what the program left in
 //! it stays as it was. The runtime fills a list that is empty and halves one that is full.
+//!
+//! What the stocks can't do comes here, mostly by `quick`, without the runtime's lock: each heap has a lock of its own. Whoever has both
+//! took the runtime's first. Only with that a heap gets memory from the system or gives back a piece.
+//!
+//! Once threads often meet at a heap's lock, each of them keeps free blocks for the sizes up to MANY that no stock has, on its shelf. To the
+//! heap they are in use, but their headers say that they are free.
 
 use crate::effects::*;
 use crate::options;
@@ -20,23 +30,19 @@ use crate::vm;
 const FLAGS: u64 = 0;
 const NEXT: u64 = 8;
 const COOKIE: u64 = 16;
-/// What is left of the newest piece of memory that blocks are cut from.
-const AT: u64 = 24;
-const END: u64 = 32;
-/// The size of the next piece.
-const GROWTH: u64 = 40;
-/// Every region: a list, its length and room.
-const PIECES: u64 = 48;
-const PIECE_COUNT: u64 = 56;
-const PIECE_ROOM: u64 = 64;
+/// Lists, each with its length and room: the records of the pieces, and the places of the memory of LARGE blocks. Both are in the order
+/// of their addresses.
+const PIECES: u64 = 24;
+const LARGES: u64 = 48;
 /// The guest's name for the heap, a page of its own.
 pub const HANDLE: u64 = 72;
 const LIMIT: u64 = 80;
+/// The bytes of all blocks, counted in a heap with a limit only.
+const USED: u64 = 88;
 /// Which of the thread's stocks is this heap's: its place in the TEB, or 0.
 const STOCK: u64 = 96;
 /// Whether a new block is never all zero, see `as_used`.
 const LEFTOVERS: u64 = 104;
-const USED: u64 = 88;
 /// What the options say of the program's memory, see options.rt. Such a heap has no stock, so each call comes here.
 const MEMORY: u64 = 112;
 /// With KEPT the blocks that were freed last, see `retire`: how many bytes they are, how many blocks, which is the oldest, and for
@@ -47,14 +53,85 @@ const HELD_FIRST: u64 = 16;
 const HELD_BLOCKS: u64 = 24;
 const MOST_HELD: u64 = 4096;
 const MOST_HELD_BYTES: u64 = 0x1000000;
-/// For each class of size the free blocks: a list, its length and room.
-const CLASSES: u64 = 128;
-const CLASS_COUNT: u64 = 112;
-const RECORD: u64 = CLASSES + 24 * CLASS_COUNT;
+/// How often a thread met another one at the heap's lock.
+const BUSY: u64 = 128;
+/// The size of the next piece.
+const GROWTH: u64 = 136;
+/// Pages in use, those that are free and hold something still, and how many of these are too many.
+const TAKEN: u64 = 144;
+const SPARE: u64 = 152;
+const TOO_MANY: u64 = 160;
+/// How many pieces have no page in use.
+const EMPTY: u64 = 168;
+/// Records of runs that nobody uses, and the memory that all of them are in.
+const RECORDS_LEFT: u64 = 176;
+const RECORDS_FROM: u64 = 184;
+/// Freed memory of LARGE blocks that waits for the next one: how many, how many bytes, and for each its place and how much of it is
+/// there. The oldest is the first.
+const LAID: u64 = 192;
+const LAID_BYTES: u64 = 200;
+const LAID_LIST: u64 = 208;
+const MOST_LAID: u64 = 8;
+/// The bytes of LARGE blocks in use.
+const LARGE_BYTES: u64 = 336;
+/// Of the process's first heap: records of heaps that are gone. A record is never given back, as a thread may look at it without the
+/// runtime's lock, see `quick`.
+const GONE: u64 = 344;
+const GONE_NEXT: u64 = 344;
+/// The free runs by their length in pages, the last with all that are longer than any block needs, and a bit for each of the first 64.
+const BINS: u64 = 352;
+const BIN_COUNT: u64 = 65;
+const BIN_BITS: u64 = BINS + 8 * BIN_COUNT;
+/// For each class the first run with room for another block, and how many pages its runs have.
+const OPEN: u64 = BIN_BITS + 8;
+const CLASS_PAGES: u64 = OPEN + 8 * CLASS_COUNT;
+/// The heap's lock, a word of the Mac's. No other word is in its line of the cache, which the waiting threads look at all the time.
+const LOCK: u64 = CLASS_PAGES + 8 * CLASS_COUNT + 128;
+const RECORD: u64 = LOCK + 128;
+/// What it is in. The rest has the records of the first runs.
+const RECORD_ROOM: u64 = 0x2000;
+/// The classes up to MANY.
+const CLASS_COUNT: u64 = 80;
 
 pub const ZERO: u64 = 8;
 pub const IN_PLACE: u64 = 0x10;
+/// The largest block of a run with others, and the largest one in a piece.
+const MANY: u64 = 0x4000;
 const LARGE: u64 = 0x40000;
+const PAGE: u64 = 4096;
+
+/// A piece: where it is, its pages, how many are free, and then for each page 8 bytes: the record of the run, in the first page of one
+/// that is one block, the first and the last of a free one, and every page of one with many. After these a byte for each page: whether
+/// it may hold something.
+const P_BASE: u64 = 0;
+const P_PAGES: u64 = 8;
+const P_FREE: u64 = 16;
+const P_MAP: u64 = 24;
+
+/// A run: what it is, its first page in the piece, how many, the piece, and the runs before and after it in the list that it is in.
+const R_KIND: u64 = 0;
+const R_FIRST: u64 = 8;
+const R_PAGES: u64 = 16;
+const R_PIECE: u64 = 24;
+const R_NEXT: u64 = 32;
+const R_BEFORE: u64 = 40;
+/// Of one with many blocks: the class, how far it is from one block to the next, how many blocks there is room for, how many were
+/// ever used and are in use, whether the rest of it is zero, and a bit for each of those that were used and are free.
+const R_CLASS: u64 = 48;
+const R_STEP: u64 = 56;
+const R_ROOM: u64 = 64;
+const R_CUT: u64 = 72;
+const R_USED: u64 = 80;
+const R_CLEAN: u64 = 88;
+const R_BITS: u64 = 96;
+const MOST_BLOCKS: u64 = 512;
+const R_SIZE: u64 = R_BITS + MOST_BLOCKS / 8;
+const FREE: u64 = 1;
+const ONE: u64 = 2;
+const BLOCKS: u64 = 3;
+
+/// What `take` says if it needs the runtime's lock for it. Nothing has changed then.
+const LOCKED: u64 = 1;
 
 /// The class for a size, and how large its blocks are: steps of 16 to 1024, then four to each power of two.
 fn class(size: u64) -> (u64, u64) {
@@ -66,6 +143,12 @@ fn class(size: u64) -> (u64, u64) {
     let quarter = (size - base + step - 1) / step;
     (number + quarter - 1, base + quarter * step)
 }
+
+/// How large the blocks of a class are.
+fn room_of(number: u64) -> u64 { if number < 64 { 16 * (number + 1) } else { (1280 + 256 * ((number - 64) & 3)) << ((number - 64) / 4) } }
+/// The bytes of the pages of a block that has them for itself, with its header. One that was made small has what its class has, as another
+/// block of that may come in its place.
+fn whole_of(size: u64) -> u64 { round_up(if size <= MANY { class(size).1 } else { size } + 16, PAGE) }
 
 fn check_of(heap: u64, at: u64, size: u64, used: bool) -> u64 { at ^ peek(heap + COOKIE) ^ size.wrapping_mul(2).wrapping_add(if used { 1 } else { 0 }) }
 
@@ -93,6 +176,14 @@ fn stock_of<S: Sys>(s: &S, heap: u64) -> u64 {
     if peek(k) != peek(heap + HANDLE) { fill(k, 0, STOCK_SIZE); poke(k, peek(heap + HANDLE)); }
     k
 }
+/// Whether the header of a block is there to be read. It changes nothing, so that no lock is needed.
+fn header_there<S: Sys>(s: &S, at: u64) -> bool { at & 15 == 0 && at >= 16 && vm::check(s.t(PAGES), at - 16, 16, READ).is_ok() }
+/// Whether these pages are as the heap made them. The program can change what may be done with them, and may have run code there.
+fn plain<S: Sys>(s: &S, at: u64, size: u64) -> bool { vm::plain(s.t(PAGES), at, size) }
+
+fn lock<S: Sys>(s: &S, heap: u64) { if s.brief_lock(heap + LOCK) { poke(heap + BUSY, peek(heap + BUSY) + 1); } }
+fn unlock<S: Sys>(s: &S, heap: u64) { s.brief_unlock(heap + LOCK); }
+
 /// The header of a block in a stock: the next one, and its class in the top byte.
 fn put_in_stock(heap: u64, k: u64, class: u64, at: u64) {
     let word = peek(k + LISTS + 8 * class) | class << 56;
@@ -105,10 +196,7 @@ fn put_in_stock(heap: u64, k: u64, class: u64, at: u64) {
 fn take_from_stock<S: Sys>(s: &S, heap: u64, k: u64, class: u64) -> u64 {
     let at = peek(k + LISTS + 8 * class);
     if at == 0 { poke8(k + LENGTHS + class, 0); return 0; }
-    let sound = match s.span(at.wrapping_sub(16), 16, READ) {
-        Ok(h) => at & 15 == 0 && peek(h + 8) == !(at ^ peek(heap + COOKIE) ^ peek(h)) && peek(h) >> 56 == class,
-        Err(_) => false,
-    };
+    let sound = header_there(s, at) && peek(at - 8) == !(at ^ peek(heap + COOKIE) ^ peek(at - 16)) && peek(at - 16) >> 56 == class;
     if !sound { poke(k + LISTS + 8 * class, 0); poke8(k + LENGTHS + class, 0); return 0; }
     poke(k + LISTS + 8 * class, peek(at - 16) & 0xFFFFFFFFFFFFFF);
     let n = peek8(k + LENGTHS + class);
@@ -119,52 +207,67 @@ fn take_from_stock<S: Sys>(s: &S, heap: u64, k: u64, class: u64) -> u64 {
 fn hand_back<S: Sys>(s: &S, heap: u64, k: u64, class: u64) -> bool {
     let at = take_from_stock(s, heap, k, class);
     if at == 0 { return false; }
-    let size = 16 * (class + 1);
-    poke(at - 16, size);
-    poke(at - 8, check_of(heap, at, size, false));
-    push(heap + CLASSES + 24 * class, at);
+    put_back(s, heap, at, 16 * (class + 1));
     true
 }
-
-/// HeapAlloc of the calling thread, whose stock had none: a block, and more of its class for the next calls.
-pub fn allocate_and_stock<S: Sys>(s: &S, heap: u64, size: u64, zero: bool) -> u64 {
-    let at = allocate(s, heap, size, zero);
-    if at == 0 || size > 16 * STOCK_CLASSES { return at; }
+/// More blocks of a class for the stock, which has none, of which `at` was taken.
+fn fill_stock<S: Sys>(s: &S, heap: u64, size: u64, locked: bool) {
     let k = stock_of(s, heap);
-    if k == 0 { return at; }
+    if k == 0 { return; }
     let (class, room) = class(size);
     // A list that the quick code didn't take from, though it isn't empty, is damaged, or the call was the runtime's.
     let mut i = peek8(k + LENGTHS + class);
     let most = least(FULL / 2, most(2048 / room, 2));
     while i < most {
-        let more = allocate(s, heap, room, false);
-        if more == 0 { break; }
+        let more = take(s, heap, room, false, locked);
+        if more == 0 || more == LOCKED { break; }
         put_in_stock(heap, k, class, more);
         i += 1;
     }
+}
+/// Half of what the stock has of a class, if that is all it may have.
+fn halve_stock<S: Sys>(s: &S, heap: u64, size: u64) {
+    let k = stock_of(s, heap);
+    if k == 0 { return; }
+    let (class, _) = class(size);
+    if peek8(k + LENGTHS + class) >= FULL { let mut i = 0u64; while i < FULL / 2 && hand_back(s, heap, k, class) { i += 1; } }
+}
+
+/// HeapAlloc of the calling thread, whose stock had none: a block, and more of its class for the next calls.
+pub fn allocate_and_stock<S: Sys>(s: &S, heap: u64, size: u64, zero: bool) -> u64 {
+    lock(s, heap);
+    let at = take(s, heap, size, zero, true);
+    if at != 0 && size <= 16 * STOCK_CLASSES { fill_stock(s, heap, size, true); }
+    unlock(s, heap);
     at
 }
 /// HeapFree of the calling thread, whose stock was full: half of it goes back too. False if it isn't a block in use.
 pub fn free_and_stock<S: Sys>(s: &S, heap: u64, at: u64) -> bool {
-    let Some(size) = size(s, heap, at) else { return false; };
-    if size <= 16 * STOCK_CLASSES {
-        let k = stock_of(s, heap);
-        if k != 0 {
-            let (class, _) = class(size);
-            if peek8(k + LENGTHS + class) >= FULL { let mut i = 0u64; while i < FULL / 2 && hand_back(s, heap, k, class) { i += 1; } }
-        }
-    }
-    free(s, heap, at)
+    lock(s, heap);
+    let r = match size(s, heap, at) {
+        Some(n) => { if n <= 16 * STOCK_CLASSES { halve_stock(s, heap, n); } let_go(s, heap, at, n) }
+        None => false,
+    };
+    if peek(heap + EMPTY) > 1 { drop_empty(s, heap, 1); }
+    unlock(s, heap);
+    r
 }
-/// The end of a thread, whose TEB goes: its stocks' blocks are the heaps' again.
+/// The end of a thread, whose TEB goes: its stocks' blocks are the heaps' again, and those on its shelf.
 pub fn end_stocks<S: Sys>(s: &S) {
+    if s.t(SHELF) != 0 {
+        clear_shelf(s);
+        give_back(s.t(SHELF));
+        s.set_t(SHELF, 0);
+    }
     let mut i = 0u64;
     while i < stocks(s) {
         let k = s.t(TEB) + stock_place(s, i);
         if peek(k) != 0 {
             if let Some(heap) = of(s, peek(k)) {
+                lock(s, heap);
                 let mut class = 0u64;
                 while class < STOCK_CLASSES { while hand_back(s, heap, k, class) {} class += 1; }
+                unlock(s, heap);
             }
             poke(k, 0);
         }
@@ -172,8 +275,183 @@ pub fn end_stocks<S: Sys>(s: &S) {
     }
 }
 
-/// Adds to a list whose place, length and room are at `list`.
-fn push(list: u64, value: u64) {
+/// A thread's shelf: how many bytes it has, and then places, each for one heap and class: these, how many blocks, and where each is.
+const SHELF_PLACES: u64 = 32;
+const PLACE_SIZE: u64 = 24 + 8 * MOST_ON_PLACE;
+const F_HEAP: u64 = 0;
+const F_CLASS: u64 = 8;
+const F_COUNT: u64 = 16;
+const F_BLOCKS: u64 = 24;
+const MOST_ON_PLACE: u64 = 32;
+/// The most bytes on a shelf, and in one place of it.
+const MOST_ON_SHELF: u64 = 0x80000;
+const MOST_OF_CLASS: u64 = 0x20000;
+/// Whether threads keep free blocks of this heap on their shelves, and whether one of this size goes there.
+fn shelved<S: Sys>(_s: &S, heap: u64) -> bool { peek(heap + BUSY) >= 64 && peek(heap + LIMIT) == 0 && peek(heap + LEFTOVERS) == 0 && peek(heap + MEMORY) == 0 }
+fn for_shelf<S: Sys>(s: &S, heap: u64, size: u64) -> bool { size <= MANY && (size > 16 * STOCK_CLASSES || peek(heap + STOCK) == 0) && shelved(s, heap) }
+fn most_of(room: u64) -> u64 { least(MOST_OF_CLASS / room, MOST_ON_PLACE) }
+fn shelf_place<S: Sys>(s: &S, heap: u64, class: u64) -> u64 {
+    if s.t(SHELF) == 0 { s.set_t(SHELF, keep(8 + SHELF_PLACES * PLACE_SIZE)); }
+    let f = s.t(SHELF) + 8 + PLACE_SIZE * ((class + (heap >> 11) * 5) % SHELF_PLACES);
+    if peek(f + F_HEAP) != heap || peek(f + F_CLASS) != class {
+        clear_place(s, f, 0);
+        poke(f + F_HEAP, heap);
+        poke(f + F_CLASS, class);
+    }
+    f
+}
+/// Gives the blocks of a place back to their heap until so many are left. If that heap is gone, so are they, and what is there now has no
+/// header with the right check.
+fn clear_place<S: Sys>(s: &S, f: u64, left: u64) {
+    if peek(f + F_COUNT) <= left { return; }
+    let (heap, room) = (peek(f + F_HEAP), room_of(peek(f + F_CLASS)));
+    lock(s, heap);
+    while peek(f + F_COUNT) > left {
+        let at = take_off(s, f, room);
+        if is_free(s, heap, at) { put_back(s, heap, at, room); }
+    }
+    unlock(s, heap);
+}
+fn clear_shelf<S: Sys>(s: &S) { let mut i = 0u64; while i < SHELF_PLACES { clear_place(s, s.t(SHELF) + 8 + PLACE_SIZE * i, 0); i += 1; } }
+/// The last block of a place, which has one.
+fn take_off<S: Sys>(s: &S, f: u64, room: u64) -> u64 {
+    let n = peek(f + F_COUNT) - 1;
+    poke(f + F_COUNT, n);
+    poke(s.t(SHELF), peek(s.t(SHELF)) - room);
+    peek(f + F_BLOCKS + 8 * n)
+}
+fn is_free<S: Sys>(s: &S, heap: u64, at: u64) -> bool { header_there(s, at) && peek(at - 8) == check_of(heap, at, peek(at - 16), false) }
+/// Puts a block with the header of a free one there. There is room for it.
+fn put_on<S: Sys>(s: &S, f: u64, room: u64, at: u64) {
+    let n = peek(f + F_COUNT);
+    poke(f + F_BLOCKS + 8 * n, at);
+    poke(f + F_COUNT, n + 1);
+    poke(s.t(SHELF), peek(s.t(SHELF)) + room);
+}
+/// A block from the calling thread's shelf, or 0. The heap's lock isn't held.
+fn off_shelf<S: Sys>(s: &S, heap: u64, size: u64, zero: bool) -> u64 {
+    let (class, room) = class(size);
+    let f = shelf_place(s, heap, class);
+    if peek(f + F_COUNT) == 0 { return 0; }
+    let at = take_off(s, f, room);
+    // One that the program wrote over is lost, as in the heap.
+    if !is_free(s, heap, at) { return 0; }
+    if !plain(s, at - 16, size + 16) { lock(s, heap); put_back(s, heap, at, room); unlock(s, heap); return 0; }
+    if zero { fill(at, 0, size); }
+    poke(at - 16, size);
+    poke(at - 8, check_of(heap, at, size, true));
+    at
+}
+/// Puts a block in use on the shelf instead of freeing it, if it can.
+fn on_shelf<S: Sys>(s: &S, heap: u64, at: u64) -> bool {
+    let Some(size) = size(s, heap, at) else { return false; };
+    // Memory of its own begins there. Such a block may have been made this small, but only with the runtime's lock it can go.
+    if (at - 16) & 0xFFFF == 0 || !for_shelf(s, heap, size) { return false; }
+    let (class, room) = class(size);
+    if !plain(s, at - 16, room + 16) { return false; }
+    let f = shelf_place(s, heap, class);
+    if peek(f + F_COUNT) >= most_of(room) { clear_place(s, f, most_of(room) / 2); }
+    if peek(s.t(SHELF)) + room > MOST_ON_SHELF { clear_shelf(s); }
+    // Only one of two threads that free the same block does.
+    if !s.exchange(at - 8, 8, check_of(heap, at, size, true), check_of(heap, at, size, false)) { return false; }
+    put_on(s, f, room, at);
+    true
+}
+/// More blocks for the calling thread's shelf, which has none of this class. The heap's lock is held.
+fn fill_shelf<S: Sys>(s: &S, f: u64, heap: u64, room: u64) {
+    while peek(f + F_COUNT) < most_of(room) / 2 && peek(s.t(SHELF)) + room <= MOST_ON_SHELF {
+        let at = take(s, heap, room, false, false);
+        if at <= LOCKED { return; }
+        poke(at - 8, check_of(heap, at, room, false));
+        put_on(s, f, room, at);
+    }
+}
+
+/// The calls that host/dispatch.s makes without the runtime's lock, by the numbers that tools/signatures.py gives them.
+const Q_ALLOCATE: u64 = 4;
+const Q_FREE: u64 = 5;
+const Q_REALLOCATE: u64 = 6;
+const Q_SIZE: u64 = 7;
+const Q_MALLOC: u64 = 8;
+const Q_C_FREE: u64 = 9;
+const Q_CALLOC: u64 = 10;
+const Q_REALLOC: u64 = 11;
+/// What no call of these has for a result, but HeapSize, which is then called again.
+const NOT_DONE: u64 = 2;
+/// Such a call: its result, or NOT_DONE if the runtime's lock is needed. Then nothing has changed that a program could see, and it is made
+/// from the start. So is every call that fails or that a mistake of the program's is in.
+pub fn quick<S: Sys>(s: &S, which: u64) -> u64 {
+    // The first argument is in r10, as SYSCALL takes rcx.
+    let (a, b, c, d) = (s.t(R10), s.t(RDX), s.t(R8), s.t(R9));
+    let heap = if which >= Q_MALLOC { s.p(HEAP) } else { match of(s, a) { Some(h) => h, None => return NOT_DONE } };
+    if heap == 0 || peek(heap + MEMORY) != 0 { return NOT_DONE; }
+    if which == Q_ALLOCATE { return quick_get(s, heap, a, c, b & ZERO != 0); }
+    if which == Q_FREE { return if quick_free(s, heap, a, c) { 1 } else { NOT_DONE }; }
+    if which == Q_REALLOCATE { return quick_resize(s, heap, a, c, d, b & 0xFFFFFFFF & !1 == 0); }
+    if which == Q_SIZE {
+        lock(s, heap);
+        let r = if peek(heap + HANDLE) != a { NOT_DONE } else { match size(s, heap, c) { Some(n) => n, None => NOT_DONE } };
+        unlock(s, heap);
+        return r;
+    }
+    let own = peek(heap + HANDLE);
+    if which == Q_MALLOC { return quick_get(s, heap, own, a, false); }
+    if which == Q_C_FREE { return if quick_free(s, heap, own, a) { 0 } else { NOT_DONE }; }
+    if which == Q_CALLOC { return if a >> 32 != 0 || b >> 32 != 0 { NOT_DONE } else { quick_get(s, heap, own, a * b, true) }; }
+    if which == Q_REALLOC { return if a == 0 || b == 0 { NOT_DONE } else { quick_resize(s, heap, own, a, b, true) }; }
+    NOT_DONE
+}
+fn quick_get<S: Sys>(s: &S, heap: u64, handle: u64, size: u64, zero: bool) -> u64 {
+    if size > LARGE { return NOT_DONE; }
+    let shelf = for_shelf(s, heap, size);
+    let mut f = 0u64;
+    if shelf {
+        if peek(heap + HANDLE) != handle { return NOT_DONE; }
+        let at = off_shelf(s, heap, size, zero);
+        if at != 0 { return at; }
+        f = shelf_place(s, heap, class(size).0);
+    }
+    lock(s, heap);
+    let at = if peek(heap + HANDLE) == handle { take(s, heap, size, zero, false) } else { 0 };
+    if at > LOCKED { if shelf { fill_shelf(s, f, heap, class(size).1); } else if size <= 16 * STOCK_CLASSES { fill_stock(s, heap, size, false); } }
+    unlock(s, heap);
+    if at > LOCKED { at } else { NOT_DONE }
+}
+fn quick_free<S: Sys>(s: &S, heap: u64, handle: u64, at: u64) -> bool {
+    if at == 0 { return true; }
+    if peek(heap + HANDLE) == handle && on_shelf(s, heap, at) { return true; }
+    lock(s, heap);
+    let r = quick_let_go(s, heap, handle, at);
+    unlock(s, heap);
+    r
+}
+fn quick_let_go<S: Sys>(s: &S, heap: u64, handle: u64, at: u64) -> bool {
+    if peek(heap + HANDLE) != handle { return false; }
+    let Some(n) = size(s, heap, at) else { return false; };
+    if piece_of(heap, at) == 0 || !plain(s, at - 16, 16) { return false; }
+    if n <= 16 * STOCK_CLASSES { halve_stock(s, heap, n); }
+    let_go(s, heap, at, n)
+}
+fn quick_resize<S: Sys>(s: &S, heap: u64, handle: u64, at: u64, size_now: u64, usual: bool) -> u64 {
+    if !usual || at == 0 || size_now > LARGE { return NOT_DONE; }
+    lock(s, heap);
+    let r = if peek(heap + HANDLE) == handle && piece_of(heap, at) != 0 { move_or_stay(s, heap, at, size_now, false, false, false) } else { (0u64, 0u64) };
+    unlock(s, heap);
+    if r.0 <= LOCKED { return NOT_DONE; }
+    if r.0 != at {
+        // Both blocks are this call's alone.
+        copy(r.0, at, least(r.1, size_now));
+        if !on_shelf(s, heap, at) {
+            lock(s, heap);
+            let_go(s, heap, at, r.1);
+            unlock(s, heap);
+        }
+    }
+    r.0
+}
+
+/// Makes room for a value in a list whose place, length and room are at `list`, before number `i`.
+fn insert(list: u64, i: u64, value: u64) {
     let (count, room) = (peek(list + 8), peek(list + 16));
     if count == room {
         let more = if room == 0 { 32 } else { room * 2 };
@@ -183,22 +461,42 @@ fn push(list: u64, value: u64) {
         poke(list, new);
         poke(list + 16, more);
     }
-    poke(peek(list) + 8 * count, value);
+    let here = peek(list) + 8 * i;
+    copy(here + 8, here, 8 * (count - i));
+    poke(here, value);
     poke(list + 8, count + 1);
 }
-
-/// Takes the last of a list of free blocks, or gives 0. One whose header the program wrote over is lost.
-fn take_free<S: Sys>(s: &S, heap: u64, list: u64) -> u64 {
-    loop {
-        let count = peek(list + 8);
-        if count == 0 { return 0; }
-        let at = peek(peek(list) + 8 * (count - 1));
-        poke(list + 8, count - 1);
-        if let Ok(h) = s.span(at - 16, 16, READ) {
-            if peek(h + 8) == check_of(heap, at, peek(h), false) { return at; }
-        }
-    }
+fn take_out(list: u64, i: u64) {
+    let count = peek(list + 8) - 1;
+    let here = peek(list) + 8 * i;
+    copy(here, here + 8, 8 * (count - i));
+    poke(list + 8, count);
 }
+/// How many of the pieces, or of the LARGE blocks' places, begin at `at` or before.
+fn up_to(heap: u64, pieces: bool, at: u64) -> u64 {
+    let list = if pieces { heap + PIECES } else { heap + LARGES };
+    let (mut low, mut high) = (0u64, peek(list + 8));
+    while low < high {
+        let middle = (low + high) / 2;
+        let v = peek(peek(list) + 8 * middle);
+        if (if pieces { peek(v + P_BASE) } else { v }) <= at { low = middle + 1; } else { high = middle; }
+    }
+    low
+}
+/// The piece that this address is in, or 0.
+fn piece_of(heap: u64, at: u64) -> u64 {
+    let i = up_to(heap, true, at);
+    if i == 0 { return 0; }
+    let p = peek(peek(heap + PIECES) + 8 * (i - 1));
+    if at - peek(p + P_BASE) < PAGE * peek(p + P_PAGES) { p } else { 0 }
+}
+/// The number of a LARGE block's place in their list, plus 1, or 0.
+fn large_of(heap: u64, at: u64) -> u64 {
+    let i = up_to(heap, false, at - 16);
+    if i != 0 && peek(peek(heap + LARGES) + 8 * (i - 1)) == at - 16 { i } else { 0 }
+}
+fn map(p: u64, page: u64) -> u64 { p + P_MAP + 8 * page }
+fn dirt(p: u64, page: u64) -> u64 { p + P_MAP + 8 * peek(p + P_PAGES) + page }
 
 /// What a heap's pages may be used for: code runs from one made with HEAP_CREATE_ENABLE_EXECUTE.
 fn protection(flags: u64) -> u64 { if flags & 0x40000 != 0 { 0x40 } else { 4 } }
@@ -206,9 +504,22 @@ fn protection(flags: u64) -> u64 { if flags & 0x40000 != 0 { 0x40 } else { 4 } }
 /// A new heap. `limit` is the most that it may hold, or 0.
 pub fn create<S: Sys>(s: &S, flags: u64, limit: u64) -> Option<u64> {
     let Ok((page, _)) = vm::allocate(s, 0, 4096, vm::MEM_COMMIT | vm::MEM_RESERVE, protection(flags), 0) else { return None; };
-    let heap = keep(RECORD);
+    let first = s.p(HEAP);
+    let mut heap = if first != 0 { peek(first + GONE) } else { 0 };
+    if heap != 0 {
+        poke(first + GONE, peek(heap + GONE_NEXT));
+        // A thread may still find that this isn't the heap that it wants.
+        lock(s, heap);
+        fill(heap, 0, LOCK);
+    } else {
+        // Pages of its own. calloc takes 64 KB for the first block of a size like this one.
+        heap = crate::mac::large(RECORD_ROOM);
+        if heap == 0 || heap >= 0xFFFFFFFFFFFFF000 { heap = keep(RECORD_ROOM); }
+        lock(s, heap);
+    }
+    let mut r = heap + RECORD;
+    while r + R_SIZE <= heap + RECORD_ROOM { drop_record(heap, r); r += R_SIZE; }
     poke(heap + FLAGS, flags);
-    poke(heap + HANDLE, page);
     poke(heap + GROWTH, 0x10000);
     poke(heap + LIMIT, limit);
     s.random(heap + COOKIE, 8);
@@ -226,14 +537,22 @@ pub fn create<S: Sys>(s: &S, flags: u64, limit: u64) -> Option<u64> {
         poke(page + OF_PAGE, peek(heap + COOKIE));
         poke(page + OF_PAGE + 8, peek(heap + STOCK));
     }
-    if s.p(HEAP) != 0 { poke(heap + LEFTOVERS, peek(s.p(HEAP) + LEFTOVERS)); }
+    if first != 0 { poke(heap + LEFTOVERS, peek(first + LEFTOVERS)); }
+    poke(heap + TOO_MANY, budget(heap) / PAGE);
     poke(heap + NEXT, s.p(HEAPS));
-    s.set_p(HEAPS, heap);
+    poke(heap + HANDLE, page);
+    unlock(s, heap);
+    // It is in the list once all of it is there, for those who go through that without the runtime's lock.
+    s.exchange(s.t(PROCESS) + HEAPS, 8, s.p(HEAPS), heap);
     Some(heap)
 }
 
 /// The heap that the guest's handle stands for.
 pub fn of<S: Sys>(s: &S, handle: u64) -> Option<u64> {
+    if handle == 0 { return None; }
+    // Most calls are for the first one, which is the last of the list.
+    let first = s.p(HEAP);
+    if first != 0 && peek(first + HANDLE) == handle { return Some(first); }
     let mut heap = s.p(HEAPS);
     while heap != 0 && peek(heap + HANDLE) != handle { heap = peek(heap + NEXT); }
     if heap == 0 { None } else { Some(heap) }
@@ -252,62 +571,428 @@ pub fn as_used<S: Sys>(s: &S, program: Wide) {
     while i < CARELESS.len() { if name.is(CARELESS[i]) { poke(s.p(HEAP) + LEFTOVERS, 1); } i += 1; }
 }
 
+/// How much memory that nobody uses a heap keeps for the next blocks: an eighth of what is in use, but 4 to 64 MB.
+fn budget(heap: u64) -> u64 { least(0x4000000, most(0x400000, (PAGE * peek(heap + TAKEN) + peek(heap + LARGE_BYTES)) / 8)) }
+
 /// Memory from the system for blocks.
-fn piece<S: Sys>(s: &S, heap: u64, size: u64) -> Option<(u64, u64)> {
+fn ask<S: Sys>(s: &S, heap: u64, size: u64, kind: u64) -> u64 {
     let high = if peek(heap + MEMORY) == options::HIGH { vm::MEM_TOP_DOWN } else { 0 };
-    match vm::allocate(s, 0, size, vm::MEM_COMMIT | vm::MEM_RESERVE | high, protection(peek(heap + FLAGS)), 0) { Ok(p) => Some(p), Err(_) => None }
+    match vm::allocate(s, 0, size, kind | vm::MEM_RESERVE | high, protection(peek(heap + FLAGS)), 0) { Ok((base, _)) => base, Err(_) => 0 }
 }
+/// The same, and once more after the heap gave back all that it doesn't use, which a 32-bit program may need.
+fn ask_twice<S: Sys>(s: &S, heap: u64, size: u64, kind: u64) -> u64 {
+    let base = ask(s, heap, size, kind);
+    if base != 0 { return base; }
+    drop_laid(s, heap, 0);
+    drop_empty(s, heap, 0);
+    ask(s, heap, size, kind)
+}
+
+fn new_record(heap: u64) -> u64 {
+    if peek(heap + RECORDS_LEFT) == 0 {
+        let more = keep(8 + 32 * R_SIZE);
+        poke(more, peek(heap + RECORDS_FROM));
+        poke(heap + RECORDS_FROM, more);
+        let mut i = 0u64;
+        while i < 32 { drop_record(heap, more + 8 + R_SIZE * i); i += 1; }
+    }
+    let r = peek(heap + RECORDS_LEFT);
+    poke(heap + RECORDS_LEFT, peek(r + R_NEXT));
+    r
+}
+fn drop_record(heap: u64, r: u64) { poke(r + R_KIND, 0); poke(r + R_NEXT, peek(heap + RECORDS_LEFT)); poke(heap + RECORDS_LEFT, r); }
+
+/// Puts a run at the start of a list, or takes it out of the one that it is in.
+fn link(list: u64, r: u64) {
+    let next = peek(list);
+    poke(r + R_NEXT, next);
+    poke(r + R_BEFORE, 0);
+    if next != 0 { poke(next + R_BEFORE, r); }
+    poke(list, r);
+}
+fn unlink(list: u64, r: u64) {
+    let (next, before) = (peek(r + R_NEXT), peek(r + R_BEFORE));
+    if before != 0 { poke(before + R_NEXT, next); } else { poke(list, next); }
+    if next != 0 { poke(next + R_BEFORE, before); }
+}
+fn bin(pages: u64) -> u64 { least(pages, BIN_COUNT) - 1 }
+
+/// Pages of a piece become a free run, which no other free one is beside.
+fn file(heap: u64, p: u64, first: u64, pages: u64) {
+    let r = new_record(heap);
+    poke(r + R_KIND, FREE);
+    poke(r + R_FIRST, first);
+    poke(r + R_PAGES, pages);
+    poke(r + R_PIECE, p);
+    poke(map(p, first), r);
+    poke(map(p, first + pages - 1), r);
+    let b = bin(pages);
+    link(heap + BINS + 8 * b, r);
+    if b < 64 { poke(heap + BIN_BITS, peek(heap + BIN_BITS) | 1 << b); }
+}
+/// And stop being one.
+fn unfile(heap: u64, r: u64) {
+    let (p, first, pages) = (peek(r + R_PIECE), peek(r + R_FIRST), peek(r + R_PAGES));
+    let b = bin(pages);
+    unlink(heap + BINS + 8 * b, r);
+    if b < 64 && peek(heap + BINS + 8 * b) == 0 { poke(heap + BIN_BITS, peek(heap + BIN_BITS) & !(1 << b)); }
+    poke(map(p, first), 0);
+    poke(map(p, first + pages - 1), 0);
+    drop_record(heap, r);
+}
+/// The free run that fits best, or 0.
+fn best(heap: u64, pages: u64) -> u64 {
+    if pages < BIN_COUNT {
+        let fit = peek(heap + BIN_BITS) >> (pages - 1);
+        if fit != 0 { return peek(heap + BINS + 8 * (pages - 1 + fit.trailing_zeros() as u64)); }
+    }
+    peek(heap + BINS + 8 * (BIN_COUNT - 1))
+}
+/// Takes the first `pages` of a free run into use, zeroed if they have to be. True if all of them were zero.
+fn use_pages(heap: u64, r: u64, pages: u64, zero: bool) -> bool {
+    let (p, first, all) = (peek(r + R_PIECE), peek(r + R_FIRST), peek(r + R_PAGES));
+    unfile(heap, r);
+    if all > pages { file(heap, p, first + pages, all - pages); }
+    if peek(p + P_FREE) == peek(p + P_PAGES) { poke(heap + EMPTY, peek(heap + EMPTY) - 1); }
+    poke(p + P_FREE, peek(p + P_FREE) - pages);
+    poke(heap + TAKEN, peek(heap + TAKEN) + pages);
+    let (mut i, mut held) = (first, 0u64);
+    while i < first + pages {
+        // Eight at a time, each 0 or 1.
+        if !zero && first + pages - i >= 8 { held += peek(dirt(p, i)).wrapping_mul(0x0101010101010101) >> 56; i += 8; continue; }
+        if peek8(dirt(p, i)) != 0 { held += 1; if zero { fill(peek(p + P_BASE) + PAGE * i, 0, PAGE); } }
+        i += 1;
+    }
+    fill(dirt(p, first), 1, pages);
+    poke(heap + SPARE, peek(heap + SPARE) - held);
+    held == 0
+}
+/// Pages in use are free from now on, with the free ones beside them.
+fn leave_pages(heap: u64, p: u64, first: u64, pages: u64) {
+    poke(p + P_FREE, peek(p + P_FREE) + pages);
+    poke(heap + TAKEN, peek(heap + TAKEN) - pages);
+    poke(heap + SPARE, peek(heap + SPARE) + pages);
+    if peek(p + P_FREE) == peek(p + P_PAGES) { poke(heap + EMPTY, peek(heap + EMPTY) + 1); }
+    let (mut from, mut to) = (first, first + pages);
+    if from != 0 {
+        let r = peek(map(p, from - 1));
+        if r != 0 && peek(r + R_KIND) == FREE { from = peek(r + R_FIRST); unfile(heap, r); }
+    }
+    if to < peek(p + P_PAGES) {
+        let r = peek(map(p, to));
+        if r != 0 && peek(r + R_KIND) == FREE { to += peek(r + R_PAGES); unfile(heap, r); }
+    }
+    file(heap, p, from, to - from);
+}
+/// What the free pages hold goes back to the Mac. Runs of less than 64 KB stay as they are: each that goes costs a call, and leaves
+/// the Mac one more part of memory to look after.
+fn renew<S: Sys>(s: &S, heap: u64) {
+    // Classes keep a run without blocks for the next one.
+    let mut class = 0u64;
+    while class < CLASS_COUNT {
+        let mut r = peek(heap + OPEN + 8 * class);
+        while r != 0 { let next = peek(r + R_NEXT); if peek(r + R_USED) == 0 { drop_blocks(heap, r); } r = next; }
+        class += 1;
+    }
+    let mut b = BIN_COUNT;
+    while b > 15 && peek(heap + SPARE) != 0 {
+        b -= 1;
+        let mut r = peek(heap + BINS + 8 * b);
+        while r != 0 { renew_run(s, heap, r); r = peek(r + R_NEXT); }
+    }
+    poke(heap + TOO_MANY, peek(heap + SPARE) + budget(heap) / PAGE);
+}
+fn renew_run<S: Sys>(s: &S, heap: u64, r: u64) {
+    let p = peek(r + R_PIECE);
+    let end = peek(r + R_FIRST) + peek(r + R_PAGES);
+    let mut i = peek(r + R_FIRST);
+    while i < end {
+        let from = i;
+        while i < end && peek8(dirt(p, i)) != 0 && plain(s, peek(p + P_BASE) + PAGE * i, PAGE) { i += 1; }
+        if i - from >= 4 {
+            s.renew(peek(p + P_BASE) + PAGE * from, PAGE * (i - from));
+            fill(dirt(p, from), 0, i - from);
+            poke(heap + SPARE, peek(heap + SPARE) - (i - from));
+        }
+        if i == from { i += 1; }
+    }
+}
+/// Gives pieces without a block in use back to the system, until only so many are left.
+fn drop_empty<S: Sys>(s: &S, heap: u64, most_left: u64) {
+    let mut i = peek(heap + PIECES + 8);
+    while i > 0 && peek(heap + EMPTY) > most_left {
+        i -= 1;
+        let p = peek(peek(heap + PIECES) + 8 * i);
+        if peek(p + P_FREE) != peek(p + P_PAGES) { continue; }
+        let mut k = 0u64;
+        while k < peek(p + P_PAGES) { poke(heap + SPARE, peek(heap + SPARE) - peek8(dirt(p, k))); k += 1; }
+        unfile(heap, peek(map(p, 0)));
+        take_out(heap + PIECES, i);
+        poke(heap + EMPTY, peek(heap + EMPTY) - 1);
+        let _ = vm::release(s, peek(p + P_BASE), 0, vm::MEM_RELEASE);
+        give_back(p);
+    }
+}
+/// A new piece with room for this many pages, all of which are zero.
+fn new_piece<S: Sys>(s: &S, heap: u64, pages: u64) -> bool {
+    let mut size = most(peek(heap + GROWTH), round_up(PAGE * pages, 0x10000));
+    let mut base = 0u64;
+    while base == 0 {
+        base = ask_twice(s, heap, size, vm::MEM_COMMIT);
+        // The addresses of a 32-bit program may have room for a small one yet.
+        if base == 0 { if size / 2 < PAGE * pages || size <= 0x10000 { return false; } size = round_up(size / 2, 0x10000); }
+    }
+    if size == peek(heap + GROWTH) && size < 0x1000000 { poke(heap + GROWTH, size * 2); }
+    let count = size / PAGE;
+    let p = keep(P_MAP + 9 * count);
+    poke(p + P_BASE, base);
+    poke(p + P_PAGES, count);
+    poke(p + P_FREE, count);
+    insert(heap + PIECES, up_to(heap, true, base), p);
+    poke(heap + EMPTY, peek(heap + EMPTY) + 1);
+    file(heap, p, 0, count);
+    true
+}
+/// A free run of this many pages at least that can be used as it is, or 0, or LOCKED.
+fn room_for<S: Sys>(s: &S, heap: u64, pages: u64, locked: bool) -> u64 {
+    if locked && peek(heap + EMPTY) > 1 { drop_empty(s, heap, 1); }
+    loop {
+        let mut r = best(heap, pages);
+        if r == 0 {
+            if !locked { return LOCKED; }
+            if !new_piece(s, heap, pages) { return 0; }
+            r = best(heap, pages);
+        }
+        let at = peek(peek(r + R_PIECE) + P_BASE) + PAGE * peek(r + R_FIRST);
+        if plain(s, at, PAGE * pages) { return r; }
+        if !locked { return LOCKED; }
+        // What was translated of code there goes. Pages that the program took a right from get it back.
+        if vm::protect(s, at, PAGE * pages, protection(peek(heap + FLAGS))).is_ok() { return r; }
+        // The program gave them back itself: nobody gets them any more.
+        use_pages(heap, r, pages, false);
+    }
+}
+
+/// A new run for blocks of a class, or 0, or LOCKED. The first ones are small, as a program may want few blocks of a size, and none
+/// leaves more than an eighth of its pages without a block.
+fn new_blocks<S: Sys>(s: &S, heap: u64, number: u64, room: u64, locked: bool) -> u64 {
+    let step = room + 16;
+    let had = peek(heap + CLASS_PAGES + 8 * number);
+    let mut pages = most(round_up(step, PAGE) / PAGE, least(had / 2, least(16, MOST_BLOCKS * step / PAGE)));
+    while (PAGE * pages) % step * 8 > PAGE * pages { pages += 1; }
+    let found = room_for(s, heap, pages, locked);
+    if found <= LOCKED { return found; }
+    let (p, first) = (peek(found + R_PIECE), peek(found + R_FIRST));
+    let clean = use_pages(heap, found, pages, false);
+    let r = new_record(heap);
+    poke(r + R_KIND, BLOCKS);
+    poke(r + R_FIRST, first);
+    poke(r + R_PAGES, pages);
+    poke(r + R_PIECE, p);
+    poke(r + R_CLASS, number);
+    poke(r + R_STEP, step);
+    poke(r + R_ROOM, least(PAGE * pages / step, MOST_BLOCKS));
+    poke(r + R_CUT, 0);
+    poke(r + R_USED, 0);
+    poke(r + R_CLEAN, if clean { 1 } else { 0 });
+    fill(r + R_BITS, 0, MOST_BLOCKS / 8);
+    let mut i = 0u64;
+    while i < pages { poke(map(p, first + i), r); i += 1; }
+    poke(heap + CLASS_PAGES + 8 * number, had + pages);
+    link(heap + OPEN + 8 * number, r);
+    r
+}
+/// The end of a run whose blocks are all free.
+fn drop_blocks(heap: u64, r: u64) {
+    let (p, first, pages, number) = (peek(r + R_PIECE), peek(r + R_FIRST), peek(r + R_PAGES), peek(r + R_CLASS));
+    unlink(heap + OPEN + 8 * number, r);
+    poke(heap + CLASS_PAGES + 8 * number, peek(heap + CLASS_PAGES + 8 * number) - pages);
+    fill(map(p, first), 0, 8 * pages);
+    drop_record(heap, r);
+    leave_pages(heap, p, first, pages);
+}
+
+/// Takes a block of a run into use: its number, and whether nobody had it yet, or MOST_BLOCKS if there is none. One whose header the
+/// program wrote over while it was free is lost: it stays in use for good.
+fn pick<S: Sys>(s: &S, heap: u64, r: u64) -> (u64, bool) {
+    let mut w = 0u64;
+    while w < (peek(r + R_CUT) + 63) / 64 {
+        let bits = peek(r + R_BITS + 8 * w);
+        if bits == 0 { w += 1; continue; }
+        let i = 64 * w + bits.trailing_zeros() as u64;
+        poke(r + R_BITS + 8 * w, bits & (bits - 1));
+        poke(r + R_USED, peek(r + R_USED) + 1);
+        let at = block_at(r, i);
+        if header_there(s, at) && peek(at - 8) == check_of(heap, at, peek(at - 16), false) { return (i, false); }
+    }
+    let i = peek(r + R_CUT);
+    if i == peek(r + R_ROOM) { return (MOST_BLOCKS, false); }
+    poke(r + R_CUT, i + 1);
+    poke(r + R_USED, peek(r + R_USED) + 1);
+    (i, true)
+}
+fn block_at(r: u64, i: u64) -> u64 { peek(peek(r + R_PIECE) + P_BASE) + PAGE * peek(r + R_FIRST) + peek(r + R_STEP) * i + 16 }
+/// The number of the block of a run that is exactly here and was ever used, or MOST_BLOCKS.
+fn number_of(r: u64, at: u64) -> u64 {
+    let off = at.wrapping_sub(block_at(r, 0));
+    let i = off / peek(r + R_STEP);
+    if off % peek(r + R_STEP) == 0 && i < peek(r + R_CUT) { i } else { MOST_BLOCKS }
+}
+/// The run in use that the block here is in, or 0. The block's header is in the piece.
+fn run_of(p: u64, at: u64) -> u64 {
+    let off = at - 16 - peek(p + P_BASE);
+    let r = peek(map(p, off / PAGE));
+    if r == 0 || peek(r + R_KIND) == FREE || peek(r + R_KIND) == ONE && off != PAGE * peek(r + R_FIRST) { 0 } else { r }
+}
+fn full(r: u64) -> bool { peek(r + R_USED) == peek(r + R_ROOM) }
+fn set_free(r: u64, i: u64) { let w = r + R_BITS + 8 * (i / 64); poke(w, peek(w) | 1 << (i % 64)); }
 
 /// Memory for a block, or 0.
 pub fn allocate<S: Sys>(s: &S, heap: u64, size: u64, zero: bool) -> u64 {
+    lock(s, heap);
+    let at = take(s, heap, size, zero, true);
+    unlock(s, heap);
+    at
+}
+/// The same with the heap's lock. LOCKED if it needs the runtime's lock too and that isn't there, as `locked` says.
+fn take<S: Sys>(s: &S, heap: u64, size: u64, zero: bool, locked: bool) -> u64 {
     let zero = zero || peek(heap + MEMORY) == options::ZEROED;
     if size > 0x7FFFFFFFFFFF { return 0; }
     if peek(heap + LIMIT) != 0 && peek(heap + USED) + size > peek(heap + LIMIT) { return 0; }
-    let (number, room) = if size > LARGE { (0, 0) } else { class(size) };
-    let at;
-    if size > LARGE {
-        // Its region is found again by the block's address, which is 16 bytes after its start.
-        let Some((base, _)) = piece(s, heap, size + 16) else { return 0; };
-        push(heap + PIECES, base);
-        at = base + 16;
-    } else {
-        let list = heap + CLASSES + 24 * number;
-        let old = take_free(s, heap, list);
-        if old != 0 {
-            at = old;
-            if zero { fill(at, 0, size); }
-        } else {
-            if peek(heap + AT) + room + 16 > peek(heap + END) {
-                let growth = most(peek(heap + GROWTH), room + 16);
-                let Some((base, whole)) = piece(s, heap, growth) else { return 0; };
-                push(heap + PIECES, base);
-                poke(heap + AT, base);
-                poke(heap + END, base + whole);
-                if growth < 0x1000000 { poke(heap + GROWTH, growth * 2); }
-            }
-            at = peek(heap + AT) + 16;
-            poke(heap + AT, at + room);
-            // As a text each word is a single control character, so whatever reads one finds its end at once.
-            if !zero && peek(heap + LEFTOVERS) != 0 { let mut i = 0u64; while i < room { poke32(at + i, 1); i += 4; } }
-        }
-    }
+    let at = if size <= MANY { take_one_of_many(s, heap, size, zero, locked) } else if size <= LARGE { take_run(s, heap, size, zero, locked) }
+        else if locked { take_large(s, heap, size, 0) } else { LOCKED };
+    if at <= LOCKED { return at; }
+    // As a text each word is a single control character, so whatever reads one finds its end at once.
+    if !zero && size <= LARGE && peek(heap + LEFTOVERS) != 0 { let mut i = 0u64; while i < size { poke32(at + i, 1); i += 4; } }
+    given(heap, at, size)
+}
+/// A block of this size is in use here.
+fn given(heap: u64, at: u64, size: u64) -> u64 {
     poke(at - 16, size);
     poke(at - 8, check_of(heap, at, size, true));
-    poke(heap + USED, peek(heap + USED) + size);
+    if peek(heap + LIMIT) != 0 { poke(heap + USED, peek(heap + USED) + size); }
     at
+}
+fn take_one_of_many<S: Sys>(s: &S, heap: u64, size: u64, zero: bool, locked: bool) -> u64 {
+    let (mut number, _) = class(size);
+    // A program that wants a few blocks of many sizes would have a page for each. Up to 1024 the first ones of four classes are together,
+    // in blocks of the largest.
+    let four = number | 3;
+    if number < 64 && peek(heap + CLASS_PAGES + 8 * number) == 0 && (peek(heap + OPEN + 8 * four) != 0 || peek(heap + CLASS_PAGES + 8 * four) < 4) { number = four; }
+    let room = room_of(number);
+    let open = heap + OPEN + 8 * number;
+    loop {
+        let mut r = peek(open);
+        if r == 0 { r = new_blocks(s, heap, number, room, locked); if r <= LOCKED { return r; } }
+        let (i, new) = pick(s, heap, r);
+        if full(r) { unlink(open, r); }
+        if i == MOST_BLOCKS { continue; }
+        let at = block_at(r, i);
+        if !plain(s, at - 16, size + 16) {
+            if !locked {
+                // As it was before.
+                if new { poke(r + R_CUT, i); } else { set_free(r, i); }
+                if full(r) { link(open, r); }
+                poke(r + R_USED, peek(r + R_USED) - 1);
+                return LOCKED;
+            }
+            // What was translated of code here goes. A place that the program may not write any more is lost.
+            if s.span(at - 16, size + 16, WRITE).is_err() { continue; }
+        }
+        if zero && !(new && peek(r + R_CLEAN) != 0) { fill(at, 0, size); }
+        return at;
+    }
+}
+fn take_run<S: Sys>(s: &S, heap: u64, size: u64, zero: bool, locked: bool) -> u64 {
+    let pages = round_up(size + 16, PAGE) / PAGE;
+    let found = room_for(s, heap, pages, locked);
+    if found <= LOCKED { return found; }
+    let (p, first) = (peek(found + R_PIECE), peek(found + R_FIRST));
+    use_pages(heap, found, pages, zero);
+    let r = new_record(heap);
+    poke(r + R_KIND, ONE);
+    poke(r + R_FIRST, first);
+    poke(r + R_PAGES, pages);
+    poke(r + R_PIECE, p);
+    poke(map(p, first), r);
+    peek(p + P_BASE) + PAGE * first + 16
+}
+/// Memory of its own for a block. All of it is zero, as it is on Windows, where HeapAlloc gets such a block from VirtualAlloc. `more` is how
+/// much it may grow later without being moved, which takes nothing but addresses.
+fn take_large<S: Sys>(s: &S, heap: u64, size: u64, more: u64) -> u64 {
+    let whole = whole_of(size);
+    let (mut i, mut base) = (0u64, 0u64);
+    while more == 0 && base == 0 && i < peek(heap + LAID) {
+        let e = heap + LAID_LIST + 16 * i;
+        let there = peek(e + 8);
+        if there >= whole && there - whole <= whole / 4 {
+            base = peek(e);
+            forget_laid(heap, i);
+            if there > whole { let _ = vm::release(s, base + whole, there - whole, vm::MEM_DECOMMIT); }
+            fill(base, 0, whole);
+        }
+        i += 1;
+    }
+    if more != 0 {
+        base = ask(s, heap, round_up(whole + more, 0x10000), 0);
+        if base != 0 && vm::allocate(s, base, whole, vm::MEM_COMMIT, protection(peek(heap + FLAGS)), 0).is_err() { let _ = vm::release(s, base, 0, vm::MEM_RELEASE); base = 0; }
+    }
+    if base == 0 { base = ask_twice(s, heap, whole, vm::MEM_COMMIT); }
+    if base == 0 { return 0; }
+    insert(heap + LARGES, up_to(heap, false, base), base);
+    poke(heap + LARGE_BYTES, peek(heap + LARGE_BYTES) + whole);
+    base + 16
+}
+/// Takes one of the places that wait off their list.
+fn forget_laid(heap: u64, i: u64) {
+    let e = heap + LAID_LIST + 16 * i;
+    poke(heap + LAID_BYTES, peek(heap + LAID_BYTES) - peek(e + 8));
+    poke(heap + LAID, peek(heap + LAID) - 1);
+    copy(e, e + 16, 16 * (peek(heap + LAID) - i));
+}
+/// Gives memory that waits for a LARGE block back to the system, the oldest first, until no more than so many bytes are left.
+fn drop_laid<S: Sys>(s: &S, heap: u64, most_left: u64) {
+    while peek(heap + LAID) != 0 && peek(heap + LAID_BYTES) > most_left {
+        let base = peek(heap + LAID_LIST);
+        forget_laid(heap, 0);
+        let _ = vm::release(s, base, 0, vm::MEM_RELEASE);
+    }
+}
+/// The end of a LARGE block, by its number in their list. Fresh memory costs far more than what is there already, so the last few wait.
+fn leave_large<S: Sys>(s: &S, heap: u64, i: u64, size: u64) -> bool {
+    let base = peek(peek(heap + LARGES) + 8 * i);
+    let whole = whole_of(size);
+    take_out(heap + LARGES, i);
+    poke(heap + LARGE_BYTES, peek(heap + LARGE_BYTES) - whole);
+    let most_left = budget(heap) / 2;
+    if whole > most_left || peek(heap + MEMORY) != 0 || !plain(s, base, whole) { return vm::release(s, base, 0, vm::MEM_RELEASE).is_ok(); }
+    if peek(heap + LAID) == MOST_LAID { drop_laid(s, heap, peek(heap + LAID_BYTES) - 1); }
+    drop_laid(s, heap, most_left - whole);
+    let e = heap + LAID_LIST + 16 * peek(heap + LAID);
+    poke(e, base);
+    poke(e + 8, whole);
+    poke(heap + LAID, peek(heap + LAID) + 1);
+    poke(heap + LAID_BYTES, peek(heap + LAID_BYTES) + whole);
+    true
 }
 
 /// The size of a block of this heap, or nothing if it isn't one.
 pub fn size<S: Sys>(s: &S, heap: u64, at: u64) -> Option<u64> {
-    if at & 15 != 0 || at < 16 { return None; }
-    let Ok(h) = s.span(at - 16, 16, READ) else { return None; };
-    let size = peek(h);
-    if peek(h + 8) == check_of(heap, at, size, true) { Some(size) } else { None }
+    if !header_there(s, at) { return None; }
+    let size = peek(at - 16);
+    if peek(at - 8) == check_of(heap, at, size, true) { Some(size) } else { None }
 }
 
 pub fn free<S: Sys>(s: &S, heap: u64, at: u64) -> bool {
-    let Some(size) = size(s, heap, at) else { return false; };
-    poke(heap + USED, peek(heap + USED) - size);
+    lock(s, heap);
+    let r = match size(s, heap, at) { Some(n) => let_go(s, heap, at, n), None => false };
+    if peek(heap + EMPTY) > 1 { drop_empty(s, heap, 1); }
+    unlock(s, heap);
+    r
+}
+/// The same with the heap's lock, of a block with this size. The runtime's isn't needed for one that is in a piece.
+fn let_go<S: Sys>(s: &S, heap: u64, at: u64, size: u64) -> bool {
+    if peek(heap + LIMIT) != 0 { poke(heap + USED, peek(heap + USED) - size); }
     if peek(heap + MEMORY) == options::KEPT && size <= MOST_HELD_BYTES { retire(s, heap, at, size); return true; }
     put_back(s, heap, at, size)
 }
@@ -332,113 +1017,289 @@ fn retire<S: Sys>(s: &S, heap: u64, at: u64, size: u64) {
 }
 /// Makes a block's memory free. Only its size from before counts, as a kept one's header may have been written over.
 fn put_back<S: Sys>(s: &S, heap: u64, at: u64, size: u64) -> bool {
-    if size > LARGE {
-        let mut i = 0u64;
-        while i < peek(heap + PIECE_COUNT) && peek(peek(heap + PIECES) + 8 * i) != at - 16 { i += 1; }
-        if i < peek(heap + PIECE_COUNT) {
-            let last = peek(heap + PIECE_COUNT) - 1;
-            poke(peek(heap + PIECES) + 8 * i, peek(peek(heap + PIECES) + 8 * last));
-            poke(heap + PIECE_COUNT, last);
-        }
-        return vm::release(s, at - 16, 0, vm::MEM_RELEASE).is_ok();
+    let p = piece_of(heap, at - 16);
+    if p == 0 {
+        let i = large_of(heap, at);
+        return i != 0 && leave_large(s, heap, i - 1, size);
     }
-    let Ok(h) = s.span(at - 16, 16, WRITE) else { return false; };
-    poke(h, size);
-    poke(h + 8, check_of(heap, at, size, false));
-    let (number, _) = class(size);
-    push(heap + CLASSES + 24 * number, at);
+    let r = run_of(p, at);
+    if r == 0 { return false; }
+    let i = if peek(r + R_KIND) == ONE { 0 } else { number_of(r, at) };
+    if peek(r + R_KIND) == BLOCKS && (i == MOST_BLOCKS || peek(r + R_BITS + 8 * (i / 64)) >> (i % 64) & 1 != 0) { return false; }
+    // The header says that the block is free, if the program still lets anybody write there. No code is in it that could change.
+    if vm::check(s.t(PAGES), at - 16, 16, WRITE).is_ok() {
+        poke(at - 16, size);
+        poke(at - 8, check_of(heap, at, size, false));
+    }
+    if peek(r + R_KIND) == ONE {
+        let (first, pages) = (peek(r + R_FIRST), peek(r + R_PAGES));
+        poke(map(p, first), 0);
+        drop_record(heap, r);
+        leave_pages(heap, p, first, pages);
+    } else {
+        let open = heap + OPEN + 8 * peek(r + R_CLASS);
+        if full(r) { link(open, r); }
+        set_free(r, i);
+        poke(r + R_USED, peek(r + R_USED) - 1);
+        // The last run of a class stays for its next block.
+        if peek(r + R_USED) == 0 && (peek(open) != r || peek(r + R_NEXT) != 0) { drop_blocks(heap, r); }
+    }
+    if peek(heap + SPARE) > peek(heap + TOO_MANY) { renew(s, heap); }
     true
 }
 
 /// A block of another size with the same contents, or 0, which leaves the old one.
 pub fn resize<S: Sys>(s: &S, heap: u64, at: u64, size_now: u64, zero: bool, in_place: bool) -> u64 {
-    let Some(old) = size(s, heap, at) else { return 0; };
-    let room = if old > LARGE { round_up(old + 16, 4096) - 16 } else { class(old).1 };
-    let same_class = size_now <= room && (size_now > LARGE) == (old > LARGE) && (size_now > LARGE || class(size_now).1 == room);
-    if same_class {
-        if (zero || peek(heap + MEMORY) == options::ZEROED) && size_now > old { fill(at + old, 0, size_now - old); }
-        poke(at - 16, size_now);
-        poke(at - 8, check_of(heap, at, size_now, true));
-        poke(heap + USED, peek(heap + USED) - old + size_now);
-        return at;
+    lock(s, heap);
+    let (new, old) = move_or_stay(s, heap, at, size_now, zero || peek(heap + MEMORY) == options::ZEROED, in_place, true);
+    if new != 0 && new != at {
+        copy(new, at, least(old, size_now));
+        let_go(s, heap, at, old);
+        if peek(heap + EMPTY) > 1 { drop_empty(s, heap, 1); }
     }
-    if in_place { return 0; }
-    let zero = zero || peek(heap + MEMORY) == options::ZEROED;
-    let new = allocate(s, heap, size_now, zero);
-    if new == 0 { return 0; }
-    copy(new, at, least(old, size_now));
-    free(s, heap, at);
+    unlock(s, heap);
     new
 }
-
-/// The block after `previous` (or the first, for 0) in the heap's pieces, in turn: where it is, its size, whether
-/// it is in use, and its room. A piece of blocks is walked by their headers, from its start to where blocks are cut
-/// from (the newest piece) or to the first header without the right check in it (the rest of an older one).
-pub fn walk<S: Sys>(s: &S, heap: u64, previous: u64) -> Option<(u64, u64, bool, u64)> {
-    let pieces = peek(heap + PIECES);
-    let count = peek(heap + PIECE_COUNT);
-    let mut i = 0u64;
-    let mut from = 0u64;
-    if previous != 0 {
-        // A program goes through a heap of a hundred thousand blocks this way, so the search doesn't begin anew: the
-        // piece that a block is in is the last one that begins before it.
-        let (mut base, mut k) = (0u64, 0u64);
-        while k < count {
-            let b = peek(pieces + 8 * k);
-            if b < previous && b > base { base = b; i = k; }
-            k += 1;
+/// Where the block is with its new size, or 0 or LOCKED, and its old size. If that is another place, the caller copies what the block
+/// holds and frees the old one.
+fn move_or_stay<S: Sys>(s: &S, heap: u64, at: u64, size_now: u64, zero: bool, in_place: bool, locked: bool) -> (u64, u64) {
+    let Some(old) = size(s, heap, at) else { return (0, 0); };
+    if size_now > 0x7FFFFFFFFFFF { return (0, old); }
+    if peek(heap + LIMIT) != 0 && peek(heap + USED) - old + size_now > peek(heap + LIMIT) { return (0, old); }
+    // The caller copies it without any lock, where nothing may go wrong.
+    if !locked && !plain(s, at - 16, 16 + least(old, size_now)) { return (LOCKED, old); }
+    // It moves although there is room if the new size is far less, so that the rest serves others.
+    let (mut stays, mut smaller) = (false, false);
+    let p = piece_of(heap, at - 16);
+    // A LARGE block that got this small would go to a thread's stock when it is freed, which is no place for it.
+    let small = size_now <= 16 * STOCK_CLASSES;
+    if p == 0 {
+        if large_of(heap, at) == 0 { return (0, old); }
+        if !locked { return (LOCKED, old); }
+        smaller = size_now <= LARGE / 2;
+        if !small && (in_place || !smaller) { stays = stretch(s, heap, at, old, size_now); }
+        if stays && zero && size_now > old { fill(at + old, 0, least(size_now, whole_of(old) - 16) - old); }
+    } else {
+        let r = run_of(p, at);
+        if r == 0 { return (0, old); }
+        if peek(r + R_KIND) == BLOCKS {
+            let room = peek(r + R_STEP) - 16;
+            smaller = class(size_now).1 + 48 < room;
+            stays = size_now <= room && (in_place || !smaller);
+        } else {
+            smaller = size_now <= MANY;
+            if in_place || !smaller { stays = size_now <= LARGE && fit(s, heap, r, whole_of(size_now) / PAGE); }
         }
-        if base == 0 { return None; }
-        let (size, _, room) = header(s, heap, previous)?;
-        if size > LARGE { i += 1; } else { from = previous + room + 16; }
+        if stays && zero && size_now > old { fill(at + old, 0, size_now - old); }
     }
-    while i < count {
-        let base = peek(pieces + 8 * i);
-        let at = if from != 0 { from } else { base + 16 };
-        // The newest piece of blocks has the place blocks are cut from in it.
-        let whole = match vm::query(s, base) { Some((_, _, _, size, _, _, _)) => size, None => 0 };
-        let cut = peek(heap + AT);
-        let end = if cut >= base && cut <= base + whole { cut } else { base + whole };
-        if at <= end {
-            if let Some((size, used, room)) = header(s, heap, at) { return Some((at, size, used, room)); }
+    if !stays {
+        if in_place { return (0, old); }
+        // One that grew once mostly does so again: this time it gets a quarter more to grow into.
+        let new = if size_now > LARGE && size_now > old && locked {
+            let new = take_large(s, heap, size_now, size_now / 4);
+            if new == 0 { 0 } else { given(heap, new, size_now) }
+        } else { take(s, heap, size_now, zero, locked) };
+        if new != 0 { return (new, old); }
+        // To make a block smaller needs no other one.
+        if !smaller || p == 0 && (small || !stretch(s, heap, at, old, size_now)) { return (0, old); }
+    }
+    if peek(heap + LIMIT) != 0 { poke(heap + USED, peek(heap + USED) - old); }
+    (given(heap, at, size_now), old)
+}
+/// Has a run that is one block so many pages instead, if that goes without moving it.
+fn fit<S: Sys>(s: &S, heap: u64, r: u64, pages: u64) -> bool {
+    let (p, first, had) = (peek(r + R_PIECE), peek(r + R_FIRST), peek(r + R_PAGES));
+    if pages < had {
+        poke(r + R_PAGES, pages);
+        leave_pages(heap, p, first + pages, had - pages);
+        if peek(heap + SPARE) > peek(heap + TOO_MANY) { renew(s, heap); }
+    } else if pages > had {
+        if first + had >= peek(p + P_PAGES) { return false; }
+        let next = peek(map(p, first + had));
+        if next == 0 || peek(next + R_KIND) != FREE || peek(next + R_PAGES) < pages - had { return false; }
+        if !plain(s, peek(p + P_BASE) + PAGE * (first + had), PAGE * (pages - had)) { return false; }
+        use_pages(heap, next, pages - had, false);
+        poke(r + R_PAGES, pages);
+    }
+    true
+}
+/// The same with a LARGE block's own memory, of which as much is there as its size says.
+fn stretch<S: Sys>(s: &S, heap: u64, at: u64, old: u64, size_now: u64) -> bool {
+    let (base, had, wanted) = (at - 16, whole_of(old), whole_of(size_now));
+    // Another region may begin right after its own.
+    if wanted > had && base + wanted > vm::end_of(s, base) { return false; }
+    if wanted > had && vm::allocate(s, base + had, wanted - had, vm::MEM_COMMIT, protection(peek(heap + FLAGS)), 0).is_err() { return false; }
+    if wanted < had { let _ = vm::release(s, base + wanted, had - wanted, vm::MEM_DECOMMIT); }
+    poke(heap + LARGE_BYTES, peek(heap + LARGE_BYTES) - had + wanted);
+    true
+}
+
+/// The block after `previous` (or the first, for 0) in the heap's memory: where it is, its size, whether it is in use, and its room. First
+/// come the pieces in the order of their addresses, and then the LARGE blocks in theirs.
+pub fn walk<S: Sys>(s: &S, heap: u64, previous: u64) -> Option<(u64, u64, bool, u64)> {
+    lock(s, heap);
+    let r = walk_on(s, heap, previous);
+    unlock(s, heap);
+    r
+}
+fn walk_on<S: Sys>(s: &S, heap: u64, previous: u64) -> Option<(u64, u64, bool, u64)> {
+    let (mut i, mut page, mut k, mut large) = (0u64, 0u64, 0u64, 0u64);
+    if previous != 0 {
+        if previous & 15 != 0 || previous < 0x10000 { return None; }
+        let p = piece_of(heap, previous - 16);
+        if p == 0 {
+            large = large_of(heap, previous);
+            if large == 0 { return None; }
+            i = peek(heap + PIECES + 8);
+        } else {
+            let r = run_of(p, previous);
+            if r == 0 { return None; }
+            i = up_to(heap, true, previous - 16) - 1;
+            page = peek(r + R_FIRST);
+            if peek(r + R_KIND) == ONE { page += peek(r + R_PAGES); } else {
+                k = number_of(r, previous) + 1;
+                if k > MOST_BLOCKS { return None; }
+            }
         }
-        from = 0;
+    }
+    while i < peek(heap + PIECES + 8) {
+        let p = peek(peek(heap + PIECES) + 8 * i);
+        while page < peek(p + P_PAGES) {
+            let r = peek(map(p, page));
+            // Pages that nobody gets any more.
+            if r == 0 { page += 1; continue; }
+            if peek(r + R_KIND) == ONE {
+                let at = peek(p + P_BASE) + PAGE * page + 16;
+                if let Some((size, used)) = header(s, heap, at) { return Some((at, size, used, PAGE * peek(r + R_PAGES) - 16)); }
+            }
+            while peek(r + R_KIND) == BLOCKS && k < peek(r + R_CUT) {
+                let at = block_at(r, k);
+                if let Some((size, used)) = header(s, heap, at) { return Some((at, size, used, peek(r + R_STEP) - 16)); }
+                k += 1;
+            }
+            k = 0;
+            page = peek(r + R_FIRST) + peek(r + R_PAGES);
+        }
+        page = 0;
         i += 1;
+    }
+    while large < peek(heap + LARGES + 8) {
+        let at = peek(peek(heap + LARGES) + 8 * large) + 16;
+        if let Some((size, used)) = header(s, heap, at) { return Some((at, size, used, whole_of(size) - 16)); }
+        large += 1;
     }
     None
 }
-/// The size of the block at a place, whether it is in use, and the room that it has: nothing if no block is there.
-fn header<S: Sys>(s: &S, heap: u64, at: u64) -> Option<(u64, bool, u64)> {
-    if at & 15 != 0 || at < 16 { return None; }
-    let Ok(h) = s.span(at - 16, 16, READ) else { return None; };
-    let mut size = peek(h);
-    let used = peek(h + 8) == check_of(heap, at, size, true);
-    if !used && peek(h + 8) != check_of(heap, at, size, false) {
-        // One in a thread's stock.
-        if peek(h + 8) != !(at ^ peek(heap + COOKIE) ^ size) { return None; }
-        size = 16 * ((size >> 56) + 1);
+/// The size of the block at a place and whether it is in use: nothing if its header isn't one.
+fn header<S: Sys>(s: &S, heap: u64, at: u64) -> Option<(u64, bool)> {
+    if !header_there(s, at) { return None; }
+    let (size, check) = (peek(at - 16), peek(at - 8));
+    if check == check_of(heap, at, size, true) { return Some((size, true)); }
+    if check == check_of(heap, at, size, false) { return Some((size, false)); }
+    // One in a thread's stock.
+    if check == !(at ^ peek(heap + COOKIE) ^ size) { Some((16 * ((size >> 56) + 1), false)) } else { None }
+}
+
+/// HeapValidate of a whole heap: whether its records are right and every block has the header that it should have.
+pub fn sound<S: Sys>(s: &S, heap: u64) -> bool {
+    lock(s, heap);
+    let r = all_sound(s, heap);
+    unlock(s, heap);
+    r
+}
+fn all_sound<S: Sys>(s: &S, heap: u64) -> bool {
+    // Other threads change the headers of the blocks in their stocks and on their shelves without any lock.
+    let alone = s.p(THREAD_COUNT) == 1;
+    let (small, all) = (alone || peek(heap + STOCK) == 0 && !shelved(s, heap), alone || !shelved(s, heap));
+    let (mut i, mut last, mut taken, mut spare, mut empty) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    while i < peek(heap + PIECES + 8) {
+        let p = peek(peek(heap + PIECES) + 8 * i);
+        if peek(p + P_BASE) < last { return false; }
+        last = peek(p + P_BASE) + PAGE * peek(p + P_PAGES);
+        let (mut page, mut free, mut joined) = (0u64, 0u64, false);
+        while page < peek(p + P_PAGES) {
+            let r = peek(map(p, page));
+            if r == 0 { page += 1; joined = false; continue; }
+            let (kind, pages) = (peek(r + R_KIND), peek(r + R_PAGES));
+            if peek(r + R_FIRST) != page || peek(r + R_PIECE) != p || pages == 0 || page + pages > peek(p + P_PAGES) { return false; }
+            if kind == FREE {
+                if joined || peek(map(p, page + pages - 1)) != r { return false; }
+                let mut k = 0u64;
+                while k < pages { spare += peek8(dirt(p, page + k)); k += 1; }
+                free += pages;
+            } else if kind == ONE {
+                if all && header(s, heap, peek(p + P_BASE) + PAGE * page + 16).is_none() { return false; }
+            } else {
+                let (mut k, mut vacant) = (0u64, 0u64);
+                while k < peek(r + R_CUT) {
+                    let is_free = peek(r + R_BITS + 8 * (k / 64)) >> (k % 64) & 1 != 0;
+                    if is_free { vacant += 1; }
+                    if small || all && peek(r + R_CLASS) >= STOCK_CLASSES {
+                        match header(s, heap, block_at(r, k)) { Some((_, used)) => if used && is_free { return false; }, None => return false }
+                    }
+                    k += 1;
+                }
+                if kind != BLOCKS || peek(r + R_USED) + vacant != peek(r + R_CUT) || peek(r + R_CUT) > peek(r + R_ROOM) { return false; }
+            }
+            joined = kind == FREE;
+            page += pages;
+        }
+        if free != peek(p + P_FREE) { return false; }
+        if free == peek(p + P_PAGES) { empty += 1; }
+        taken += peek(p + P_PAGES) - free;
+        i += 1;
     }
-    Some((size, used, if size > LARGE { round_up(size + 16, 4096) - 16 } else { class(size).1 }))
+    let mut k = 0u64;
+    while k < peek(heap + LARGES + 8) { if all && header(s, heap, peek(peek(heap + LARGES) + 8 * k) + 16).is_none() { return false; } k += 1; }
+    taken == peek(heap + TAKEN) && spare == peek(heap + SPARE) && empty == peek(heap + EMPTY)
+}
+/// HeapCompact: gives back what the heap doesn't use, and says how large the largest free place in it is.
+pub fn compact<S: Sys>(s: &S, heap: u64) -> u64 {
+    lock(s, heap);
+    drop_laid(s, heap, 0);
+    renew(s, heap);
+    drop_empty(s, heap, 1);
+    let (mut b, mut pages) = (BIN_COUNT, 0u64);
+    while b > 0 && pages == 0 {
+        b -= 1;
+        let mut r = peek(heap + BINS + 8 * b);
+        while r != 0 { pages = most(pages, peek(r + R_PAGES)); r = peek(r + R_NEXT); }
+    }
+    unlock(s, heap);
+    if pages == 0 { 0 } else { PAGE * pages - 16 }
 }
 
 pub fn destroy<S: Sys>(s: &S, heap: u64) {
     let mut link = s.t(PROCESS) + HEAPS;
     while peek(link) != heap { link = peek(link) + NEXT; }
+    // The record goes on leading to the next one, for a thread that is just looking at it.
     poke(link, peek(heap + NEXT));
     // No thread's stock may have its blocks when another heap has its handle.
     if peek(heap + STOCK) != 0 {
         let mut t = s.p(THREADS);
         while t != 0 { if peek(t + TEB) != 0 && peek(peek(t + TEB) + peek(heap + STOCK)) == peek(heap + HANDLE) { poke(peek(t + TEB) + peek(heap + STOCK), 0); } t = peek(t + NEXT_THREAD); }
     }
+    lock(s, heap);
+    let page = peek(heap + HANDLE);
+    poke(heap + HANDLE, 0);
+    let _ = vm::release(s, page, 0, vm::MEM_RELEASE);
+    drop_laid(s, heap, 0);
     let mut i = 0u64;
-    while i < peek(heap + PIECE_COUNT) { let _ = vm::release(s, peek(peek(heap + PIECES) + 8 * i), 0, vm::MEM_RELEASE); i += 1; }
-    if peek(heap + PIECE_ROOM) != 0 { give_back(peek(heap + PIECES)); }
-    let _ = vm::release(s, peek(heap + HANDLE), 0, vm::MEM_RELEASE);
-    let mut k = 0u64;
-    while k < CLASS_COUNT {
-        if peek(heap + CLASSES + 24 * k + 16) != 0 { give_back(peek(heap + CLASSES + 24 * k)); }
-        k += 1;
+    while i < peek(heap + PIECES + 8) {
+        let p = peek(peek(heap + PIECES) + 8 * i);
+        let _ = vm::release(s, peek(p + P_BASE), 0, vm::MEM_RELEASE);
+        give_back(p);
+        i += 1;
     }
+    i = 0;
+    while i < peek(heap + LARGES + 8) { let _ = vm::release(s, peek(peek(heap + LARGES) + 8 * i), 0, vm::MEM_RELEASE); i += 1; }
+    if peek(heap + PIECES + 16) != 0 { give_back(peek(heap + PIECES)); }
+    if peek(heap + LARGES + 16) != 0 { give_back(peek(heap + LARGES)); }
+    let mut records = peek(heap + RECORDS_FROM);
+    while records != 0 { let next = peek(records); give_back(records); records = next; }
     if peek(heap + HELD) != 0 { give_back(peek(heap + HELD)); }
-    give_back(heap);
+    unlock(s, heap);
+    let first = s.p(HEAP);
+    poke(heap + GONE_NEXT, peek(first + GONE));
+    poke(first + GONE, heap);
 }

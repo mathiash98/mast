@@ -617,6 +617,8 @@ impl Threads for Mac {
     fn give_way(&self) {
         host::mast_runtime_unlock();
         host::sched_yield();
+    fn brief_lock(&self, at: u64) -> bool { host::mast_lock_word(at) != 0 }
+    fn brief_unlock(&self, at: u64) { host::os_unfair_lock_unlock(at); }
         host::mast_runtime_lock();
     }
     fn new_thread(&self) -> u64 {

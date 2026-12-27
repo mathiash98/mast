@@ -893,7 +893,14 @@ pub fn HeapDestroy<S: Sys>(s: &S, handle: u64) -> Answer {
     match heap::of(s, handle) { Some(h) => if h == s.p(HEAP) { fail(s, ERROR_BAD_PARAMETER) } else { heap::destroy(s, h); Ok(1) }, None => fail(s, ERROR_BAD_HANDLE) }
 }
 pub fn HeapValidate<S: Sys>(s: &S, handle: u64, flags: u64, at: u64) -> Answer { rtl::RtlValidateHeap(s, handle, flags, at) }
-pub fn HeapSetInformation<S: Sys>(s: &S, _handle: u64, class: u64, _from: u64, _size: u64) -> Answer { if class <= 3 { Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) } }
+pub fn HeapSetInformation<S: Sys>(s: &S, handle: u64, class: u64, _from: u64, _size: u64) -> Answer {
+    // HeapOptimizeResources: this heap, or all of them for none, give back what they don't use.
+    if class & 0xFFFFFFFF == 3 {
+        let mut h = s.p(HEAPS);
+        while h != 0 { if handle == 0 || peek(h + heap::HANDLE) == handle { heap::compact(s, h); } h = peek(h + 8); }
+    }
+    if class & 0xFFFFFFFF <= 3 { Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) }
+}
 pub fn HeapQueryInformation<S: Sys>(s: &S, _handle: u64, class: u64, to: u64, size: u64, got: u64) -> Answer {
     if class != 0 { return fail(s, ERROR_BAD_PARAMETER); }
     s.want64(got, 4)?;
@@ -901,7 +908,11 @@ pub fn HeapQueryInformation<S: Sys>(s: &S, _handle: u64, class: u64, to: u64, si
     s.w32(to, 2)?;
     Ok(1)
 }
-pub fn HeapCompact<S: Sys>(_s: &S, _handle: u64, _flags: u64) -> Answer { Ok(0x10000) }
+pub fn HeapCompact<S: Sys>(s: &S, handle: u64, _flags: u64) -> Answer {
+    let Some(h) = heap::of(s, handle) else { return fail(s, ERROR_BAD_HANDLE); };
+    set_last_error(s, 0);
+    Ok(heap::compact(s, h))
+}
 pub fn HeapLock<S: Sys>(s: &S, handle: u64) -> Answer { if heap::of(s, handle) == None { fail(s, ERROR_BAD_HANDLE) } else { Ok(1) } }
 /// The Mac is one NUMA node, number 0.
 pub fn GetNumaHighestNodeNumber<S: Sys>(s: &S, to: u64) -> Answer { s.w32(to, 0)?; Ok(1) }
