@@ -938,7 +938,8 @@ examples of NTLMv2 and HPACK.
 > documentation, and a cache.
 
 urlmon's downloads (`urls.rt`: `URLDownloadToFile`, `URLDownloadToCacheFile`, `URLOpenBlockingStream`) go through WinINet and tell the
-program's callback how far they are. `FindMimeFromData` looks at the bytes. Monikers of URLs aren't there. `tests/urls`.
+program's callback how far they are. `FindMimeFromData` looks at the bytes. `CreateUri` and `IUri` take addresses apart and put them into their usual form
+(`bridges/services/uri.cpp`). `IUriBuilder`, zones and monikers of URLs aren't there. `tests/urls`.
 wldap32's functions are there and say that no server answers.
 
 ### Services
@@ -1329,6 +1330,10 @@ could stop a program for ever (`tests/audio/run.sh resets`).
 seconds of silence. There the period is 10 ms, the program's buffer 22 ms, and what is written is heard 32 ms later:
 within the target of one device buffer beyond what the program asked for. The clock was right to 0.002 %, and no period ran dry.
 
+- **Another output**: sound on the default device moves along when that is another one, and one on a device that the program chose waits
+  for its return. WASAPI's own clients hear AUDCLNT_E_DEVICE_INVALIDATED and open anew, unless they were made by
+  `ActivateAudioInterfaceAsync` with the class's name. `tests/audio/run.sh routes` lets pretended devices come and go.
+- **The way behind an endpoint** (`IDeviceTopology`, `topology.cpp`): an adapter with two connectors, without parts for volume or mute.
 - **Spatial sound** (`ISpatialAudioClient`): the static objects, one for each of up to nine speakers that stand still, are mixed into the device's
   channels. There are no dynamic objects, as on a PC with no spatial format chosen; programs then use the bed. `tests/audio/run.sh spatial`.
 - **XAudio 2.0 and 2.2 to 2.7** are COM classes, each version with its own interface, volume meter and reverb.
@@ -1359,20 +1364,25 @@ What is there:
 - **Source reader** from a URL, a byte stream or a source, synchronous and with a callback: the file's own types, and PCM, float,
   NV12, YUY2, RGB32 and ARGB32, with seeking, duration, the choice of streams and flush.
 - **Around it**: files and streams as byte streams, the source resolver, work queues and timers, the arithmetic of picture formats,
-  and transforms that programs find by `MFTEnumEx` or by class: decoders of H.264, HEVC, AAC, MP3 and others, the color converter
-  and the resampler.
+  and transforms that programs find by `MFTEnumEx`, `MFTEnum2` or by class: decoders of H.264, HEVC, AAC, MP3 and others, the color converter
+  and the resampler. `MFCreateVideoSampleAllocatorEx` gives pools of samples, in system memory or as Direct3D 11 textures.
+- **Sink writer**: MP4 files with H.264, HEVC and AAC from uncompressed pictures and PCM, through macOS's encoders, into a file or a
+  byte stream. Compressed samples passed through, media sinks of the program's own and encoding parameters are absent.
 - **Playing**: the media session with topologies, the EVR and the sound renderer, the sample grabber sink, sinks of the
   program's own, `IMFMediaEngine` with frames into Direct3D 11 textures, and MFPlay.
 - **DirectShow**: the filter graph with `RenderFile` and filters that a program adds or connects itself, also of its own;
   control, events, seeking, rate, volume; the Video Renderer, VMR-7, VMR-9 and EVR in a window of theirs, in one that the program
-  gives them, or windowless; the sample grabber and the null renderer; and the device enumerator.
+  gives them, or windowless; the sample grabber and the null renderer; the device enumerator; and
+  the capture graph builder, which joins filters but has no cameras.
+- **DXCore** (`bridges/media/dxcore.cpp`): the adapters of the program's DXGI, with the same numbers. Generic machine learning and
+  notifications of the memory's budget aren't claimed.
 
 What isn't:
 
 - WMV, WMA, VC-1 and ASF fail as on a Windows without the decoder. AC-3 isn't in this build of FFmpeg.
 - Samples are in system memory, also for a reader that was given a D3D manager. Pictures reach windows by GDI.
 - The session plays one source at a time and passes over a program's own transforms in a topology. `MFTRegister` holds for the
-  process only. The sequencer, the aggregate source, capture and writing files (`IMFSinkWriter`) are absent, and so are the media
+  process only. The sequencer, the aggregate source and capture are absent, and so are the media
   engine's effects, and its pictures into anything but a Direct3D 11 texture or a window.
 - DirectShow's graph decodes with one filter that reads files itself, so a splitter or decoder of the program's can't take its place;
   filters that are only registered aren't used. VMR's renderless mode and its mixer with several streams, `IDispatch` calls from

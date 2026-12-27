@@ -74,7 +74,7 @@ public:
         AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &f, sizeof f);
         AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &most, sizeof most);
         if (AudioUnitInitialize(unit)) return false;
-        stream = audio::open(d, { Sample::f32, 2, rate, 3 }, rate / 100 * 3, 0);
+        stream = audio::open(d, { Sample::f32, 2, rate, 3 }, rate / 100 * 3, 0, false, audio::Route::standard);
         if (!stream) return false;
         stream->on_turn([this] { dispatch_semaphore_signal(bell); });
         stream->start();
@@ -98,7 +98,6 @@ public:
 
 class MidiOut {
 public:
-    Synth synth;                        // the last to be made is the first to go: its thread uses what is below
     std::mutex lock;
     Teller teller;
     bool stream = false, paused = true;
@@ -108,6 +107,7 @@ public:
     DWORD division = 96, tempo = 500000;
     double wait = 0, ticks = 0, ms = 0; // to the next event in microseconds; and where the stream is
     bool counted = false;               // the next event's delta is in `wait`
+    Synth synth;                        // the last to be made is the first to go: its thread uses what is above
     void turn(uint32_t us) {
         std::vector<std::pair<Header, DWORD>> tell;      // finished blocks, and callbacks at a place of one
         {
@@ -321,13 +321,13 @@ bool read_midi(const std::string &path, std::vector<Event> &out) {
     return !out.empty();
 }
 class MidiFile final : public Playing {
-    Synth synth;
     std::mutex lock;
     std::vector<Event> events;
     size_t next = 0;
     double ms = 0, end = 0, from = 0, speed = 1;
     bool on = false, held = false, again = false;
     std::function<void()> ended;
+    Synth synth;                        // the last to be made is the first to go: its thread uses what is above
     void turn(uint32_t us) {
         std::function<void()> tell;
         {
@@ -409,7 +409,7 @@ public:
     bool open() {
         audio::Device d;
         if (!audio::default_device(false, d)) return false;
-        stream = audio::open(d, clip->format, std::max(clip->format.rate / 10, 256u), 0);
+        stream = audio::open(d, clip->format, std::max(clip->format.rate / 10, 256u), 0, false, audio::Route::standard);
         if (!stream) return false;
         stream->on_turn([this] { turn(); });
         return true;

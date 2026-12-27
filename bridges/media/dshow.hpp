@@ -11,7 +11,7 @@ MBI_FORWARD(IPersist) MBI_FORWARD(IMediaFilter) MBI_FORWARD(IBaseFilter) MBI_FOR
 MBI_FORWARD(IEnumFilters) MBI_FORWARD(IEnumMediaTypes) MBI_FORWARD(IFilterGraph) MBI_FORWARD(IGraphBuilder) MBI_FORWARD(IFilterGraph2) MBI_FORWARD(IFileSourceFilter) MBI_FORWARD(IReferenceClock)
 MBI_FORWARD(IDispatch) MBI_FORWARD(IMediaControl) MBI_FORWARD(IMediaEvent) MBI_FORWARD(IMediaEventEx) MBI_FORWARD(IMediaEventSink) MBI_FORWARD(IMediaPosition) MBI_FORWARD(IMediaSeeking) MBI_FORWARD(IBasicAudio)
 MBI_FORWARD(IBasicVideo) MBI_FORWARD(IBasicVideo2) MBI_FORWARD(IVideoWindow) MBI_FORWARD(ISampleGrabber) MBI_FORWARD(ISampleGrabberCB) MBI_FORWARD(IVMRWindowlessControl) MBI_FORWARD(IVMRWindowlessControl9)
-MBI_FORWARD(IVMRFilterConfig) MBI_FORWARD(IVMRFilterConfig9) MBI_FORWARD(ICreateDevEnum) MBI_FORWARD(IEnumMoniker) MBI_FORWARD(IPersistStream) MBI_FORWARD(IMoniker) MBI_FORWARD(IPropertyBag) MBI_FORWARD(IFilterMapper2) MBI_FORWARD(IAMFilterMiscFlags)
+MBI_FORWARD(IVMRFilterConfig) MBI_FORWARD(IVMRFilterConfig9) MBI_FORWARD(ICreateDevEnum) MBI_FORWARD(IEnumMoniker) MBI_FORWARD(IPersistStream) MBI_FORWARD(IMoniker) MBI_FORWARD(IPropertyBag) MBI_FORWARD(IFilterMapper2) MBI_FORWARD(IAMFilterMiscFlags) MBI_FORWARD(ICaptureGraphBuilder2)
 
 struct MediaType { GUID major, sub; BOOL fixed, temporal; ULONG size; GUID kind; void *unknown; ULONG length; BYTE *format; };      // AM_MEDIA_TYPE
 MBI_STRUCTURE(MediaType, "major:u32*4 sub:u32*4 fixed:i32 temporal:i32 size:u32 kind:u32*4 unknown:ptr length:u32 format:ptr")
@@ -390,6 +390,17 @@ struct IFilterMapper2 : IUnknown {
     virtual HRESULT EnumMatchingFilters(IEnumMoniker **out, DWORD flags, BOOL exact, DWORD merit, BOOL input, DWORD ins, const void *in_types, const void *in_medium, const void *in_category, BOOL render, BOOL output, DWORD outs, const void *out_types, const void *out_medium, const void *out_category) = 0;
 };
 struct IAMFilterMiscFlags : IUnknown { virtual ULONG GetMiscFlags() = 0; };
+struct ICaptureGraphBuilder2 : IUnknown {
+    virtual HRESULT SetFiltergraph(IGraphBuilder *graph) = 0;
+    virtual HRESULT GetFiltergraph(IGraphBuilder **out) = 0;
+    virtual HRESULT SetOutputFileName(const GUID *type, mbi::wide file, IBaseFilter **out, IUnknown **sink) = 0;
+    virtual HRESULT FindInterface(const GUID *category, const GUID *type, IBaseFilter *from, const GUID &iid, mbi::any out) = 0;
+    virtual HRESULT RenderStream(const GUID *category, const GUID *type, IUnknown *source, IBaseFilter *between, IBaseFilter *sink) = 0;
+    virtual HRESULT ControlStream(const GUID *category, const GUID *type, IBaseFilter *filter, int64_t *start, int64_t *stop, WORD start_cookie, WORD stop_cookie) = 0;
+    virtual HRESULT AllocCapFile(mbi::wide file, uint64_t size) = 0;
+    virtual HRESULT CopyCaptureFile(mbi::wide from, mbi::wide to, int32_t escape, IUnknown *progress) = 0;
+    virtual HRESULT FindPin(IUnknown *source, int32_t direction, const GUID *category, const GUID *type, BOOL free, int32_t number, IPin **out) = 0;
+};
 MBI_INTERFACE(IPersist, IUnknown, "0000010C-0000-0000-C000-000000000046", GetClassID)
 MBI_INTERFACE(IMediaFilter, IPersist, "56A86899-0AD4-11CE-B03A-0020AF0BA770", Stop, Pause, Run, GetState, SetSyncSource, GetSyncSource)
 MBI_INTERFACE(IBaseFilter, IMediaFilter, "56A86895-0AD4-11CE-B03A-0020AF0BA770", EnumPins, FindPin, QueryFilterInfo, JoinFilterGraph, QueryVendorInfo)
@@ -429,6 +440,7 @@ MBI_INTERFACE(IMoniker, IPersistStream, "0000000F-0000-0000-C000-000000000046", 
 MBI_INTERFACE(IPropertyBag, IUnknown, "55272A00-42CB-11CE-8135-00AA004BB851", Read, Write)
 MBI_INTERFACE(IFilterMapper2, IUnknown, "B79BB0B0-33C1-11D1-ABE1-00A0C905F375", CreateCategory, UnregisterFilter, RegisterFilter, EnumMatchingFilters)
 MBI_INTERFACE(IAMFilterMiscFlags, IUnknown, "2DD74950-A890-11D1-ABE8-00A0C905F375", GetMiscFlags)
+MBI_INTERFACE(ICaptureGraphBuilder2, IUnknown, "93E5A4E0-2D50-11D2-ABFA-00A0C9C6E38D", SetFiltergraph, GetFiltergraph, SetOutputFileName, FindInterface, RenderStream, ControlStream, AllocCapFile, CopyCaptureFile, FindPin)
 
 NAMED(CLSID_FilterGraph, "E436EBB3-524F-11CE-9F53-0020AF0BA770")
 NAMED(CLSID_FilterGraphNoThread, "E436EBB8-524F-11CE-9F53-0020AF0BA770")
@@ -446,6 +458,9 @@ NAMED(CLSID_SampleGrabber, "C1F400A0-3F08-11D3-9F0B-006008039E37")
 ALONE(CLSID_NullRenderer, "C1F400A4-3F08-11D3-9F0B-006008039E37")
 NAMED(CLSID_SystemDeviceEnum, "62BE5D10-60EB-11D0-BD3B-00A0C911CE86")
 NAMED(CLSID_FilterMapper2, "CDA42200-BD88-11D0-BD4E-00A0C911CE86")
+NAMED(CLSID_CaptureGraphBuilder2, "BF87B6E1-8C27-11D0-B3F0-00AA003761C5")
+NAMED(LOOK_UPSTREAM_ONLY, "AC798BE0-98E3-11D1-B3F1-00AA003761C5")
+NAMED(LOOK_DOWNSTREAM_ONLY, "AC798BE1-98E3-11D1-B3F1-00AA003761C5")
 NAMED(CLSID_AudioRendererCategory, "E0F158E1-CB04-11D0-BD4E-00A0C911CE86")
 NAMED(MEDIATYPE_Stream, "E436EB83-524F-11CE-9F53-0020AF0BA770")
 NAMED(MEDIASUBTYPE_RGB32, "E436EB7E-524F-11CE-9F53-0020AF0BA770")

@@ -219,7 +219,6 @@ pub fn D3DKMTSignalSynchronizationObject<S: Sys>(_s: &S, _at: u64) -> Answer { O
 pub fn D3DKMTSignalSynchronizationObject2<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTWaitForSynchronizationObject<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTWaitForSynchronizationObject2<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
-pub fn D3DKMTQueryVideoMemoryInfo<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTQueryStatistics<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTSetVidPnSourceOwner<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTGetScanLine<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }

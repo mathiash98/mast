@@ -139,27 +139,21 @@ public:
     std::unique_ptr<audio::Stream> stream;
     audio::Device device;
     std::string wanted;                 // the device's name, or empty for whichever is the default
-    std::atomic<bool> again{false};     // the default device is another now
     std::atomic<bool> ending{false};
     bool running = false;
     std::thread thread;
     std::thread::id me;
     dispatch_semaphore_t bell = dispatch_semaphore_create(0);
-    int watch = 0;
     uint64_t busy_time = 0, asked = 0, least = 0, most = 0;
     UINT glitches = 0;
     std::atomic<ULONG> references{1};
 
     explicit Engine(int version) : version(version) {
         asked = audio::now();
-        watch = audio::watch_devices([this](audio::Change what, const audio::Device &d) {
-            if (what == audio::Change::default_changed && !d.input && wanted.empty()) { again = true; dispatch_semaphore_signal(bell); }
-        });
         thread = std::thread([this] { run(); });
         me = thread.get_id();
     }
     ~Engine() {
-        audio::unwatch_devices(watch);
         ending = true;
         dispatch_semaphore_signal(bell);
         if (std::this_thread::get_id() == me) thread.detach(); else thread.join();
@@ -185,7 +179,8 @@ public:
         if (wanted.empty() ? !audio::default_device(false, d) : !audio::find_device(wanted, false, d)) return E_NOTFOUND;
         device = d;
         audio::Format f = { Sample::f32, mastering->channels, mastering->rate, mastering->channels == d.channels ? d.mask : audio::default_mask(mastering->channels) };
-        stream = audio::open(d, f, mastering->frames() * 3, 0);
+        // On the default device it moves along by itself, and goes on in silence while there is none.
+        stream = audio::open(d, f, mastering->frames() * 3, 0, false, wanted.empty() ? audio::Route::standard : audio::Route::fixed);
         if (stream) stream->lenient();
         if (!stream) return XAUDIO2_E_DEVICE_INVALIDATED;
         stream->on_turn([this] { dispatch_semaphore_signal(bell); });
@@ -199,17 +194,11 @@ public:
             if (ending) return;
             Lock l(lock);
             if (!mastering) continue;
-            if (stream && (again.exchange(false) || stream->lost())) {
-                bool gone = stream->lost();
+            if (stream && stream->lost()) {
                 auto old = std::move(stream);
-                call(l, [&] { old.reset(); });
-                if (!mastering) continue;
-                if (gone && !wanted.empty()) {
-                    auto all = callbacks;
-                    call(l, [&] { for (auto *c : all) c->OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED); });
-                    continue;
-                }
-                if (open() == S_OK && running) stream->start();
+                auto all = callbacks;
+                call(l, [&] { old.reset(); for (auto *c : all) c->OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED); });
+                continue;
             }
             if (!stream || !running) continue;
             if (stream->running() && stream->dry() && stream->position(nullptr)) glitches++;

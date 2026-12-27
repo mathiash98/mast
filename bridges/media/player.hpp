@@ -56,6 +56,9 @@ private:
     float level = 1, sides[2] = { 1, 1 };
 };
 
+// The interfaces that it uses of the audio bridge.
+std::vector<mbi_interface> sound_interfaces();
+
 // Pictures into a window, or a part of it.
 class Screen final : public Outlet {
 public:
@@ -113,6 +116,7 @@ public:
     void pause();
     void stop();                                        // and to the beginning
     void seek(media::Time to);
+    void part(media::Time from, media::Time to);        // where its beginning and its end are; 0: the file's
     void step(int count);                               // pictures forward, and then a pause
     void rate(double speed);
     double rate() const;

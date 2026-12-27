@@ -52,6 +52,9 @@ play midi 440 0 0.82 -20 0.1      # what comes after is the instrument's own rev
 play files
 play effects 1000 0.25 0.5
 play more
+play corners 1000 0.25 1 25
+printf '1 48000 2\n' > devices
+MAST_AUDIO_DEVICES=$out/devices play routes
 program=older.exe
 play xaudio20 1000 0.25 1
 play xaudio23 1000 0.25 1

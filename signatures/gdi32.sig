@@ -277,7 +277,7 @@ D3DKMTSignalSynchronizationObject i32(ptr) partial
 D3DKMTSignalSynchronizationObject2 i32(ptr) partial
 D3DKMTWaitForSynchronizationObject i32(ptr) partial
 D3DKMTWaitForSynchronizationObject2 i32(ptr) partial
-D3DKMTQueryVideoMemoryInfo i32(ptr) partial
+D3DKMTQueryVideoMemoryInfo = mastdxc.D3DKMTQueryVideoMemoryInfo
 D3DKMTQueryStatistics i32(ptr) partial
 D3DKMTCheckVidPnExclusiveOwnership i32(ptr) implemented
 D3DKMTCheckExclusiveOwnership u8() implemented

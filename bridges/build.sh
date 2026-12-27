@@ -36,5 +36,5 @@ build net libmast-net.dylib Foundation Network Security CFNetwork
 build gdiplus libmast-gdiplus.dylib CoreFoundation CoreGraphics CoreText ImageIO
 build drawing libmast-drawing.dylib CoreFoundation CoreGraphics CoreText ImageIO Metal QuartzCore Foundation
 build services libmast-services.dylib Foundation CoreFoundation AudioToolbox CoreAudio
-build media libmast-media.dylib CoreFoundation
+build media libmast-media.dylib CoreFoundation Foundation
 build ddraw libmast-ddraw.dylib Metal QuartzCore Foundation

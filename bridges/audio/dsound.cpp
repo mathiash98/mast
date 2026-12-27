@@ -237,6 +237,8 @@ public:
     std::vector<uint8_t> primary_format;
     DS3DLISTENER now = { 64, {}, {}, { 0, 0, 1 }, { 0, 1, 0 }, 1, 1, 1 }, later = now;
     bool primary = false, primary_playing = false;
+    Buffer *first = nullptr;            // the primary buffer, which a program at DSSCL_WRITEPRIMARY fills by itself
+    bool written_by_program() const { return level == 4 && first; }
     int watch = 0;
     dispatch_semaphore_t bell = dispatch_semaphore_create(0);
     std::thread thread;
@@ -264,7 +266,8 @@ public:
     }
     void open() {
         format = device.mix();
-        stream = audio::open(device, format, format.rate / 100 * 4, 0);
+        // The stream goes on by itself when its device goes.
+        stream = audio::open(device, format, format.rate / 100 * 4, 0, false, follows ? audio::Route::standard : audio::Route::chosen);
         if (stream) stream->lenient();
         written = 0;
         if (stream) { stream->on_turn([this] { dispatch_semaphore_signal(bell); }); stream->start(); }
@@ -319,11 +322,11 @@ public:
     Buffer(std::shared_ptr<Mixer> m, std::shared_ptr<Shared> s, const DSBUFFERDESC &d, const audio::Format &f, std::vector<uint8_t> w)
         : mixer(std::move(m)), sound(std::move(s)), format_bytes(std::move(w)), format(f), flags(d.dwFlags), hz(f.rate) {
         Hold h(mixer->lock);
-        if (flags & PRIMARY) mixer->primary = true; else mixer->buffers.push_back(this);
+        if (flags & PRIMARY) { mixer->primary = true; mixer->first = this; } else mixer->buffers.push_back(this);
     }
     ~Buffer() override {
         Hold h(mixer->lock);
-        if (flags & PRIMARY) mixer->primary = false; else mixer->buffers.remove(this);
+        if (flags & PRIMARY) { mixer->primary = false; if (mixer->first == this) mixer->first = nullptr; } else mixer->buffers.remove(this);
         for (auto *e : effects) e->object()->Release();
     }
     HRESULT QueryInterface(const GUID &iid, mbi::any out) override {
@@ -348,12 +351,26 @@ public:
     // Where the playing begins isn't a place that the cursor has reached: with a mark there, a program would fill the
     // half that hasn't been heard yet.
     void rewind(uint64_t at) { mixed = told = at; signalled = at + 1; phase = 0; pieces.clear(); done = false; wet.clear(); }
+    // What went round ends where this round does. The rounds before are taken off all counts.
+    void last_round() {
+        uint64_t size = frames(), base = cursor() / size * size;
+        for (auto &p : pieces) {
+            if (p.mixed >= base) { p.mixed -= base; continue; }
+            p.written += static_cast<uint64_t>(static_cast<double>(base - p.mixed) / std::max(p.step, 1e-9));
+            p.mixed = 0;
+        }
+        mixed -= base;
+        told -= base;
+        signalled = signalled > base ? signalled - base : 0;
+        wet_from -= static_cast<int64_t>(base);
+        if (mixed >= size) done = true;         // the begin of the next round is on its way to the device already
+    }
     void signal() {
         uint64_t at = cursor(), n = frames();
         if (at > signalled) for (auto &m : marks) if (m.at != AT_STOP && passed(signalled, at, m.at / format.frame(), n)) m.event.set();
         signalled = std::max(signalled, at);
     }
-    void end() { if (playing) { playing = false; for (auto &m : marks) if (m.at == AT_STOP) m.event.set(); } }
+    void end() { if (done) told = std::min(told, frames()); if (playing) { playing = false; for (auto &m : marks) if (m.at == AT_STOP) m.event.set(); } }
     // The levels of each of its channels in each of the device's, and how much faster it sounds for its movement.
     std::vector<float> levels(float &shift) const {
         uint32_t in = format.channels, out = mixer->format.channels;
@@ -361,7 +378,7 @@ public:
         float g = gain(volume) * gain(mixer->volume);
         shift = 1;
         if (!mixer->active && !(flags & (GLOBALFOCUS | STICKYFOCUS)) && mixer->window) g = 0;
-        if (flags & CTRL3D && now.dwMode != MODE_DISABLE) {
+        if (flags & CTRL3D && !(flags & PRIMARY) && now.dwMode != MODE_DISABLE) {
             auto &l = mixer->now;
             D3DVECTOR p = now.vPosition, v = now.vVelocity, f = l.vOrientFront, t = l.vOrientTop, lv = l.vVelocity;
             if (now.dwMode == MODE_HEADRELATIVE) { f = { 0, 0, 1 }; t = { 0, 1, 0 }; lv = {}; }
@@ -456,7 +473,7 @@ public:
     // IDirectSoundBuffer.
     HRESULT GetCaps(DSBCAPS *out) override {
         if (!out || out->dwSize < sizeof *out) return E_INVALIDARG;
-        out->dwFlags = flags | (flags & PRIMARY ? 0 : 8);
+        out->dwFlags = flags | (!(flags & PRIMARY) ? 8 : mixer->level == 4 ? 4 : 0);       // DSBCAPS_LOCSOFTWARE, and _LOCHARDWARE for one that can be written to
         out->dwBufferBytes = static_cast<DWORD>(sound->bytes.size());
         out->dwUnlockTransferRate = out->dwPlayCpuOverhead = 0;
         return S_OK;
@@ -464,7 +481,7 @@ public:
     HRESULT GetCurrentPosition(DWORD *play, DWORD *write) override {
         Hold h(mixer->lock);
         uint64_t n = frames(), f = format.frame();
-        if (flags & PRIMARY) { auto at = static_cast<DWORD>(mixer->heard() % n * f); if (play) *play = at; if (write) *write = static_cast<DWORD>(mixer->written % n * f); return S_OK; }
+        if (flags & PRIMARY && !mixer->written_by_program()) { auto at = static_cast<DWORD>(mixer->heard() % n * f); if (play) *play = at; if (write) *write = static_cast<DWORD>(mixer->written % n * f); return S_OK; }
         uint64_t at = cursor();
         if (play) *play = static_cast<DWORD>(at % n * f);
         // While it plays there is always something ahead that can't be changed any more.
@@ -495,8 +512,15 @@ public:
     HRESULT Unlock(void *, DWORD, void *, DWORD) override { if (locks > 0) locks--; return S_OK; }
     HRESULT Play(DWORD, DWORD, DWORD f) override {
         Hold h(mixer->lock);
-        if (flags & PRIMARY) { if (!(f & 1)) return E_INVALIDARG; mixer->primary_playing = true; return S_OK; }
-        looping = (f & 1) != 0;
+        if (flags & PRIMARY) {
+            if (!(f & 1)) return E_INVALIDARG;
+            mixer->primary_playing = true;
+            if (mixer->level == 4 && !playing) { rewind(told % frames()); looping = playing = true; last.clear(); }
+            return S_OK;
+        }
+        bool on = (f & 1) != 0;
+        if (playing && !done && looping && !on) last_round();
+        looping = on;
         if (playing && !done) return S_OK;
         if (done || told >= frames()) rewind(0); else rewind(told);
         playing = true;
@@ -505,7 +529,7 @@ public:
     }
     HRESULT Stop() override {
         Hold h(mixer->lock);
-        if (flags & PRIMARY) { mixer->primary_playing = false; return S_OK; }
+        if (flags & PRIMARY) { mixer->primary_playing = playing = false; rewind(0); return S_OK; }
         uint64_t at = cursor() % frames();
         bool was = playing;
         end();
@@ -523,9 +547,20 @@ public:
         if (!(flags & PRIMARY)) return DSERR_INVALIDCALL;
         if (!w) return E_INVALIDARG;
         if (mixer->level < 2) return DSERR_PRIOLEVELNEEDED;
-        if (audio::read(w).sample == Sample::none) return DSERR_BADFORMAT;
+        auto f = audio::read(w);
+        if (f.sample == Sample::none || f.rate < 100 || f.rate > 200000) return DSERR_BADFORMAT;
         Hold h(mixer->lock);
-        mixer->primary_format = bytes_of_format(w);     // the mix stays at the device's own format, as since Vista
+        // What a program writes there by itself is in that format. The mix stays at the device's own, as since Vista.
+        if (mixer->level == 4) {
+            if (locks) return DSERR_INVALIDCALL;
+            sound->bytes.clear();
+            if (!sound->bytes.resize(static_cast<size_t>(f.rate / 10) * f.frame())) return E_OUTOFMEMORY;
+            if (f.sample == Sample::u8) memset(sound->bytes.data(), 0x80, sound->bytes.size());
+            format = f;
+            hz = f.rate;
+            rewind(0);
+        }
+        mixer->primary_format = bytes_of_format(w);
         return S_OK;
     }
     HRESULT SetVolume(LONG v) override {
@@ -644,6 +679,8 @@ void Mixer::turn() {
     uint32_t n = format.rate / 100;
     std::vector<float> all(static_cast<size_t>(n) * format.channels);
     for (auto *b : buffers) b->mix(all.data(), n);
+    // Beside a primary buffer that the program writes itself the pages have no others mixed. One that plays some hears them here.
+    if (written_by_program()) first->mix(all.data(), n);
     stream->write(all.data(), n);
     written += n;
 }
@@ -654,11 +691,13 @@ void Mixer::run() {
         dispatch_semaphore_wait(bell, dispatch_time(DISPATCH_TIME_NOW, 100000000));
         if (ending) return;
         Hold h(lock);
-        if (again.exchange(false) || (stream && stream->lost())) {
+        // The stream has moved to another default device by itself. One with other speakers gets a mix of its own.
+        audio::Device d;
+        if ((again.exchange(false) || !stream) && (follows ? audio::default_device(false, d) : audio::find_device(device.id, false, d)) && (!stream || d.channels != device.channels || d.mask != device.mask)) {
             for (auto *b : buffers) if (b->playing) { uint64_t at = b->mixed; bool d = b->done; b->rewind(at); b->done = d; }
-            audio::Device d;
             stream.reset();
-            if (follows ? audio::default_device(false, d) : audio::find_device(device.id, false, d)) { device = d; open(); }
+            device = d;
+            open();
         }
         if (!stream) continue;
         while (!ending && stream->waiting() < format.rate / 100 * 2) turn();
@@ -814,9 +853,14 @@ public:
 };
 class Capture final : public Object<IDirectSoundCapture> {
     audio::Device device;
-    bool ready = false;
+    bool ready = false, standard = false;
 public:
-    HRESULT Initialize(const GUID *g) override { if (ready) return DSERR_ALREADYINITIALIZED; if (!device_for(g, true, device)) return DSERR_NODRIVER; ready = true; return S_OK; }
+    HRESULT Initialize(const GUID *g) override {
+        if (ready) return DSERR_ALREADYINITIALIZED;
+        if (!device_for(g, true, device)) return DSERR_NODRIVER;
+        standard = !g || *g == GUID_NULL || *g == DEFAULT_CAPTURE || *g == DEFAULT_VOICE_CAPTURE;
+        return ready = true, S_OK;
+    }
     HRESULT GetCaps(DSCCAPS *c) override { if (!c || c->dwSize < sizeof *c) return E_INVALIDARG; if (!ready) return DSERR_UNINITIALIZED; c->dwFlags = 0; c->dwFormats = 0xFFFFF; c->dwChannels = device.channels; return S_OK; }
     HRESULT CreateCaptureBuffer(const DSCBUFFERDESC *d, IDirectSoundCaptureBuffer **out, IUnknown *outer) override {
         if (!out) return E_INVALIDARG;
@@ -826,7 +870,7 @@ public:
         if (!d || d->dwSize < 24 || !d->lpwfxFormat || !d->dwBufferBytes) return E_INVALIDARG;
         auto f = audio::read(d->lpwfxFormat);
         if (f.sample == Sample::none || d->dwBufferBytes < f.frame()) return DSERR_BADFORMAT;
-        auto s = audio::open(device, f, f.rate / 5, 0);
+        auto s = audio::open(device, f, f.rate / 5, 0, false, standard ? audio::Route::standard : audio::Route::chosen);
         if (!s) return DSERR_ALLOCATED;
         auto *b = new CaptureBuffer(std::move(s), f, *d);
         if (!b->there()) { b->Release(); return E_OUTOFMEMORY; }

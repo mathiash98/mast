@@ -25,5 +25,9 @@ std::vector<mbi_structure> x3daudio_structures();
 // A device's name for Windows, and the device of one.
 std::u16string endpoint_id(const audio::Device &device);
 bool device_of(const WCHAR *id, audio::Device &out);
+// The adapter behind an endpoint, and the topology of either, see topology.cpp.
+struct IDeviceTopology;
+std::u16string adapter_id(const audio::Device &device);
+IDeviceTopology *make_topology(const audio::Device &device, bool adapter);
 // How loud a sound from a direction is in each speaker, see x3daudio.cpp.
 void audio_pan(uint32_t mask, uint32_t channels, float x, float z, float spread, float *levels);

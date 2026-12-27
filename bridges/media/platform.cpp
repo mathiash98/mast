@@ -356,6 +356,13 @@ public:
         fresh(to, size);
         return failed(stream->Read({ to }, static_cast<ULONG>(size), { &n })) ? -1 : static_cast<int>(n);
     }
+    int write(int64_t at, const uint8_t *from, int size) override {
+        std::lock_guard hold(lock);
+        ULONG n = 0;
+        if (failed(stream->SetCurrentPosition(static_cast<uint64_t>(at))) || failed(stream->Write({ from }, static_cast<ULONG>(size), { &n }))) return -1;
+        if (length >= 0) length = std::max(length, at + n);
+        return static_cast<int>(n);
+    }
 };
 std::shared_ptr<media::Bytes> bytes_of(IStream *s) { return std::make_shared<StreamBytes>(s); }
 std::shared_ptr<media::Bytes> bytes_of(IMFByteStream *s) {
@@ -378,7 +385,7 @@ std::u16string path_of(const WCHAR *url) {
     }
     return (server ? u"\\\\" : u"") + widen(plain);
 }
-static std::string mac_path_of(const std::u16string &path) {
+std::string mac_path_of(const std::u16string &path) {
     std::string to(4096, 0);
     size_t n = host->mac_path(reinterpret_cast<const uint16_t *>(path.c_str()), to.data(), to.size());
     if (!n || n > to.size()) return {};

@@ -568,6 +568,12 @@ static HRESULT MFTEnumEx(GUID wanted, DWORD flags, const TransformTypeInfo *in, 
     *count = static_cast<UINT>(found.size());
     return S_OK;
 }
+// The transforms are the same for each adapter, as none of them is an adapter's own.
+static HRESULT MFTEnum2(GUID wanted, DWORD flags, const TransformTypeInfo *in, const TransformTypeInfo *out, IMFAttributes *a, mbi::out<void *> to, UINT *count) {
+    DWORD type;
+    if (a && !failed(a->GetItemType(MFT_ENUM_ADAPTER_LUID, { &type })) && !(flags & 4)) return E_INVALIDARG;
+    return MFTEnumEx(wanted, flags, in, out, to, count);
+}
 static HRESULT MFTEnum(GUID wanted, DWORD, const TransformTypeInfo *in, const TransformTypeInfo *out, IMFAttributes *, mbi::out<void *> to, UINT *count) {
     if (!to || !count) return E_POINTER;
     *to = nullptr;
@@ -596,5 +602,5 @@ static HRESULT MFTGetInfo(GUID id, mbi::out<void *> name, mbi::out<void *> in, U
 }
 extern const std::vector<mbi_export> transform_exports = {
     MBI_EXPORT(MFTRegister, MFTRegister), MBI_EXPORT(MFTRegisterLocal, MFTRegisterLocal), MBI_EXPORT(MFTRegisterLocalByCLSID, MFTRegisterLocalByCLSID), MBI_EXPORT(MFTUnregister, MFTUnregister), MBI_EXPORT(MFTUnregisterLocal, MFTUnregisterLocal),
-    MBI_EXPORT(MFTUnregisterLocalByCLSID, MFTUnregisterLocalByCLSID), MBI_EXPORT(MFTEnumEx, MFTEnumEx), MBI_EXPORT(MFTEnum, MFTEnum), MBI_EXPORT(MFTGetInfo, MFTGetInfo),
+    MBI_EXPORT(MFTUnregisterLocalByCLSID, MFTUnregisterLocalByCLSID), MBI_EXPORT(MFTEnumEx, MFTEnumEx), MBI_EXPORT(MFTEnum2, MFTEnum2), MBI_EXPORT(MFTEnum, MFTEnum), MBI_EXPORT(MFTGetInfo, MFTGetInfo),
 };

@@ -16,7 +16,7 @@ constexpr HRESULT MF_E_PLATFORM_NOT_INITIALIZED = hr(0xC00D36B0), MF_E_BUFFERTOO
     MF_E_OUT_OF_RANGE = hr(0xC00D3702), MF_E_ATTRIBUTENOTFOUND = hr(0xC00D36E6), MF_E_END_OF_STREAM = hr(0xC00D3E84), MF_E_SHUTDOWN = hr(0xC00D3E85), MF_E_MEDIA_SOURCE_WRONGSTATE = hr(0xC00D3E91),
     MF_E_CLOCK_INVALID_CONTINUITY_KEY = hr(0xC00D9C40), MF_E_CLOCK_NO_TIME_SOURCE = hr(0xC00D9C41), MF_E_CLOCK_STATE_ALREADY_SET = hr(0xC00D9C42), MF_E_CLOCK_NOT_SIMPLE = hr(0xC00D9C43),
     MF_E_TOPO_CODEC_NOT_FOUND = hr(0xC00D5212), MF_E_TOPO_UNSUPPORTED = hr(0xC00D5214), MF_E_TRANSFORM_TYPE_NOT_SET = hr(0xC00D6D60), MF_E_TRANSFORM_STREAM_CHANGE = hr(0xC00D6D61),
-    MF_E_TRANSFORM_NEED_MORE_INPUT = hr(0xC00D6D72), MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING = hr(0xC00D6D74), MF_E_UNSUPPORTED_RATE = hr(0xC00D9C54);
+    MF_E_TRANSFORM_NEED_MORE_INPUT = hr(0xC00D6D72), MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING = hr(0xC00D6D74), MF_E_UNSUPPORTED_RATE = hr(0xC00D9C54), MF_E_SAMPLEALLOCATOR_EMPTY = hr(0xC00D4A3E);
 
 namespace media {
 // Part of a picture in a rectangle of 32 bits a pixel, with its own shape if `shaped`, and `border` where it isn't; the
@@ -162,6 +162,9 @@ struct Gpu;
 std::shared_ptr<Gpu> gpu_of(IUnknown *manager);
 // A picture's buffer, with room for it; `data` is where it goes.
 Ref<IMFMediaBuffer> picture_buffer(const media::Picture &p, uint8_t *&data, const std::shared_ptr<Gpu> &gpu = nullptr);
+// A buffer that is a texture of Direct3D 11's, for pictures that the GPU makes. The flags are D3D11_BIND_* and a D3D11_USAGE.
+struct Surface { UINT bind = 8, usage = 0; bool mutex = false, shared = false; };
+HRESULT surface_buffer(const std::shared_ptr<Gpu> &gpu, const media::Picture &p, const Surface &how, Ref<IMFMediaBuffer> &out);
 // A picture into a texture of Direct3D 11's, by its device's own context, so on the thread that asks for it.
 HRESULT draw_into(IUnknown *to, const media::Frame &f, const NormalizedRect *from, const RECT *where, const DWORD *border);
 // Everything that a sample has, in one piece.

@@ -30,10 +30,28 @@ public:
     HRESULT GetObject(IUnknown **out) override { return lend(out, object, MF_E_NOT_FOUND); }
     HRESULT GetUserData(Out<uintptr_t> u) override { if (!u) return E_POINTER; *u = user; return S_OK; }
     HRESULT SetUserData(uintptr_t u) override { user = u; return S_OK; }
-    static HRESULT place(const GUID *type, const PropValue *v, Time &t) { if (!type || !v || v->vt == VT_EMPTY) return S_OK; if (!(*type == GUID_NULL)) return MF_E_UNSUPPORTED_TIME_FORMAT; if ((v->vt != VT_I8 && v->vt != VT_UI8) || v->i64 < 0) return E_INVALIDARG; t = v->i64; return S_OK; }
+    static HRESULT place(const GUID *type, const PropValue *v, Time &t) {
+        if (!type != !v) return E_INVALIDARG;
+        if (!type) return S_OK;
+        if (!(*type == GUID_NULL)) return MF_E_UNSUPPORTED_TIME_FORMAT;
+        if (v->vt == VT_EMPTY) { t = 0; return S_OK; }
+        if (v->vt != VT_I8 && v->vt != VT_UI8) return E_INVALIDARG;
+        t = v->i64;
+        return t < 0 ? MF_E_OUT_OF_RANGE : S_OK;
+    }
     static void give(GUID *type, Out<PropValue> v, Time t) { if (type) *type = GUID_NULL; if (v) { *v = {}; if (t) { v->vt = VT_I8; v->i64 = t; } } }
     HRESULT GetStartStopPosition(GUID *a, Out<PropValue> start, GUID *b, Out<PropValue> stop) override { std::lock_guard hold(lock); give(a, start, from); give(b, stop, to); return S_OK; }
-    HRESULT SetStartStopPosition(const GUID *a, const PropValue *start, const GUID *b, const PropValue *stop) override { std::lock_guard hold(lock); HRESULT r = place(a, start, from); return failed(r) ? r : place(b, stop, to); }
+    HRESULT SetStartStopPosition(const GUID *a, const PropValue *start, const GUID *b, const PropValue *stop) override { 
+        std::lock_guard hold(lock);
+        Time f = from, t = to;
+        HRESULT r = place(a, start, f);
+        if (!failed(r)) r = place(b, stop, t);
+        if (failed(r)) return r;
+        if ((feed->duration && std::max(f, t) > feed->duration) || (t && t < f)) return MF_E_OUT_OF_RANGE;
+        from = f;                                       // for the next SetMediaItem
+        to = t;
+        return S_OK;
+    }
     HRESULT HasVideo(BOOL *has, BOOL *on) override { if (has) *has = video >= 0; if (on) *on = video >= 0 && video_on; return S_OK; }
     HRESULT HasAudio(BOOL *has, BOOL *on) override { if (has) *has = sound >= 0; if (on) *on = sound >= 0 && sound_on; return S_OK; }
     HRESULT IsProtected(BOOL *is) override { if (!is) return E_POINTER; *is = 0; return S_OK; }
@@ -218,6 +236,7 @@ public:
             sounds();
             player = std::make_shared<Player>(i->feed, lines, s, [this, mine_](Player::What w, HRESULT e) { if (!hold_on()) return; bool on; { std::lock_guard inside(lock); on = mine_ == round; } if (on) heard(w, e); Release(); });
             player->rate(static_cast<double>(speed));
+            player->part(i->from, i->to);
             if (i->from) player->seek(i->from);
             item = i;
             state = STOPPED;

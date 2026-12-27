@@ -366,11 +366,12 @@ static HRESULT MFCreateSourceReaderFromURL(mbi::wide url, IMFAttributes *a, IMFS
 }
 
 class ReadWrite final : public Object<IMFReadWriteClassFactory> {
-    static HRESULT answer_with(HRESULT r, IMFSourceReader *made, const GUID &iid, mbi::any out) { return failed(r) ? r : answer(made, iid, out); }
+    template <class T> static HRESULT answer_with(HRESULT r, T *made, const GUID &iid, mbi::any out) { return failed(r) ? r : answer(made, iid, out); }
 public:
     HRESULT CreateInstanceFromURL(const GUID &id, mbi::wide url, IMFAttributes *a, const GUID &iid, mbi::any out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
+        if (id == CLSID_MFSinkWriter) { IMFSinkWriter *w = nullptr; return answer_with(make_writer(url, nullptr, a, &w), w, iid, out); }
         if (!(id == CLSID_MFSourceReader)) return CLASS_E_CLASSNOTAVAILABLE;
         IMFSourceReader *r = nullptr;
         return answer_with(MFCreateSourceReaderFromURL(url, a, &r), r, iid, out);
@@ -378,6 +379,8 @@ public:
     HRESULT CreateInstanceFromObject(const GUID &id, IUnknown *object, IMFAttributes *a, const GUID &iid, mbi::any out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
+        // Partial: a sink writer can't have a media sink of the program's.
+        if (id == CLSID_MFSinkWriter) { auto s = query<IMFByteStream>(object); IMFSinkWriter *w = nullptr; return s ? answer_with(make_writer({ nullptr }, s.get(), a, &w), w, iid, out) : E_NOTIMPL; }
         if (!(id == CLSID_MFSourceReader)) return CLASS_E_CLASSNOTAVAILABLE;
         IMFSourceReader *r = nullptr;
         if (auto s = query<IMFByteStream>(object)) return answer_with(MFCreateSourceReaderFromByteStream(s.get(), a, &r), r, iid, out);
@@ -385,7 +388,4 @@ public:
     }
 };
 HRESULT make_read_write(const GUID &iid, mbi::any out) { return answer(static_cast<IMFReadWriteClassFactory *>(new ReadWrite), iid, out); }
-// Nothing writes media files here, see docs/specification.md.
-static HRESULT MFCreateSinkWriterFromURL(mbi::wide, IUnknown *, IMFAttributes *, mbi::any out) { if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL; }
-static HRESULT MFCreateSinkWriterFromMediaSink(IUnknown *, IMFAttributes *, mbi::any out) { if (!out) return E_POINTER; *out = nullptr; return E_NOTIMPL; }
-extern const std::vector<mbi_export> reader_exports = { MBI_EXPORT(MFCreateSinkWriterFromURL, MFCreateSinkWriterFromURL), MBI_EXPORT(MFCreateSinkWriterFromMediaSink, MFCreateSinkWriterFromMediaSink), MBI_EXPORT(MFCreateSourceReaderFromMediaSource, MFCreateSourceReaderFromMediaSource), MBI_EXPORT(MFCreateSourceReaderFromByteStream, MFCreateSourceReaderFromByteStream), MBI_EXPORT(MFCreateSourceReaderFromURL, MFCreateSourceReaderFromURL) };
+extern const std::vector<mbi_export> reader_exports = { MBI_EXPORT(MFCreateSourceReaderFromMediaSource, MFCreateSourceReaderFromMediaSource), MBI_EXPORT(MFCreateSourceReaderFromByteStream, MFCreateSourceReaderFromByteStream), MBI_EXPORT(MFCreateSourceReaderFromURL, MFCreateSourceReaderFromURL) };

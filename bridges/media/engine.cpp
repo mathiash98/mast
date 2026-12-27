@@ -74,7 +74,7 @@ class Engine final : public Object<IMFMediaEngineEx> {
     std::shared_ptr<Speaker> speaker;
     Look look;
     std::vector<int> chosen;                            // the program's choice of streams, if it has made one
-    uint64_t round = 0;
+    uint64_t round = 0, beat = 0;                       // which file, and which chain of TIMEUPDATEs
     uint16_t network = 0, ready = 0;
     bool only_sound, gone = false, paused = true, autoplay = false, loop = false, muted = false, seeking = false, over = false, timing = true;
     double volume = 1, balance = 0, usual = 1, speed = 1, marker = NAN;
@@ -96,7 +96,7 @@ class Engine final : public Object<IMFMediaEngineEx> {
     void drop() {
         std::shared_ptr<Player> old;
         std::shared_ptr<Speaker> quiet;
-        { std::lock_guard hold(lock); std::swap(old, player); std::swap(quiet, speaker); round++; ready = 0; look = {}; over = seeking = false; }
+        { std::lock_guard hold(lock); std::swap(old, player); std::swap(quiet, speaker); round++; beat++; ready = 0; look = {}; over = seeking = false; }
         if (screen) screen->clear();
         if (keeper) { std::lock_guard hold(keeper->lock); keeper->last = nullptr; keeper->fresh = false; }
     }
@@ -160,7 +160,7 @@ class Engine final : public Object<IMFMediaEngineEx> {
     void news(Player::What w, HRESULT e) {
         bool again = false;
         switch (w) {
-            case Player::STARTED: tell(PLAYING); { std::lock_guard hold(lock); clock(round); } break;
+            case Player::STARTED: tell(PLAYING); { std::lock_guard hold(lock); clock(++beat); } break;
             case Player::PAUSED: tell(FRAMESTEPCOMPLETED); break;
             case Player::STOPPED: break;
             case Player::SEEKED: { std::lock_guard hold(lock); seeking = false; } tell(SEEKED); tell(TIMEUPDATE); break;
@@ -177,12 +177,12 @@ class Engine final : public Object<IMFMediaEngineEx> {
             case Player::FAILED: fail(3, e); break;
         }
     }
-    // The time, four times a second; under the lock.
+    // The time, four times a second; under the lock. The last that was begun goes on alone: each loop and each jump begins one.
     void clock(uint64_t of) {
         on(worker, [this, of] {
             auto p = now();
             bool mark = false;
-            { std::lock_guard hold(lock); if (of != round || gone || !p || !p->playing()) return; if (!timing) return; if (!std::isnan(marker) && static_cast<double>(p->now()) / SECOND >= marker) { mark = true; marker = NAN; } }
+            { std::lock_guard hold(lock); if (of != beat || gone || !p || !p->playing()) return; if (!timing) return; if (!std::isnan(marker) && static_cast<double>(p->now()) / SECOND >= marker) { mark = true; marker = NAN; } }
             if (mark) tell(MARKER);
             tell(TIMEUPDATE);
             std::lock_guard hold(lock);
@@ -373,7 +373,7 @@ public:
     HRESULT SetAudioEndpointRole(UINT) override { return S_OK; }
     HRESULT GetRealTimeMode(BOOL *on) override { if (!on) return E_POINTER; *on = (flags & 8) != 0; return S_OK; }
     HRESULT SetRealTimeMode(BOOL) override { return S_OK; }
-    HRESULT EnableTimeUpdateTimer(BOOL on) override { std::lock_guard hold(lock); timing = on; if (on && player && player->playing()) clock(round); return S_OK; }
+    HRESULT EnableTimeUpdateTimer(BOOL on) override { std::lock_guard hold(lock); timing = on; if (on && player && player->playing()) clock(++beat); return S_OK; }
 };
 
 class EngineFactory final : public Object<IMFMediaEngineClassFactory> {

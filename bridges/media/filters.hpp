@@ -318,3 +318,11 @@ public:
     HRESULT IsUsingDefaultDestination() override { return with([&](Showing &s) { return s.window->screen->fills() ? S_OK : S_FALSE; }); }
     HRESULT GetPreferredAspectRatio(LONG *x, LONG *y) override { return GetVideoSize(x, y); }
 };
+
+// Of any filter, the program's too, see graph.cpp.
+bool is_out(IPin *p);
+Ref<IPin> peer_of(IPin *p);
+std::vector<Ref<IPin>> pins_of(IBaseFilter *f, bool out);
+Ref<IBaseFilter> filter_of(IPin *p);
+HRESULT make_graph(const GUID &iid, mbi::any out);
+HRESULT make_capture_builder(const GUID &iid, mbi::any out);

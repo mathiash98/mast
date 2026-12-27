@@ -67,5 +67,5 @@ template <class I, const IID *id> struct Own : I {
 HWND a_window(int width, int height);
 void pump(DWORD ms);
 Color pixel(HWND w, int x, int y);
-void session_part(), grab_part(), sink_part(), texture_part(), engine_part(), play_part(), graph_part(), windowless_part(), grabber_part(), custom_part(), devices_part(), show_sound_part(), play_sound_part();
+void write_part(), session_part(), grab_part(), sink_part(), texture_part(), engine_part(), play_part(), graph_part(), windowless_part(), grabber_part(), custom_part(), capture_part(), dxcore_part(), devices_part(), show_sound_part(), moved_sound_part(), play_sound_part();
 IMFMediaType *type_of(REFGUID major, REFGUID sub);

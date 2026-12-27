@@ -4458,7 +4458,6 @@ pub fn d3dkmt_D3DKMTSignalSynchronizationObject(t: u64, a0: u64) -> u64 { let s 
 pub fn d3dkmt_D3DKMTSignalSynchronizationObject2(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTSignalSynchronizationObject2(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTWaitForSynchronizationObject(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTWaitForSynchronizationObject(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTWaitForSynchronizationObject2(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTWaitForSynchronizationObject2(&s, a0); finish(&s, m, r) }
-pub fn d3dkmt_D3DKMTQueryVideoMemoryInfo(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTQueryVideoMemoryInfo(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTQueryStatistics(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTQueryStatistics(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTCheckVidPnExclusiveOwnership(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTCheckVidPnExclusiveOwnership(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTCheckExclusiveOwnership(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTCheckExclusiveOwnership(&s); finish(&s, m, r) }

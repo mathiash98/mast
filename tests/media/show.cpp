@@ -149,7 +149,31 @@ void devices_part() {
 
 // Whole files, whose sound run.sh measures in what the device was given: by DirectShow, and by MFPlay as the media session
 // and the media engine have the same player.
+// ICaptureGraphBuilder2 as a program uses it that has no camera: to put a graph together that plays a file.
+void capture_part() {
+    ICaptureGraphBuilder2 *b; OK(MAKE(CLSID_CaptureGraphBuilder2, b)); IGraphBuilder *g, *same; IS(b->GetFiltergraph(&g), E_UNEXPECTED); CHECK(!g); IS(b->SetFiltergraph(NULL), E_POINTER);
+    OK(MAKE(CLSID_FilterGraph, g)); OK(b->SetFiltergraph(g)); IS(b->SetFiltergraph(g), E_UNEXPECTED); OK(b->GetFiltergraph(&same)); CHECK(same == g); same->Release();
+    IBaseFilter *from, *grabber, *end, *none; OK(g->AddSourceFilter(L"clip.mp4", L"file", &from)); OK(MAKE(CLSID_SampleGrabber, grabber)); OK(MAKE(NULL_RENDERER, end));
+    ISampleGrabber *s; OK(grabber->QueryInterface(IID_PPV_ARGS(&s))); AM_MEDIA_TYPE t = {}; t.majortype = MEDIATYPE_Video; t.subtype = MEDIASUBTYPE_RGB24; OK(s->SetMediaType(&t));
+    IS(b->RenderStream(NULL, NULL, from, grabber, end), VFW_E_NOT_IN_GRAPH); OK(g->AddFilter(grabber, L"grabber")); OK(g->AddFilter(end, L"end"));
+    IS(b->RenderStream(&PIN_CATEGORY_CAPTURE, &MEDIATYPE_Video, from, grabber, end), E_FAIL);
+    IPin *pin, *in; OK(b->FindPin(grabber, PINDIR_INPUT, NULL, NULL, TRUE, 0, &in)); IS(b->FindPin(grabber, PINDIR_INPUT, NULL, NULL, TRUE, 1, &pin), E_FAIL); CHECK(!pin); IS(b->FindPin(in, PINDIR_OUTPUT, NULL, NULL, FALSE, 0, &pin), E_FAIL);
+    // The pictures through the program's own filters, then the sound to the usual renderer, and then there is nothing left.
+    OK(b->RenderStream(NULL, NULL, from, grabber, end)); IS(b->FindPin(in, PINDIR_INPUT, NULL, NULL, TRUE, 0, &pin), E_FAIL); OK(b->FindPin(in, PINDIR_INPUT, NULL, NULL, FALSE, 0, &pin)); CHECK(pin == in); pin->Release(); in->Release();
+    OK(b->RenderStream(NULL, NULL, from, NULL, NULL)); CHECK(FAILED(b->RenderStream(NULL, NULL, from, NULL, NULL)));
+    OK(g->FindFilterByName(L"DirectSound Renderer", &none)); none->Release();
+    ISampleGrabber *found = NULL; OK(b->FindInterface(NULL, NULL, from, IID_PPV_ARGS(&found))); CHECK(found == s); found->Release(); OK(b->FindInterface(&LOOK_DOWNSTREAM_ONLY, NULL, from, IID_PPV_ARGS(&found))); found->Release();
+    IS(b->FindInterface(&LOOK_UPSTREAM_ONLY, NULL, from, IID_PPV_ARGS(&found)), E_NOINTERFACE); CHECK(!found); OK(b->FindInterface(&LOOK_UPSTREAM_ONLY, NULL, end, IID_PPV_ARGS(&found))); found->Release();
+    IFileSourceFilter *file; OK(b->FindInterface(NULL, NULL, end, IID_PPV_ARGS(&file))); file->Release();
+    IS(b->SetOutputFileName(&MEDIASUBTYPE_Avi, L"out.avi", &none, NULL), E_FAIL); CHECK(!none);
+    IMediaControl *c; IMediaEvent *e; IBasicAudio *a; OK(g->QueryInterface(IID_PPV_ARGS(&c))); OK(g->QueryInterface(IID_PPV_ARGS(&e))); OK(g->QueryInterface(IID_PPV_ARGS(&a))); OK(a->put_Volume(-10000)); OK(s->SetBufferSamples(TRUE)); OK(c->Run()); long code = 0; OK(e->WaitForCompletion(10000, &code)); IS(code, EC_COMPLETE);
+    long size = 0; OK(s->GetCurrentBuffer(&size, NULL)); CHECK(size == 320 * 240 * 3); OK(c->Stop());
+    a->Release(); c->Release(); e->Release(); s->Release(); from->Release(); grabber->Release(); end->Release(); b->Release(); IS(g->Release(), 0);
+}
 void show_sound_part() { IGraphBuilder *g; OK(MAKE(CLSID_FilterGraph, g)); OK(g->RenderFile(L"tone.wav", NULL)); IMediaControl *c; IMediaEvent *e; OK(g->QueryInterface(IID_PPV_ARGS(&c))); OK(g->QueryInterface(IID_PPV_ARGS(&e))); OK(c->Run()); long code; OK(e->WaitForCompletion(8000, &code)); Sleep(300); OK(c->Stop()); c->Release(); e->Release(); IS(g->Release(), 0); }
+// The output changes while a film plays: MAST_AUDIO_DEVICES names the file of them.
+static DWORD WINAPI another_output(void *) { Sleep(300); HANDLE f = CreateFileA("devices.new", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n; WriteFile(f, "2 48000 2\n", 10, &n, NULL); CloseHandle(f); CHECK(MoveFileExA("devices.new", "devices", MOVEFILE_REPLACE_EXISTING)); return 0; }
+void moved_sound_part() { HANDLE t = CreateThread(NULL, 0, another_output, NULL, 0, NULL); show_sound_part(); WaitForSingleObject(t, 1000); CloseHandle(t); }
 void play_sound_part() {
     typedef HRESULT (WINAPI *Create)(const WCHAR *, BOOL, DWORD, IUnknown *, HWND, IUnknown **); Create create = (Create)GetProcAddress(LoadLibraryW(L"mfplay.dll"), "MFPCreateMediaPlayer"); IUnknown *p = NULL; OK(create(L"clip.mp4", TRUE, 0, NULL, NULL, &p)); pump(4000); p->Release();
 }

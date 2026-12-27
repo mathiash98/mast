@@ -32,9 +32,11 @@ play() { # NAME [HZ LEVEL SECONDS]
   if MAST_AUDIO_FILE="$out/$name.wav" timeout 90 "$mast" run "$program" "$name" 2>&1 | tee "$out/$name.txt" && grep -q "^$name: done, 0 failed" "$out/$name.txt" && { [ $# = 0 ] || python3 "$root/tests/audio/check.py" "$out/$name.wav" "$@"; }; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
 }
 play layout
-for part in reader hevc sound files async streams platform sources decoders converters registered; do play $part; done
+for part in reader hevc sound files async streams platform sources decoders converters registered write; do play $part; done
 for part in session grab sink engine texture play; do play $part; done
-for part in graph windowless grabber custom devices; do play $part; done
+for part in graph windowless grabber capture custom devices dxcore; do play $part; done
 play show-sound 440 0.25 2
+printf '1 48000 2\n' > devices
+MAST_AUDIO_DEVICES=$out/devices play moved-sound 440 0 2 5
 play play-sound 440 0.25 3 30
 [ "$failed" = 0 ] && echo "media: passed" || { echo "media: $failed failed"; exit 1; }
