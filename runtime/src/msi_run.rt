@@ -50,6 +50,8 @@ pub const X_REFS: u64 = 168;
 /// The progress: what is to be done, what is done, and what a line of action data adds.
 pub const X_TOTAL: u64 = 176;
 pub const X_DONE: u64 = 184;
+/// The cabinets that are open, a list of `msi_script`.
+pub const X_CABINETS: u64 = 224;
 const X_SIZE: u64 = 256;
 const BUCKETS: u64 = 1024;
 
