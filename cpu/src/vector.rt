@@ -679,8 +679,10 @@ fn enter_mmx(cpu: Cpu) {
 fn reset_top(cpu: Cpu) { cpu.set(X87_STATUS, cpu.get(X87_STATUS) & !0x3800); }
 
 fn mmx_source(cpu: Cpu, insn: &Insn) -> Result<u64, Stop> {
-    if insn.direct { Ok(mm(cpu, insn.rm)) } else { read(cpu, insn.address, 3) }
+    if insn.direct { Ok(mm(cpu, insn.rm)) } else { read(cpu, insn.address, mmx_size(insn)) }
 }
+/// Of what size the memory is: 4 bytes for PUNPCKLBW, PUNPCKLWD and PUNPCKLDQ, whose operand is mm/m32 (SDM 2), and else 8.
+pub fn mmx_size(insn: &Insn) -> u64 { if insn.op == ops::UNPCK && insn.sub == 0 { 2 } else { 3 } }
 
 /// The MMX forms, after `X86/Insn/Simd/MmxOperand` and `MmxMove`. Each does what its SSE form does to the low
 /// 64 bits, but for those that take halves or pairs.

@@ -1345,8 +1345,9 @@ pub fn mmx(t: &mut T, insn: &Insn) -> bool {
     if insn.direct { load(t, insn, insn.rm, N); }
     else {
         t.address(insn, true);
-        t.check(insn, 3, READ);
-        t.put(fp_memory(3, true, N, AT, 0));
+        let size = crate::vector::mmx_size(insn);
+        t.check(insn, size, READ);
+        t.put(fp_memory(size, true, N, AT, 0));
     }
     entered(t);
     match insn.op {

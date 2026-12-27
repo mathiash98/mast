@@ -668,6 +668,24 @@ CODE(old_add, "addps %xmm3, %xmm1") CODE(old_load, "movups (" AX "), %xmm1") COD
 CODE(mixed, "vaddps %ymm3, %ymm2, %ymm1\n movaps %xmm2, %xmm1\n vextractf128 $1, %ymm1, %xmm4\n vmovaps %xmm1, %xmm5\n vinsertf128 $1, %xmm4, %ymm5, %ymm6")
 
 static int refuses(void (*code)(void), DWORD what) { LONG had = faults; go(code); return faults == had + 1 && fault_code == what && kept(-1, -1) && FLAGS(out.flags) == FLAGS(in.flags); }
+// MMX's unpacks of the low halves take 4 bytes of memory, and those of the high ones 8 (SDM 2, PUNPCKLBW: mm, mm/m32).
+#define UNPACKS(name) static u64 name(u64 a, const u8 *at) { u64 r; __asm__ volatile("movq %1, %%mm0\n " #name " (%2), %%mm0\n movq %%mm0, %0\n emms" : "=m"(r) : "m"(a), "r"(at) : "mm0", "memory"); return r; }
+UNPACKS(punpcklbw) UNPACKS(punpcklwd) UNPACKS(punpckldq) UNPACKS(punpckhbw)
+static void unpacks(void) {
+    fill(page + 4088, 8);
+    const u32 m = get4(page + 4092);
+    const u64 a = 0x1122334455667788, h = get8(page + 4088);
+    u64 bytes = 0, words = 0, high = 0;
+    for (int i = 0; i < 4; i++) {
+        bytes |= (a >> 8 * i & 0xFF) << 16 * i | (u64)(m >> 8 * i & 0xFF) << (16 * i + 8);
+        high |= (a >> (8 * i + 32) & 0xFF) << 16 * i | (h >> (8 * i + 32) & 0xFF) << (16 * i + 8);
+    }
+    for (int i = 0; i < 2; i++) words |= (a >> 16 * i & 0xFFFF) << 32 * i | (u64)(m >> 16 * i & 0xFFFF) << (32 * i + 16);
+    CHECK(punpcklbw(a, page + 4092) == bytes);
+    CHECK(punpcklwd(a, page + 4092) == words);
+    CHECK(punpckldq(a, page + 4092) == ((u64)m << 32 | (u32)a));
+    CHECK(punpckhbw(a, page + 4088) == high);
+}
 static void moves(void) {
     static void (*const stores[])(void) = {store_ups, store_aps, store_dqu, store_dqa, store_upd, store_nt, store_ntdq};
     for (int k = 0; k < 7; k++) for (int n = 0; n < 20; n++) {
@@ -1032,7 +1050,7 @@ int main(int argc, char **argv) {
     int before = failed;
     if (argc <= 2) {
         CHECK(entries > 1500);
-        moves(); masked(); gathers(); bits(); encodings(); features(); threads(); exceptions();
+        moves(); unpacks(); masked(); gathers(); bits(); encodings(); features(); threads(); exceptions();
     }
     printf("avx: %d forms, %d checks, %d failed (%d of the forms)\n", entries, checks, failed, before);
     return failed != 0;
