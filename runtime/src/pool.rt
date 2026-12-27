@@ -294,8 +294,7 @@ fn finished<S: Sys>(s: &S, item: u64) {
     if peek(item + CLOSED) == 0 || peek(item + WAITER) != 0 || peek(item + HOLDERS) != 0 { return; }
     if peek(item + DONE_EVENT) != 0 {
         let event = peek(item + DONE_EVENT);
-        poke(event + object::SIGNAL, 1);
-        sync::signal(s, event);
+        sync::set(s, event);
         object::release(s, event);
     }
     if peek(item + OBJECT) != 0 { object::release(s, peek(item + OBJECT)); }

@@ -108,9 +108,7 @@ pub fn post_front<S: Sys>(s: &S, q: u64, window: u64, message: u64, w: u64, l: u
     wake_queue(s, q);
 }
 pub fn wake_queue<S: Sys>(s: &S, q: u64) {
-    let e = peek(q + Q_EVENT);
-    poke(e + crate::object::SIGNAL, 1);
-    crate::sync::signal(s, e);
+    crate::sync::set(s, peek(q + Q_EVENT));
 }
 /// The first message in the queue that the filter takes: a window, or 0 for any, and a range of messages, or
 /// 0 and 0 for all. It is taken out if `remove`.
@@ -302,7 +300,7 @@ fn message_wait<S: Sys>(s: &S, q: u64, list: u64, count: u64, time: u64, mask: u
         let there = kinds(s) & mask != 0;
         if there && !all { return Ok(count); }
         crate::window::present(s);
-        poke(e + crate::object::SIGNAL, if there { 1 } else { 0 });
+        if there { crate::sync::set(s, e); } else { crate::sync::reset(s, e); }
         let gone = s.ticks() - start;
         let left = if forever { limit } else if gone < limit { limit - gone } else { 0 };
         // The caret blinks as its window looks for messages.

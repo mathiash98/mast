@@ -548,12 +548,9 @@ pub fn NtCreateEvent<S: Sys>(s: &S, out: u64, _access: u64, attributes: u64, kin
 }
 pub fn set_event<S: Sys>(s: &S, handle: u64, value: u64, old: u64) -> Answer {
     let o = match object::get(s, handle, EVENT) { Ok(o) => o, Err(e) => return Ok(e) };
-    crate::shared_object::begin(s, o, true);
-    let was = peek(o + object::SIGNAL);
-    poke(o + object::SIGNAL, value);
-    crate::shared_object::end(s, o);
+    if old != 0 { s.span(old, 4, WRITE)?; }
+    let was = if value != 0 { sync::set(s, o) } else { sync::reset(s, o) };
     s.want32(old, was)?;
-    if value != 0 { sync::signal(s, o); }
     Ok(SUCCESS)
 }
 pub fn NtSetEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer { set_event(s, handle, 1, old) }

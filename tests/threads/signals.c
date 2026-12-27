@@ -354,7 +354,7 @@ int main(int argc, char **argv) {
     if (argc == 3) return part(argv[1], argv[2]);
     const char *only = argc > 1 ? argv[1] : "";
 #define PART(f) if (!*only || !strcmp(only, #f)) f()
-    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers); PART(twice); PART(looked_at);
+    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers); PART(twice); PART(across); PART(looked_at);
     printf("signals: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

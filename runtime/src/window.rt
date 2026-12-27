@@ -1108,7 +1108,7 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
         serve_sent(s, own)?;
         if peek(m + SM_DONE) != 0 { break; }
         let oe = peek(own + crate::user::Q_EVENT);
-        if peek(own + crate::user::Q_SENT) == 0 { poke(oe + crate::object::SIGNAL, 0); }
+        if peek(own + crate::user::Q_SENT) == 0 { crate::sync::reset(s, oe); }
         poke(list, e);
         poke(list + 8, oe);
         let now = s.ticks();
@@ -1189,9 +1189,7 @@ pub fn serve_sent<S: Sys>(s: &S, q: u64) -> Result<(), Fault> {
         if peek(m + SM_ABANDONED) != 0 { give_back(m); continue; }
         poke(m + SM_RESULT, r);
         poke(m + SM_DONE, 1);
-        let e = peek(m + SM_EVENT);
-        poke(e + crate::object::SIGNAL, 1);
-        crate::sync::signal(s, e);
+        crate::sync::set(s, peek(m + SM_EVENT));
     }
 }
 
@@ -2926,7 +2924,7 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
         present(s);
         if !wait { return Ok(false); }
         let e = peek(q + crate::user::Q_EVENT);
-        poke(e + crate::object::SIGNAL, 0);
+        crate::sync::reset(s, e);
         let limit = crate::timers::wait_limit(s);
         let _ = crate::sync::wait(s, crate::sync::one(s, e), 1, false, limit, true)?;
     }
@@ -3133,7 +3131,7 @@ pub fn WaitMessage<S: Sys>(s: &S) -> Answer {
     if peek(q + crate::user::Q_HEAD) != 0 || crate::paint::needs_paint(s, 0) != 0 { return Ok(1); }
     present(s);
     let e = peek(q + crate::user::Q_EVENT);
-    poke(e + crate::object::SIGNAL, 0);
+    crate::sync::reset(s, e);
     let _ = crate::sync::wait(s, crate::sync::one(s, e), 1, false, crate::timers::wait_limit(s), false)?;
     Ok(1)
 }

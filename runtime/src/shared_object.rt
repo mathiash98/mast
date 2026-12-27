@@ -35,6 +35,8 @@ const P_OWNER: u64 = 32;
 /// The host's process id of the mutex's owner.
 const P_OWNER_PROCESS: u64 = 40;
 const P_ORPHANED: u64 = 48;
+/// How often an event that stays set was set, see `times_set`.
+const P_SETS: u64 = 64;
 const OBJECT_MAGIC: u64 = 0x4A424F5453414D; // "MASTOBJ"
 const SHARED_SIZE: u64 = 4096;
 
@@ -214,6 +216,12 @@ fn detach<S: Sys>(s: &S, o: u64) {
     give_back(peek(o + O_HOST_NAME));
     poke(o + O_PAGE, 0);
 }
+
+/// How often an event that stays set was set by any process. A thread that waits sees by this that another process set the event,
+/// though that one reset it before the thread looked. Read without the page's lock: it only grows.
+pub fn times_set(o: u64) -> u64 { if shared(o) && peek(o + TYPE) == EVENT && peek(o + LIMIT) != 0 { peek(peek(o + O_PAGE) + P_SETS) } else { 0 } }
+/// The event is being set, with the page's lock held.
+pub fn was_set(o: u64) { if shared(o) && peek(o + LIMIT) != 0 { let at = peek(o + O_PAGE) + P_SETS; poke(at, peek(at) + 1); } }
 
 /// Whether a wait for these objects has one that another process may change, so that it looks again in a while.
 pub fn any_shared(list: u64, count: u64) -> bool {

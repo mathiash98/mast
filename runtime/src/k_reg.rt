@@ -528,8 +528,7 @@ pub fn changed<S: Sys>(s: &S, key: u64, kind: u64) {
         }
         if hit {
             let o = peek(w + W_EVENT);
-            poke(o + object::SIGNAL, 1);
-            crate::sync::signal(s, o);
+            crate::sync::set(s, o);
             object::release(s, o);
             if link == 0 { s.set_p(REGISTRY_WATCHES, next); } else { poke(link + W_NEXT, next); }
             crate::own::give_back(w);
