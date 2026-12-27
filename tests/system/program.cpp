@@ -1523,6 +1523,18 @@ static void small() {
         CHECK(n >= 2 && items[0] == 0 && items[2 * n] == 5 && items[2 * (n - 1)] == 3);
         IS(items[2 * (n - 1) + 1] >> 10 & 1, 1);
         IS(items[2 * (n - 1) + 1] >> 16 & 31, 1);
+        // A number in it runs from left to right, and so has an item and a level of its own.
+        struct { const WCHAR *text; WORD base; const char *want; } texts[] = {
+            { L"\x05D0\x05D1 12 (x)", 0, "0:1 3:2 5:0" }, { L"\x05D0\x05D1 12 \x05D2", 1, "0:1 3:2 5:1" }, { L"\x0627 1,2", 0, "0:1 2:2" }, { L"\x05D0 $1.50-", 0, "0:1 2:2 7:0" }, { L"a \x05D0, b", 0, "0:0 2:1 3:0" },
+            { L"a 12 \x05D0", 0, "0:0 5:1" }, { L"ab 12", 1, "0:2" }, { L"\x05D0 (\x05D1) \x05D2", 0, "0:1" }, { L"\x05D0\x05B0 \x0661\x0662", 1, "0:1 3:2" }, { L" .", 0, "0:0" }, { L" .", 1, "0:1" },
+        };
+        for (auto &v : texts) {
+            DWORD more[32] = {}; int count = 0, length = wcslen(v.text); std::string got;
+            DWORD control = 0; IS(pScriptItemize(v.text, length, 8, &control, &v.base, more, &count), S_OK);
+            for (int k = 0; k < count; k++) { char one[32]; snprintf(one, sizeof one, "%s%lu:%lu", k ? " " : "", more[2 * k], more[2 * k + 1] >> 16 & 31); got += one; IS(more[2 * k + 1] >> 10 & 1, more[2 * k + 1] >> 16 & 1); }
+            IS(more[2 * count], length);
+            if (got != v.want) { printf("  line %d: the items are %s, not %s\n", __LINE__, got.c_str(), v.want); failures++; }
+        }
         IS(pScriptItemize(w, 5, 1, NULL, NULL, items, &n), E_INVALIDARG);
         IS(pScriptItemize(w, 5, 2, NULL, NULL, items, &n), E_OUTOFMEMORY);
         IS(pScriptItemize(w, 2, 8, NULL, NULL, items, &n), S_OK);
