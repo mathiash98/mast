@@ -98,7 +98,6 @@ public:
 
 class MidiOut {
 public:
-    Synth synth;                        // the last to be made is the first to go: its thread uses what is below
     std::mutex lock;
     Teller teller;
     bool stream = false, paused = true;
@@ -108,6 +107,7 @@ public:
     DWORD division = 96, tempo = 500000;
     double wait = 0, ticks = 0, ms = 0; // to the next event in microseconds; and where the stream is
     bool counted = false;               // the next event's delta is in `wait`
+    Synth synth;                        // the last to be made is the first to go: its thread uses what is above
     void turn(uint32_t us) {
         std::vector<std::pair<Header, DWORD>> tell;      // finished blocks, and callbacks at a place of one
         {
@@ -321,13 +321,13 @@ bool read_midi(const std::string &path, std::vector<Event> &out) {
     return !out.empty();
 }
 class MidiFile final : public Playing {
-    Synth synth;
     std::mutex lock;
     std::vector<Event> events;
     size_t next = 0;
     double ms = 0, end = 0, from = 0, speed = 1;
     bool on = false, held = false, again = false;
     std::function<void()> ended;
+    Synth synth;                        // the last to be made is the first to go: its thread uses what is above
     void turn(uint32_t us) {
         std::function<void()> tell;
         {
