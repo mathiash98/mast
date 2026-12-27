@@ -641,8 +641,7 @@ pub fn room<S: Sys>(s: &S, size: u64) -> u64 {
     }
     let used = s.t(UI_ROOM_USED);
     let size = (size + 15) & !15;
-    // Past its end, memory of its own that isn't given back: rare, and better than failing.
-    if used + size > ROOM_SIZE { return crate::heap::allocate(s, s.p(HEAP), size, true); }
+    if used + size > ROOM_SIZE { return room_beside(s, size); }
     s.set_t(UI_ROOM_USED, used + size);
     fill(base + used, 0, size);
     base + used
@@ -652,15 +651,42 @@ pub fn room_low<S: Sys>(s: &S, size: u64) -> u64 {
     if !s.narrow() { return room(s, size); }
     const LOW_SIZE: u64 = 0x20000;
     if s.t(LOW_ROOM) == 0 { s.set_t(LOW_ROOM, crate::heap::allocate(s, s.p(HEAP), LOW_SIZE, true)); }
-    let used = s.t(LOW_ROOM_USED);
+    let used = s.t(LOW_ROOM_USED) & (BESIDE - 1);
     let size = (size + 15) & !15;
-    if used + size > LOW_SIZE { return crate::heap::allocate(s, s.p(HEAP), size, true); }
-    s.set_t(LOW_ROOM_USED, used + size);
+    if used + size > LOW_SIZE { return room_beside(s, size); }
+    s.set_t(LOW_ROOM_USED, s.t(LOW_ROOM_USED) + size);
     fill(s.t(LOW_ROOM) + used, 0, size);
     s.t(LOW_ROOM) + used
 }
+/// LOW_ROOM_USED counts in units of this how many pieces of memory the thread has beside its room, up to 4095.
+const BESIDE: u64 = 1 << 20;
+/// What doesn't fit has memory of its own, which goes with the rest at `room_back`: a list of it is in the thread's queue.
+#[inline(never)]
+fn room_beside<S: Sys>(s: &S, size: u64) -> u64 {
+    let at = crate::heap::allocate(s, s.p(HEAP), size, true);
+    if at == 0 || s.t(LOW_ROOM_USED) >> 20 == 4095 { return at; }
+    let q = queue_of(s.thread());
+    let e = keep(16);
+    poke(e, peek(q + crate::user::Q_BESIDE));
+    poke(e + 8, at);
+    poke(q + crate::user::Q_BESIDE, e);
+    s.set_t(LOW_ROOM_USED, s.t(LOW_ROOM_USED) + BESIDE);
+    at
+}
 pub fn room_mark<S: Sys>(s: &S) -> u64 { s.t(UI_ROOM_USED) | s.t(LOW_ROOM_USED) << 32 }
-pub fn room_back<S: Sys>(s: &S, mark: u64) { s.set_t(UI_ROOM_USED, mark & 0xFFFFFFFF); s.set_t(LOW_ROOM_USED, mark >> 32); }
+pub fn room_back<S: Sys>(s: &S, mark: u64) {
+    let mut beside = s.t(LOW_ROOM_USED) >> 20;
+    while beside > mark >> 52 {
+        let q = queue_of(s.thread());
+        let e = peek(q + crate::user::Q_BESIDE);
+        poke(q + crate::user::Q_BESIDE, peek(e));
+        crate::heap::free(s, s.p(HEAP), peek(e + 8));
+        give_back(e);
+        beside -= 1;
+    }
+    s.set_t(UI_ROOM_USED, mark & 0xFFFFFFFF);
+    s.set_t(LOW_ROOM_USED, mark >> 32);
+}
 /// Text into the guest's memory, ended by a zero: UTF-16, or the ANSI code page's if `narrow`.
 pub fn room_text<S: Sys>(s: &S, w: Wide, narrow: bool) -> u64 {
     if narrow {
@@ -1010,11 +1036,16 @@ fn narrow_class_of<S: Sys>(s: &S, w: u64) -> u64 {
 }
 fn class_named(c: u64) -> u64 { crate::narrow::class_number(Wide { at: peek(c + C_NAME), count: peek(c + C_NAME_COUNT) }) }
 pub fn narrow_class<S: Sys>(s: &S, h: u64) -> u64 { let w = record(s, h); if w == 0 { 0 } else { narrow_class_of(s, w) } }
+const WM_SETTINGCHANGE: u64 = 0x1A;
+const EM_GETLINE: u64 = 0xC4;
+const LB_DIR: u64 = 0x18D;
+const LB_ADDFILE: u64 = 0x196;
+const CB_DIR: u64 = 0x145;
 fn converts(message: u64) -> bool {
     let m = message & 0xFFFFFFFF;
-    m == WM_SETTEXT || m == WM_GETTEXT || m == WM_CHAR || m == WM_SYSCHAR || m == WM_DEADCHAR || m == WM_NCCREATE || m == WM_CREATE
+    m == WM_SETTEXT || m == WM_GETTEXT || m == WM_SETTINGCHANGE || m == WM_CHAR || m == WM_SYSCHAR || m == WM_DEADCHAR || m == WM_NCCREATE || m == WM_CREATE
         || m == 0xC2 || m == 0x180 || m == 0x181 || m == 0x18F || m == 0x1A2 || m == 0x18C || m == 0x189
-        || m == 0x143 || m == 0x14A || m == 0x14C || m == 0x158 || m == 0x14D || m == 0x148
+        || m == 0x143 || m == 0x14A || m == 0x14C || m == 0x158 || m == 0x14D || m == 0x148 || m == EM_GETLINE || m == LB_DIR || m == LB_ADDFILE || m == CB_DIR
 }
 /// Whether a list box's or combo box's items are text, which their messages convert.
 fn items_are_text(w: u64, message: u64) -> bool {
@@ -1059,8 +1090,23 @@ fn convert_call<S: Sys>(s: &S, w: u64, h: u64, proc: u64, message: u64, wp: u64,
         // LB_GETTEXT and CB_GETLBTEXT: the buffer is as long as GETTEXTLEN said.
         return give_text(s, lp, text.count * 2 + 2, text, !unicode);
     }
+    if m == EM_GETLINE {
+        // A rich edit control knows which kind its caller wants.
+        if lp == 0 || builtin_proc(s, proc) >= crate::rich::B_RICH10 { return call_direct(s, w, h, proc, message, wp, lp); }
+        // The buffer begins with how many characters it has room for, and gets no zero at the end.
+        let units = s.r16(lp)?;
+        let b = room_low(s, 4 * units + 4);
+        poke16(b, if unicode && units < 0x8000 { 2 * units } else { units });
+        let n = call_direct(s, w, h, proc, message, wp, b)?;
+        if n == 0 || n > 2 * units { return Ok(0); }
+        let (at, got) = if unicode { let (x, _) = crate::text::widen(s, crate::text::ANSI, b, n); (x.at, x.count) } else { let (at, k, _) = crate::text::narrow(s, crate::text::ANSI, Wide { at: b, count: n }, 63); (at, k) };
+        let got = if got > units { units } else { got };
+        s.give(lp, at, if unicode { 2 * got } else { got })?;
+        return Ok(got);
+    }
     // The rest pass text in lParam.
-    if (m >= 0x180 && m < 0x1C0) || (m >= 0x140 && m < 0x170) {
+    if m == LB_DIR || m == LB_ADDFILE || m == CB_DIR {}
+    else if (m >= 0x180 && m < 0x1C0) || (m >= 0x140 && m < 0x170) {
         if !items_are_text(w, m) { return call_direct(s, w, h, proc, message, wp, lp); }
     }
     if lp == 0 { return call_direct(s, w, h, proc, message, wp, lp); }

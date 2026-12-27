@@ -43,7 +43,9 @@ pub const Q_SERVING: u64 = 48;
 /// When the message was made that the thread last took or looked at, and where the pointer was then: two halves.
 pub const Q_TIME: u64 = 56;
 pub const Q_PLACE: u64 = 64;
-const Q_SIZE: u64 = 72;
+/// Memory beside the thread's room, see `window::room_beside`.
+pub const Q_BESIDE: u64 = 72;
+const Q_SIZE: u64 = 80;
 // A message: the next, then MSG's fields.
 const M_NEXT: u64 = 0;
 const M_MSG: u64 = 8;
@@ -67,6 +69,7 @@ pub fn queue_of(thread: u64) -> u64 {
 pub fn drop_queue<S: Sys>(s: &S) {
     let q = peek(s.thread() + MESSAGES);
     if q == 0 { return; }
+    crate::window::room_back(s, 0);
     poke(s.thread() + MESSAGES, 0);
     let mut m = peek(q + Q_HEAD);
     while m != 0 { let next = peek(m + M_NEXT); crate::own::give_back(m); m = next; }
