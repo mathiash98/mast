@@ -843,7 +843,8 @@ pub fn stopped<S: Sys>(s: &S, stop: u64) {
         3 => access(s, s.t(FAULT_AT), s.t(FAULT_KIND)),
         4 => raise(s, ILLEGAL_INSTRUCTION, 0, &[]),
         5 => raise(s, PRIVILEGED_INSTRUCTION, 0, &[]),
-        6 => raise(s, INTEGER_DIVIDE_BY_ZERO, 0, &[]),
+        // The processor has one exception for both, and Windows tells them apart.
+        6 => raise(s, if s.t(FAULT_AT) != 0 { INTEGER_OVERFLOW } else { INTEGER_DIVIDE_BY_ZERO }, 0, &[]),
         7 => { s.set_t(RIP, pc - 1); raise(s, BREAKPOINT, 0, &[0]) }
         8 => { s.set_t(FLAGS, s.t(FLAGS) & !0x100); raise(s, SINGLE_STEP, 0, &[]) }
         16 => raise(s, SINGLE_STEP, 0, &[]),

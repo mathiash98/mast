@@ -16,6 +16,7 @@ pub const ENOUGH: u64 = 2;
 pub const ACCESS: u64 = 3;
 pub const ILLEGAL: u64 = 4;
 pub const PRIVILEGED_CODE: u64 = 5;
+/// A division by zero, or one whose result has no room: then FAULT_AT isn't 0.
 pub const DIVIDE: u64 = 6;
 pub const BREAKPOINT: u64 = 7;
 pub const SINGLE_STEP: u64 = 8;

@@ -30,8 +30,11 @@ __attribute__((noinline)) static int plus(int x) { __asm__ volatile("" : "+r"(x)
 __attribute__((noinline)) static int minus(int x) { __asm__ volatile("" : "+r"(x)); return x - 1; }
 
 
+static DWORD division;
+static void *resume;
 static LONG CALLBACK handler(EXCEPTION_POINTERS *e) {
     CONTEXT *c = e->ContextRecord;
+    if (mode == 5) { division = e->ExceptionRecord->ExceptionCode; c->PC = (WORDS)(ULONG_PTR)resume; return EXCEPTION_CONTINUE_EXECUTION; }
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_SINGLE_STEP) {
         stops++;
         where = e->ExceptionRecord->ExceptionAddress;
@@ -212,6 +215,52 @@ static void own_loader(void) {
     CHECK(back == 2);
 #endif
 }
+// A division by zero is one exception, and one whose quotient has no room another (EXCEPTION_RECORD). The processor has one for both.
+#ifdef _WIN64
+#define SCRATCH "rsi", "r11", "r13"
+#define HERE "lea 1f(%%rip), %%rsi\n mov %%rsi, %0\n "
+#else
+#define SCRATCH "esi"
+#define HERE "movl $1f, %%esi\n movl %%esi, %0\n "
+#endif
+#define DIVIDES(code, how, high, low, ...) do { ULONG_PTR h_ = (ULONG_PTR)(high), l_ = (ULONG_PTR)(low); division = 0; \
+    __asm__ volatile(HERE how "\n 1:" : "=m"(resume), "+d"(h_), "+a"(l_) : __VA_ARGS__ : SCRATCH, "cc", "memory"); \
+    checks++; if (division != (code)) { failed++; printf("  line %d: %s: %lx\n", __LINE__, how, division); } } while (0)
+static unsigned divisors[8] = { 0, 1, 0, 0, 2, 0, 0, 0 };
+static void divisions(void) {
+    const DWORD zero = EXCEPTION_INT_DIVIDE_BY_ZERO, room = EXCEPTION_INT_OVERFLOW;
+    mode = 5;
+    ULONG_PTR four = 4;
+    DIVIDES(0, "div %%ecx", 0, 7, "c"(2));
+    DIVIDES(zero, "div %%ecx", 0, 7, "c"(0));
+    DIVIDES(room, "div %%ecx", 7, 0, "c"(7));
+    DIVIDES(zero, "idiv %%ecx", 0, 7, "c"(0));
+    DIVIDES(room, "idiv %%ecx", -1, (int)0x80000000, "c"(-1));
+    DIVIDES(room, "divw %%cx", 7, 0, "c"(0xFFFF0007));
+    DIVIDES(zero, "divw %%cx", 7, 0, "c"(0xFFFF0000));
+    DIVIDES(room, "divb %%cl", 0, 0x700, "c"(0x007));
+    DIVIDES(zero, "divb %%cl", 0, 0x700, "c"(0x700));
+    DIVIDES(room, "divb %%ch", 0, 0x700, "c"(0x700));
+    DIVIDES(zero, "divb %%ch", 0, 0x700, "c"(0x007));
+    DIVIDES(room, "divl 4(%3)", 7, 0, "c"(divisors));
+    DIVIDES(zero, "divl (%3)", 7, 0, "c"(divisors));
+    DIVIDES(room, "divl -16(%3,%4,8)", 7, 0, "c"(divisors), "D"(four));
+    DIVIDES(zero, "divl 256(%3,%4,8)", 7, 0, "c"(divisors - 70), "D"(four));
+    DIVIDES(room, "divl %3", 7, 0, "m"(divisors[1]));
+    DIVIDES(zero, "divl %3", 7, 0, "m"(divisors[2]));
+#ifdef _WIN64
+    DIVIDES(room, "mov %3, %%r11\n div %%r11", 7ull, 0ull, "c"(5ull));
+    DIVIDES(zero, "xor %%r11d, %%r11d\n div %%r11", 7ull, 0ull);
+    DIVIDES(room, "mov %3, %%r13\n divq 16(%%r13)", 7ull, 0ull, "c"(divisors));
+    // The TEB's address, from the TEB: a segment that adds.
+    DIVIDES(room, "divq %%gs:0x30", ~0ull, 0ull);
+#else
+    DIVIDES(room, "divl %%fs:0x18", ~0u, 0);
+    DIVIDES(zero, ".byte 0xD4, 0", 0, 7);
+#endif
+    // The program goes on, and can divide.
+    CHECK(divisors[4] / divisors[1] == 2);
+}
 int main(void) {
     own_loader();
     setvbuf(stdout, 0, _IONBF, 0);
@@ -279,6 +328,8 @@ int main(void) {
     led();
     services();
 #endif
+
+    divisions();
 
     // The speed, by the clock, CPUID and the registry.
     unsigned a, b, cc, d, text[9] = { 0 };

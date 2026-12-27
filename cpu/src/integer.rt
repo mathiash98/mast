@@ -187,6 +187,7 @@ fn multiply_divide(cpu: Cpu, insn: &Insn) -> Result<(), Stop> {
         return Ok(());
     }
     if b == 0 {
+        cpu.set(FAULT_AT, 0);
         return Err(DIVIDE);
     }
     let high = cpu.part(upper, size, false);
@@ -210,6 +211,7 @@ fn multiply_divide(cpu: Cpu, insn: &Insn) -> Result<(), Stop> {
     let remainder = (dividend % divisor) as u64;
     let most = if !sign { mask(size) as u128 } else if flip { top(size) as u128 } else { top(size).wrapping_sub(1) as u128 };
     if quotient > most {
+        cpu.set(FAULT_AT, 1);
         return Err(DIVIDE);
     }
     let low = quotient as u64;
@@ -736,7 +738,7 @@ fn decimal(cpu: Cpu, insn: &Insn) -> Result<(), Stop> {
         }
         ops::AAM => {
             let by = insn.imm & 0xFF;
-            if by == 0 { return Err(DIVIDE); }
+            if by == 0 { cpu.set(FAULT_AT, 0); return Err(DIVIDE); }
             cpu.set_part(RAX, 1, true, ((al / by) << 8) | (al % by));
             cpu.set_flags(STATUS, result_flags(al % by, 0));
         }

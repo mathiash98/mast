@@ -40,6 +40,7 @@
 #define STOP_ACCESS 3
 #define STOP_ILLEGAL 4
 #define STOP_PRIVILEGED 5
+// CPU_FAULT_AT is 0 if the divisor was, and 1 if the result had no room.
 #define STOP_DIVIDE 6
 #define STOP_BREAKPOINT 7
 #define STOP_SINGLE_STEP 8
