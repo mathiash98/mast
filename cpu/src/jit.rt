@@ -144,7 +144,10 @@ const MADE: u64 = 1040;
 const LOST: u64 = 1048;
 /// Where `translate` keeps the bytes that it makes a block of, see `unchanged`.
 const SEEN_BYTES: u64 = 1056;
-const RECORD: u64 = 1064;
+/// Of pages that have code and data that is written, see `written`; and how many times a block was put in the lists.
+const CALM: u64 = 1064;
+const ENLISTED: u64 = 1072;
+const RECORD: u64 = 1080;
 const KNOWN_PLACES: u64 = 1 << 14;
 const KNOWN_RECORDS: u64 = 1 << 15;
 /// Of a record: the instruction's address, the 16 bytes there, and the instruction.
@@ -163,7 +166,11 @@ const BLOCK_CHAINS: u64 = 16;
 const BLOCK_NEXT: u64 = 24;
 const BLOCK_INNER: u64 = 32;
 const BLOCK_INNER_NODE: u64 = 40;
-const BLOCK_RECORD: u64 = 48;
+/// The guest's bytes that it depends on: from its start to before the address at NEAR, and those that `looked` gives. 0 at NEAR if that isn't
+/// known: then it is all of its pages.
+const BLOCK_LOOKED: u64 = 48;
+const BLOCK_NEAR: u64 = 56;
+const BLOCK_RECORD: u64 = 64;
 const INNER: u64 = 1 << 63;
 const TO_AGAIN: u64 = 1 << 47;
 
@@ -294,8 +301,11 @@ fn make() -> u64 {
     let exits = host::memory(EXIT_TABLE * (MOST_GENERATIONS + 1));
     let words = host::memory(256 << 4);
     let seen = host::memory(LONGEST);
+    let calm = host::memory(CALM_PLACES * CALM_SIZE);
     set(r.wrapping_add(SEEN_BYTES), seen);
-    if failed(seen) || failed(words) || failed(exits) || failed(table) || failed(cache) || failed(chains) || failed(aliases) || failed(log) || failed(index) { set(r.wrapping_add(OFF), 1); return r; }
+    set(r.wrapping_add(CALM), calm);
+    set(r.wrapping_add(ENLISTED), 1);
+    if failed(calm) || failed(seen) || failed(words) || failed(exits) || failed(table) || failed(cache) || failed(chains) || failed(aliases) || failed(log) || failed(index) { set(r.wrapping_add(OFF), 1); return r; }
     set(r.wrapping_add(ALIASES), aliases);
     let mut lane = 0u64;
     while lane < 1024 {
@@ -581,6 +591,7 @@ fn insert(r: u64, rip: u64, code: u64, mine: u64) {
 /// Puts a block in the table, or that the address is the interpreter's. While there is no room, nothing says so: it is
 /// looked at again after the next `collect`.
 fn enlist(r: u64, rip: u64, code: u64) {
+    more(r, ENLISTED);
     if code != get(r.wrapping_add(HERE)) {
         let record = code.wrapping_sub(BLOCK_RECORD);
         insert(r, rip, code, get(record.wrapping_add(BLOCK_NEXT)) >> 32);
@@ -663,7 +674,21 @@ fn readable(cpu: Cpu, rip: u64) -> u64 {
 fn see(cpu: Cpu, rip: u64, to: u64) -> u64 {
     let size = readable(cpu, rip);
     host::copy(to, rip, size);
+    cpu.set(crate::state::NEAR_FROM, rip);
+    cpu.set(crate::state::NEAR_TO, rip);
+    cpu.set(crate::state::LOOKED_FROM, 0xFFFFFFFFFFFFFFFF);
+    cpu.set(crate::state::LOOKED_TO, 0);
     size
+}
+/// Puts into the record what the block just made depends on: the bytes that it was decoded from, and those that told it which flags
+/// nobody sees and which function it can have within it. BLOCK_LOOKED has those that don't follow on its own: 48 bits of the lowest
+/// address, and 16 of how many there are up to after the last.
+fn looked(cpu: Cpu, record: u64) {
+    let (from, to) = (cpu.get(crate::state::LOOKED_FROM), cpu.get(crate::state::LOOKED_TO));
+    let size = to.wrapping_sub(from);
+    if to != 0 && (from >> 47 != 0 || size >> 16 != 0) { return; }
+    set(record.wrapping_add(BLOCK_LOOKED), if to == 0 { 0 } else { from | (size << 48) });
+    set(record.wrapping_add(BLOCK_NEAR), cpu.get(crate::state::NEAR_TO));
 }
 /// Whether the `size` bytes at `rip` are still what `see` copied to `seen`, and so is the function within the block.
 fn unchanged(cpu: Cpu, t: &T, rip: u64, seen: u64, size: u64) -> bool {
@@ -755,6 +780,7 @@ fn put_in(cpu: Cpu, r: u64, bench: u64, end: u64, rip: u64, stop: u64, inner: u6
         set(place.wrapping_add(BLOCK_START), rip);
         set(place.wrapping_add(BLOCK_END), stop);
         finish(r, place, length, inner);
+        looked(cpu, place);
     }
     host::writable(0);
     if !good { return 0; }
@@ -870,6 +896,7 @@ fn finish(r: u64, place: u64, length: u64, inner: u64) {
     let apart = inner != 0 && inner_list(r, inner) != bucket(r, get(place.wrapping_add(BLOCK_START)) >> 12);
     set(place.wrapping_add(BLOCK_INNER_NODE), if apart { new_node(r) } else { 0 });
     set(place.wrapping_add(BLOCK_CHAINS), 0);
+    set(place.wrapping_add(BLOCK_NEAR), 0);
     set(place.wrapping_add(BLOCK_NEXT), size | (new_node(r) << 32));
     set(r.wrapping_add(MADE), get(r.wrapping_add(MADE)).wrapping_add(size));
     set(r.wrapping_add(AT), place.wrapping_add(size));
@@ -932,6 +959,7 @@ fn translate(cpu: Cpu, r: u64, rip: u64) -> u64 {
     set(at.wrapping_add(BLOCK_START), rip);
     set(at.wrapping_add(BLOCK_END), stop);
     finish(r, at, t.c.at.wrapping_sub(code), inner_of(t.inner, t.inner_end));
+    looked(cpu, at);
     host::writable(0);
     host::flush(code, t.c.at.wrapping_sub(code));
     mark(cpu, rip, stop, true);
@@ -1147,6 +1175,24 @@ fn cut(record: u64) {
 fn serial(r: u64, at: u64) -> u64 { get(r.wrapping_add(SERIALS).wrapping_add(generation(r, at) << 3)) & 0xFFFF }
 
 /// Whether the function within the block at `record` has code from `low` to before `high`.
+/// Whether the block depends on none of the bytes from `low` to before `high`, which are in one page. Then `gap` is made smaller by it.
+fn apart(record: u64, low: u64, high: u64, gap: u64) -> bool {
+    let near = get(record.wrapping_add(BLOCK_NEAR));
+    if near == 0 {
+        let page = low & !0xFFF;
+        return !(get(record) < page.wrapping_add(0x1000) && get(record.wrapping_add(BLOCK_END)) > page) && !has_within(record, page, page.wrapping_add(0x1000));
+    }
+    let bytes = get(record.wrapping_add(BLOCK_LOOKED));
+    let from = bytes & 0xFFFFFFFFFFFF;
+    beyond(get(record), near, low, high, gap) && (bytes == 0 || beyond(from, from.wrapping_add(bytes >> 48), low, high, gap))
+}
+/// Whether none of the bytes from `from` to before `to` is one from `low` to before `high`, and then `gap` has none of them any more.
+fn beyond(from: u64, to: u64, low: u64, high: u64, gap: u64) -> bool {
+    if from < high && to > low { return false; }
+    if to <= low && to > get(gap) { set(gap, to); }
+    if from >= high && from < get(gap.wrapping_add(8)) { set(gap.wrapping_add(8), from); }
+    true
+}
 fn has_within(record: u64, low: u64, high: u64) -> bool {
     let inner = get(record.wrapping_add(BLOCK_INNER));
     let start = inner & 0xFFFFFFFFFFFF;
@@ -1154,7 +1200,11 @@ fn has_within(record: u64, low: u64, high: u64) -> bool {
 }
 
 /// Drops what one list has with guest code from `low` to before `high`.
-fn forget_in(r: u64, list: u64, low: u64, high: u64) {
+///
+/// With `gap` that is only those which depend on these bytes, and `gap` and the word after it get the bytes around them that no block here
+/// depends on.
+fn forget_in(r: u64, list: u64, low: u64, high: u64, gap: u64) {
+    let exact = gap != 0;
     let here = get(r.wrapping_add(HERE));
     let mut n = get(list);
     while n != 0 {
@@ -1166,7 +1216,7 @@ fn forget_in(r: u64, list: u64, low: u64, high: u64) {
             // By the function within it. If the address has other code now, the block is gone, and `collect` takes this node away.
             if e == 0 || code_of(e) == here { continue; }
             let record = code_of(e).wrapping_sub(BLOCK_RECORD);
-            if get(record.wrapping_add(BLOCK_INNER_NODE)) != mine || !has_within(record, low, high) { continue; }
+            if get(record.wrapping_add(BLOCK_INNER_NODE)) != mine || (if exact { apart(record, low, high, gap) } else { !has_within(record, low, high) }) { continue; }
             vacate(r, e);
             unlink(r, mine, list);
             set(record.wrapping_add(BLOCK_INNER_NODE), 0);
@@ -1178,8 +1228,9 @@ fn forget_in(r: u64, list: u64, low: u64, high: u64) {
         if e == 0 { unlink(r, mine, list); continue; }
         let code = code_of(e);
         let record = code.wrapping_sub(BLOCK_RECORD);
-        let (start, end) = if code == here { (rip, rip.wrapping_add(1)) } else { (get(record), get(record.wrapping_add(BLOCK_END))) };
-        if (start >= high || end <= low) && (code == here || !has_within(record, low, high)) { continue; }
+        let (start, end) = if code == here { (rip, rip.wrapping_add(15)) } else { (get(record), get(record.wrapping_add(BLOCK_END))) };
+        if exact && code != here { if apart(record, low, high, gap) { continue; } }
+        else if (start >= high || end <= low) && (code == here || !has_within(record, low, high)) { continue; }
         vacate(r, e);
         unlink(r, mine, list);
         if code != here {
@@ -1204,9 +1255,9 @@ fn forget(r: u64, low: u64, high: u64) {
         if page != 0 { page = page.wrapping_sub(1); }
         if last.wrapping_sub(page) >= BUCKETS {
             let mut i = 0u64;
-            while i < BUCKETS { forget_in(r, get(r.wrapping_add(INDEX)).wrapping_add(i << 3), low, high); i = i.wrapping_add(1); }
+            while i < BUCKETS { forget_in(r, get(r.wrapping_add(INDEX)).wrapping_add(i << 3), low, high, 0); i = i.wrapping_add(1); }
         } else {
-            while page <= last { forget_in(r, bucket(r, page), low, high); page = page.wrapping_add(1); }
+            while page <= last { forget_in(r, bucket(r, page), low, high, 0); page = page.wrapping_add(1); }
         }
         host::writable(0);
     }
@@ -1466,32 +1517,90 @@ pub fn cache_facts(what: u64) -> u64 {
     }
 }
 
-/// After CODE_WRITTEN: drops the blocks of the page that was to be written, which then has no CODE.
+/// A page that has both code that runs and data that is written: to drop its blocks at each write costs a hundred times what the write does.
+/// So once that has been done twice, the interpreter writes there, and only the blocks go that depend on those bytes. What a file has of
+/// the page was taken from its table by then. Such a write takes
+/// some 100 ns, so if there are many the page is dropped after all, as its code may not run any more: after 64 at first, and twice as many
+/// each time that it had code again.
+///
+/// CALM names a place for each of 64 pages, by its number: the page and how often it was dropped, how many writes are left, and the
+/// bytes around the last write that no block depended on when there were as many blocks as the last word says.
+const CALM_PLACES: u64 = 64;
+const CALM_LEFT: u64 = 8;
+const CALM_GAP: u64 = 16;
+const CALM_MADE: u64 = 32;
+const CALM_SIZE: u64 = 40;
+fn calm_place(r: u64, page: u64) -> u64 { get(r.wrapping_add(CALM)).wrapping_add(((page >> 12) & (CALM_PLACES - 1)).wrapping_mul(CALM_SIZE)) }
+
+/// Drops the blocks of `page`, which then has no CODE. The lock is held.
+fn drop_page(cpu: Cpu, r: u64, page: u64) {
+    if r != 0 && get(r.wrapping_add(OFF)) == 0 {
+        more(r, WRITTEN);
+        forget(r, page, page.wrapping_add(0x1000));
+        let place = calm_place(r, page);
+        let times = if get(place) & !0xFFF == page { get(place) & 0xFFF } else { 0 };
+        let times = if times < 16 { times.wrapping_add(1) } else { 16 };
+        set(place, page | times);
+        set(place.wrapping_add(CALM_LEFT), if times < 2 { 0 } else { 16u64 << (times as u32) });
+        set(place.wrapping_add(CALM_MADE), 0);
+    }
+    mark(cpu, page, page.wrapping_add(0x1000), false);
+}
+
+/// After CODE_WRITTEN: drops the blocks of the page that was to be written, or lets this instruction write there with them.
 pub fn written(cpu: Cpu) {
     let page = cpu.get(FAULT_AT) & !0xFFF;
     let r = get(host::global());
     host::lock();
-    if r != 0 && get(r.wrapping_add(OFF)) == 0 { more(r, WRITTEN); forget(r, page, page.wrapping_add(0x1000)); }
-    mark(cpu, page, page.wrapping_add(0x1000), false);
+    let place = if r != 0 && get(r.wrapping_add(OFF)) == 0 { calm_place(r, page) } else { 0 };
+    // An instruction that writes two such pages has one of them dropped.
+    if place != 0 && get(place) & !0xFFF == page && get(place.wrapping_add(CALM_LEFT)) != 0 && cpu.get(crate::state::LET) == 0 {
+        set(place.wrapping_add(CALM_LEFT), get(place.wrapping_add(CALM_LEFT)).wrapping_sub(1));
+        cpu.set(crate::state::LET, page);
+    } else { drop_page(cpu, r, page); }
     host::unlock();
 }
 
-/// After an instruction of the interpreter that wrote pages where code may run: if one has CODE now, another thread translated what
-/// was there, maybe before the write, and that goes. See `expect`.
+/// After an instruction of the interpreter that may have written the bytes from WROTE_FROM to before WROTE_TO, in pages that may run: if
+/// one has CODE, another thread may have translated what was there before, or the write was let, and what was made of the bytes goes.
+/// That is exact: with the lock held each block either is in the lists, or its bytes are read or compared later, and so after the write.
 pub fn rewritten(cpu: Cpu) {
-    let (mut page, end) = (cpu.get(crate::state::WROTE_FROM), cpu.get(crate::state::WROTE_TO));
+    let (mut at, end) = (cpu.get(crate::state::WROTE_FROM), cpu.get(crate::state::WROTE_TO));
+    let let_page = cpu.get(crate::state::LET);
     cpu.set(crate::state::WROTE_FROM, 0);
     cpu.set(crate::state::WROTE_TO, 0);
     let r = get(host::global());
     if r == 0 || get(r.wrapping_add(OFF)) != 0 { return; }
-    // Why the instruction stopped, if it did.
-    let why = cpu.get(FAULT_AT);
     host::fence();
-    while page < end {
-        if allowed(cpu.get(PAGES), page) & translate::CODE != 0 { cpu.set(FAULT_AT, page); written(cpu); }
-        page = page.wrapping_add(0x1000);
+    while at < end {
+        let page = at & !0xFFF;
+        let next = page.wrapping_add(0x1000);
+        if allowed(cpu.get(PAGES), at) & translate::CODE != 0 {
+            host::lock();
+            if page == let_page { drop_bytes(r, at, if end < next { end } else { next }); } else { drop_page(cpu, r, page); }
+            host::unlock();
+        }
+        at = next;
     }
-    cpu.set(FAULT_AT, why);
+}
+/// Drops the blocks that depend on the bytes from `low` to before `high`, which are in one page. The lock is held.
+fn drop_bytes(r: u64, low: u64, high: u64) {
+    let page = low & !0xFFF;
+    let place = calm_place(r, page);
+    let mine = get(place) & !0xFFF == page;
+    let made = get(r.wrapping_add(ENLISTED));
+    let gap = place.wrapping_add(CALM_GAP);
+    // Whoever translates without the lock starts again.
+    more(r, WRITTEN);
+    if mine && get(place.wrapping_add(CALM_MADE)) == made && low >= get(gap) && high <= get(gap.wrapping_add(8)) { return; }
+    set(gap, page);
+    set(gap.wrapping_add(8), page.wrapping_add(0x1000));
+    host::writable(1);
+    let before = bucket(r, (page >> 12).wrapping_sub(1));
+    forget_in(r, before, low, high, gap);
+    if bucket(r, page >> 12) != before { forget_in(r, bucket(r, page >> 12), low, high, gap); }
+    host::writable(0);
+    set(place.wrapping_add(CALM_MADE), if mine { made } else { 0 });
 }
 
 /// x86_rights(state, address, size, value): the pages there, all of which the table has room for, get the byte `value`, and their
@@ -2064,6 +2173,9 @@ fn load_table(state: u64, at: u64, size: u64, low: u64, blocks: u64, bytes: u64,
         }
         i = i.wrapping_add(1);
     }
+    // A write to these pages drops all of them first, whatever was there before, as only that takes blocks from the table here.
+    let mut place = 0u64;
+    while place < CALM_PLACES { set(get(r.wrapping_add(CALM)).wrapping_add(place.wrapping_mul(CALM_SIZE)), 0); place = place.wrapping_add(1); }
     set(shelf.wrapping_add(SHELF_NEXT), get(r.wrapping_add(SHELVES)));
     set(r.wrapping_add(SHELVES), shelf);
     host::unlock();

@@ -73,7 +73,7 @@ pub const X87: u64 = 0x220;
 pub const X87_IP: u64 = 0x2A0;
 pub const X87_DATA: u64 = 0x2A8;
 pub const X87_OPCODE: u64 = 0x2B0;
-/// The pages that the interpreter's instruction wrote and that may have code, from and to before which address, or 0 and 0. `jit::rewritten`
+/// The bytes that the interpreter's instruction wrote in pages that may have code, from and to before which address, or 0 and 0. `jit::rewritten`
 /// looks at them again after it.
 pub const WROTE_FROM: u64 = 0x2B8;
 pub const WROTE_TO: u64 = 0x2F8;
@@ -89,6 +89,14 @@ pub const UPPERS: u64 = 0x1000;
 /// 2 if they had as the code left and are to be them again, see `x87::begin`.
 pub const PARKED: u64 = 0x1100;
 pub const X87_FORMS: u64 = 0x1128;
+/// Which bytes the translator decoded for the block that it makes, see `jit::looked`: from its start on without a gap to before NEAR_TO,
+/// and elsewhere from the first to after the last.
+pub const NEAR_FROM: u64 = 0x1158;
+pub const NEAR_TO: u64 = 0x1160;
+pub const LOOKED_FROM: u64 = 0x1140;
+pub const LOOKED_TO: u64 = 0x1148;
+/// The page with CODE that this instruction of the interpreter may write all the same, see `jit::written`, or 0.
+pub const LET: u64 = 0x1150;
 
 /// Dr0 to Dr3, Dr6 and Dr7, and then the address whose instruction runs once though it has a breakpoint, as RF was set, or 0. The
 /// runtime has the same offsets.

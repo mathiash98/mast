@@ -173,7 +173,16 @@ pub fn point(cpu: Cpu, insn: &mut Insn) {
 pub fn decode_at(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
     // One that a thread has a breakpoint on is the interpreter's, and no translated block goes over it.
     if crate::jit::breaks_at(rip) { return Err(crate::state::HARDWARE); }
-    decode_any(cpu, rip)
+    let insn = decode_any(cpu, rip)?;
+    // For `jit::looked`.
+    let near = cpu.get(crate::state::NEAR_TO);
+    if rip >= cpu.get(crate::state::NEAR_FROM) && rip <= near {
+        if insn.next > near { cpu.set(crate::state::NEAR_TO, insn.next); }
+    } else {
+        if rip < cpu.get(crate::state::LOOKED_FROM) { cpu.set(crate::state::LOOKED_FROM, rip); }
+        if insn.next > cpu.get(crate::state::LOOKED_TO) { cpu.set(crate::state::LOOKED_TO, insn.next); }
+    }
+    Ok(insn)
 }
 pub fn decode_any(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
     let bytes = Bytes::fetch(cpu, rip)?;
