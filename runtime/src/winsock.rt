@@ -168,7 +168,10 @@ const SR_WATCHED: u64 = 160;
 const SR_BUFFERS: u64 = 168; // and 176
 /// How many calls wait for it without the runtime's lock now, each with a reference to its object.
 const SR_WAITING: u64 = 184;
-const SR_SIZE: u64 = 192;
+/// IPV6_PROTECTION_LEVEL, 0 for none, and IP_MTU_DISCOVER or IPv6's, as the program set them.
+const SR_PROTECTION: u64 = 192;
+const SR_DISCOVER: u64 = 200;
+const SR_SIZE: u64 = 208;
 
 // SR_FLAGS.
 const NONBLOCKING: u64 = 1;
@@ -1755,16 +1758,18 @@ fn host_option(level: u64, name: u64) -> Option<(u64, u64)> {
         // TCP_NODELAY; TCP_MAXSEG; TCP_KEEPALIVE, which Windows calls TCP_KEEPIDLE too; TCP_KEEPCNT; TCP_KEEPINTVL;
         // TCP_FASTOPEN.
         6 => match name { 1 => Some((6, 1)), 4 => Some((6, 2)), 3 => Some((6, 0x10)), 16 => Some((6, 0x102)), 17 => Some((6, 0x101)), 15 => Some((6, 0x105)), _ => None },
-        // IP_OPTIONS to IP_TTL, the multicast options, IP_DONTFRAGMENT, IP_PKTINFO, IP_RECVTTL and IP_RECVTOS.
+        // IP_OPTIONS to IP_TTL, the multicast options, IP_DONTFRAGMENT, IP_PKTINFO, IP_RECVTTL and IP_RECVTOS; and joining, leaving,
+        // blocking and unblocking a source of a multicast group.
         0 => match name {
             1 | 2 | 3 | 4 | 9 | 10 | 11 | 12 | 13 => Some((0, name)),
             14 => Some((0, 28)), 19 => Some((0, 26)), 21 => Some((0, 24)), 40 => Some((0, 27)),
+            15 | 16 => Some((0, name + 55)), 17 => Some((0, 72)), 18 => Some((0, 73)),
             _ => None,
         },
-        // IPV6_UNICAST_HOPS, the multicast options, IPV6_V6ONLY, IPV6_PKTINFO, which only asks for its message, and IPV6_RECVTCLASS.
+        // IPV6_UNICAST_HOPS, the multicast options, IPV6_V6ONLY, IPV6_PKTINFO, which only asks for its message, IPV6_RECVTCLASS, and IPV6_DONTFRAG.
         41 => match name {
             4 | 9 | 10 | 11 | 12 | 13 | 27 => Some((41, name)),
-            19 => Some((41, 61)), 40 => Some((41, 35)), 21 => Some((41, 37)),
+            19 => Some((41, 61)), 40 => Some((41, 35)), 21 => Some((41, 37)), 14 => Some((41, 62)),
             _ => None,
         },
         _ => None,
@@ -1844,8 +1849,23 @@ pub fn setsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
     if level == 0 && name == 19 && peek(r + SR_FAMILY) == AF_INET6 {
         return match set_int(s, fd(o), 41, 61, if int != 0 { 1 } else { 0 }) { Ok(_) => wsa_ok(s, 0), Err(e) => wsa_fail(s, wsa_error(e)) };
     }
-    // UDP_NOCHECKSUM, IP_MTU_DISCOVER and TCP_NOURG: the host does its own.
-    if (level == 17 && name == 1) || (level == 0 && name == 71) || (level == 6 && name == 7) { return wsa_ok(s, 0); }
+    // IPV6_PROTECTION_LEVEL: unrestricted 10 and edge restricted 20 differ for Teredo only, which the Mac hasn't. Partial: restricted 30,
+    // which lets in only what is of the same site, isn't there, and a program is told so.
+    if level == 41 && name == 23 {
+        if peek(r + SR_FAMILY) != AF_INET6 || (int != 10 && int != 20 && int != 30) { return wsa_fail(s, WSAEINVAL); }
+        if int == 30 { return wsa_fail(s, WSAENOPROTOOPT); }
+        poke(r + SR_PROTECTION, int);
+        return wsa_ok(s, 0);
+    }
+    // IP_MTU_DISCOVER and IPv6's: IP_PMTUDISC_DO 1 and _PROBE 3 keep datagrams whole, _NOT_SET 0 and _DONT 2 don't.
+    if (level == 0 || level == 41) && name == 71 {
+        if int > 3 { return wsa_fail(s, WSAEINVAL); }
+        if peek(r + SR_TYPE) != 1 { let _ = set_int(s, fd(o), level, if level == 0 { 28 } else { 62 }, int & 1); }
+        poke(r + SR_DISCOVER, int);
+        return wsa_ok(s, 0);
+    }
+    // UDP_NOCHECKSUM and TCP_NOURG: the host does its own.
+    if (level == 17 && name == 1) || (level == 6 && name == 7) { return wsa_ok(s, 0); }
     let Some((host_level, host_name)) = host_option(level, name) else { return wsa_fail(s, WSAENOPROTOOPT); };
     // The host takes the multicast TTL and loop as an int too.
     let given = if size < 4 && size > 0 { let v = scratch(s, 4); poke32(v, int); (v, 4) } else { (p, size) };
@@ -1914,6 +1934,9 @@ pub fn getsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
     if (level == 0 || level == 41) && (name == 40 || name == 50) {
         return give_int(s, value, size_at, room, if state_of(o) & (if name == 40 { WANTS_TOS } else { WANTS_ECN }) != 0 { 1 } else { 0 });
     }
+    // PROTECTION_LEVEL_DEFAULT is -1.
+    if level == 41 && name == 23 { return give_int(s, value, size_at, room, if peek(r + SR_PROTECTION) == 0 { 0xFFFFFFFF } else { peek(r + SR_PROTECTION) }); }
+    if (level == 0 || level == 41) && name == 71 { return give_int(s, value, size_at, room, peek(r + SR_DISCOVER)); }
     let Some((host_level, host_name)) = host_option(level, name) else { return wsa_fail(s, WSAENOPROTOOPT); };
     let v = scratch(s, 64);
     fill(v, 0, 64);
@@ -2083,11 +2106,62 @@ pub fn WSAIoctl<S: Sys>(s: &S, h: u64, code: u64, input: u64, in_size: u64, outp
             Ok(n) => written = n,
             Err((e, n)) => { let _ = s.want32(returned, n); return wsa_fail(s, e); }
         },
+        // SIO_ROUTING_INTERFACE_QUERY: the address here from which another is reached.
+        0xC8000014 => {
+            let (h, size) = match to_host(s, input, in_size) { Ok(a) => a, Err(e) => return wsa_fail(s, e) };
+            let own = scratch(s, 128);
+            fill(own, 0, 128);
+            if peek16(h + 2) == 0 { poke16(h + 2, 0x0900); }
+            if !crate::iphlpapi::own_address_for(s, h, size, own) { return wsa_fail(s, 10051); }
+            poke16(own + 2, 0);
+            match put_address(s, own, output, out_size) { Ok(n) => written = n, Err(e) => return wsa_fail(s, e) }
+        }
+        // SIO_GET_INTERFACE_LIST.
+        0x4004747F => {
+            if peek(record(o) + SR_FAMILY) != AF_INET { return wsa_fail(s, WSAEINVAL); }
+            match interface_list(s, output, out_size) { Ok(n) => written = n, Err(e) => return wsa_fail(s, e) }
+        }
         _ => return wsa_fail(s, WSAEINVAL),
     }
     let _ = s.want32(returned, written);
     if overlapped != 0 { finish_request(s, o, overlapped, routine, s.thread(), SUCCESS, written, 0, false); }
     wsa_ok(s, 0)
+}
+
+/// SIO_GET_INTERFACE_LIST: an INTERFACE_INFO of 76 bytes for each IPv4 address: flags, then the address, that for all in its network
+/// or of the other end, and the mask, of 24 bytes each. How many bytes.
+fn interface_list<S: Sys>(s: &S, to: u64, room: u64) -> Result<u64, u64> {
+    let head = scratch(s, 8);
+    poke(head, 0);
+    if s.net(NET_INTERFACES, head, 0, 0, 0, 0, 0).is_err() { return Err(WSAENOBUFS); }
+    let (mut at, mut size, mut error) = (peek(head), 0u64, 0u64);
+    while at != 0 && error == 0 {
+        let (a, flags) = (peek(at + 24), peek32(at + 16));
+        if a != 0 && peek8(a + 1) == AF_INET {
+            match if size + 76 > room { Err(Fault::Raise(0)) } else { s.span(to + size, 76, WRITE) } {
+                Ok(p) => {
+                    fill(p, 0, 76);
+                    // IFF_UP 1 and IFF_BROADCAST 2 are alike; IFF_LOOPBACK 4, IFF_POINTTOPOINT 8 and IFF_MULTICAST 0x10 aren't.
+                    poke32(p, flags & 3 | (flags & 0x18) >> 1 | if flags & 0x8000 != 0 { 0x10 } else { 0 });
+                    let mut i = 0u64;
+                    while i < 3 {
+                        // The host's may be shorter than they are elsewhere, for the zeros at their end.
+                        let from = peek(at + 24 + if i == 0 { 0 } else if i == 1 { 16 } else { 8 });
+                        let q = p + 4 + 24 * i;
+                        poke16(q, AF_INET);
+                        let mut k = 4u64;
+                        while from != 0 && k < 8 && k < peek8(from) { poke8(q + k, peek8(from + k)); k += 1; }
+                        i += 1;
+                    }
+                    size += 76;
+                }
+                Err(_) => error = WSAEFAULT,
+            }
+        }
+        at = peek(at);
+    }
+    let _ = s.net(NET_FREE_INTERFACES, peek(head), 0, 0, 0, 0, 0);
+    if error != 0 { Err(error) } else { Ok(size) }
 }
 
 /// An export of ws2_32 itself, which is where the extensions are.

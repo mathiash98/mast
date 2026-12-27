@@ -892,15 +892,19 @@ pub fn if_indextoname<S: Sys>(s: &S, index: u64, to: u64) -> Answer {
 
 // Routes.
 
-/// The address this host would send from to reach a host's address, and the interface it has: found by
-/// connecting a socket of datagrams, which sends nothing.
-fn source_for<S: Sys>(s: &S, h: u64, size: u64, source: u64) -> Option<u64> {
-    let fd = match s.net(NET_SOCKET, peek8(h + 1), 2, 0, 0, 0, 0) { Ok(fd) => fd, Err(_) => return None };
+/// The address this host would send from to reach a host's address, in its form.
+pub fn own_address_for<S: Sys>(s: &S, h: u64, size: u64, source: u64) -> bool {
+    let Ok(fd) = s.net(NET_SOCKET, peek8(h + 1), 2, 0, 0, 0, 0) else { return false; };
     let length = scratch(s, 8);
     poke(length, 128);
     let ok = s.net(NET_CONNECT, fd, h, size, 0, 0, 0).is_ok() && s.net(NET_OWN_NAME, fd, source, length, 0, 0, 0).is_ok();
     let _ = s.net(NET_CLOSE, fd, 0, 0, 0, 0, 0);
-    if !ok { return None; }
+    ok
+}
+/// The same, and the interface it has: found by
+/// connecting a socket of datagrams, which sends nothing.
+fn source_for<S: Sys>(s: &S, h: u64, size: u64, source: u64) -> Option<u64> {
+    if !own_address_for(s, h, size, source) { return None; }
     // The interface that has that address.
     let i = gather(s)?;
     let mut found = None;

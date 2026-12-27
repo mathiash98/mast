@@ -367,6 +367,35 @@ static void options(void) {
     CHECK(!WSAIoctl(c, SIO_KEEPALIVE_VALS, &k, sizeof k, NULL, 0, &r, NULL, NULL));
     SOCKET base = 0;
     CHECK(!WSAIoctl(c, SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &r, NULL, NULL) && base == c && r == sizeof base);
+    // The address here from which another is reached, and the interfaces, as programs that look for others on the same network ask.
+    struct sockaddr_in there = {0}, here = {0};
+    there.sin_family = AF_INET; there.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(!WSAIoctl(c, SIO_ROUTING_INTERFACE_QUERY, &there, sizeof there, &here, sizeof here, &r, NULL, NULL));
+    CHECK(r == sizeof here && here.sin_family == AF_INET && here.sin_port == 0 && here.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    INTERFACE_INFO all[64];
+    int loopbacks = 0;
+    CHECK(!WSAIoctl(c, SIO_GET_INTERFACE_LIST, NULL, 0, all, sizeof all, &r, NULL, NULL) && r >= sizeof *all && r % sizeof *all == 0);
+    for (DWORD i = 0; i < r / sizeof *all; i++)
+        if (all[i].iiAddress.AddressIn.sin_addr.s_addr == htonl(INADDR_LOOPBACK))
+            loopbacks += all[i].iiFlags & IFF_UP && all[i].iiFlags & IFF_LOOPBACK && !(all[i].iiFlags & IFF_POINTTOPOINT) && all[i].iiNetmask.AddressIn.sin_addr.s_addr == htonl(0xFF000000);
+    CHECK(loopbacks == 1);
+    CHECK(WSAIoctl(c, SIO_GET_INTERFACE_LIST, NULL, 0, all, 10, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEFAULT);
+    // .NET sets IPV6_PROTECTION_LEVEL; what can't be kept is refused.
+    SOCKET six = socket(AF_INET6, SOCK_DGRAM, 0);
+    v = 0; size = sizeof v;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, &size) && v == -1);
+    v = PROTECTION_LEVEL_UNRESTRICTED;
+    CHECK(!setsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, sizeof v));
+    v = 0;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, &size) && v == PROTECTION_LEVEL_UNRESTRICTED);
+    v = PROTECTION_LEVEL_RESTRICTED;
+    CHECK(setsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, sizeof v) == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT);
+    v = 1;
+    CHECK(!setsockopt(six, IPPROTO_IPV6, IPV6_DONTFRAG, (char *)&v, sizeof v));
+    CHECK(!setsockopt(six, IPPROTO_IPV6, 71, (char *)&v, sizeof v)); // IPV6_MTU_DISCOVER
+    v = 0;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, 71, (char *)&v, &size) && v == 1);
+    closesocket(six);
     closesocket(c);
     closesocket(s);
 }
