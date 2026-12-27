@@ -429,6 +429,29 @@ static void times(void) {
     _tzset();
     CHECK(_timezone > -50000 && _timezone < 50000 && _tzname[0][0] && _tzname[1][0]);
     CHECK(clock() >= 0);
+    // TZ says the zone from the next _tzset on: UTC, one of the page's with summer time in the United States' weeks, and none again.
+    long was = _timezone;
+    struct tm fields = {.tm_year = 126, .tm_mon = 6, .tm_mday = 1, .tm_hour = 12};
+    _putenv("TZ=UTC"); _tzset();
+    CHECK(mktime(&fields) == 1782907200 && fields.tm_isdst == 0 && _timezone == 0 && _daylight == 0 && !strcmp(_tzname[0], "UTC"));
+    CHECK(strftime(b, 80, "%Z", &fields) == 3 && !strcmp(b, "UTC"));
+    _putenv("TZ=PST8PDT"); _tzset();
+    CHECK(_timezone == 28800 && _daylight == 1 && !strcmp(_tzname[0], "PST") && !strcmp(_tzname[1], "PDT"));
+    // Two o'clock of 8 March and of 1 November 2026, and the second before.
+    static const struct { long long at; int hour, summer; } turns[] = {{1772963999, 1, 0}, {1772964000, 3, 1}, {1782907200, 5, 1}, {1793523599, 1, 1}, {1793523600, 1, 0}};
+    for (int i = 0; i < 5; i++) {
+        __time64_t turn = turns[i].at;
+        t = _localtime64(&turn);
+        CHECK(t->tm_hour == turns[i].hour && t->tm_isdst == turns[i].summer);
+        struct tm again = *t;
+        CHECK(_mktime64(&again) == turn);
+    }
+    _putenv("TZ=GST-1GDT"); _tzset();
+    CHECK(_timezone == -3600 && _daylight == 1);
+    _putenv("TZ=Europe/Berlin"); _tzset();
+    CHECK(_timezone == was);
+    _putenv("TZ="); _tzset();
+    CHECK(_timezone == was);
     done("times");
 }
 

@@ -1,7 +1,7 @@
 // Copyright 2026 MetalSharp
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The C runtime's dates. The time zone is the Mac's, and TZ has no say yet.
+//! The C runtime's dates. The time zone is the Mac's, or the one that the variable TZ says.
 
 use crate::crt::{self, EINVAL, ERANGE, TIME, TIME_TEXT, ZONE, ZONE_NAMES, bad, invalid, page, shared};
 use crate::crt_text;
@@ -25,7 +25,7 @@ fn put_tm(p: u64, local: u64, summer: bool) {
     for i in 0..9usize { poke32(p + 4 * i as u64, values[i]); }
 }
 fn fits(t: u64) -> bool { t <= LAST }
-fn broken<S: Sys>(s: &S, t: u64, p: u64, local: bool) { if local { let (by, summer) = s.ahead(t); put_tm(p, t.wrapping_add(by), summer); } else { put_tm(p, t, false); } }
+fn broken<S: Sys>(s: &S, t: u64, p: u64, local: bool) { if local { let (by, summer) = ahead(s, t); put_tm(p, t.wrapping_add(by), summer); } else { put_tm(p, t, false); } }
 fn own_tm<S: Sys>(s: &S, at: u64, wide: bool, local: bool) -> Answer {
     if at == 0 { return invalid(s, EINVAL, 0); }
     let t = if wide { s.r64(at)? } else { signed32(s.r32(at)?) };
@@ -70,8 +70,8 @@ fn made<S: Sys>(s: &S, at: u64, local: bool, highest: u64) -> Answer {
     let days = since_1601(months / 12, months % 12 + 1, 1).wrapping_add(field(3)).wrapping_sub(1);
     let t = days.wrapping_mul(86400).wrapping_add(field(2).wrapping_mul(3600)).wrapping_add(field(1).wrapping_mul(60)).wrapping_add(field(0)).wrapping_sub(EPOCH);
     let t = if !local { t } else {
-        let (first, _) = s.ahead(t);
-        let (by, summer) = s.ahead(t.wrapping_sub(first));
+        let (first, _) = ahead(s, t);
+        let (by, summer) = ahead(s, t.wrapping_sub(first));
         let t = t.wrapping_sub(by);
         let said = field(8);
         if said == 0 && summer { t.wrapping_add(3600) } else if said != 0 && !negative(said) && !summer { t.wrapping_sub(3600) } else { t }
@@ -222,11 +222,17 @@ fn expand<S: Sys>(s: &S, b: &mut Buffer<S>, f: Wide, p: u64) -> bool {
             89 => number(b, year, if short { 1 } else { 4 }, 48),
             122 => {
                 let t = crt_text_time(s, p);
-                let (by, _) = s.ahead(t);
+                let (by, _) = ahead(s, t);
                 let size = if negative(by) { minus(by) } else { by };
                 b.unit(if negative(by) { 45 } else { 43 });
                 number(b, size / 3600, 2, 48);
                 number(b, size / 60 % 60, 2, 48);
+            }
+            90 if named_by_tz(s) => {
+                let summer = signed32(v(8)) == 1 && peek32(shared(s) + ZONE + 4) != 0;
+                let at = crt::peek_word(s, shared(s) + ZONE_NAMES + if summer { crt::word(s) } else { 0 });
+                let mut i = 0u64;
+                while i < 63 { let c = match s.r8(at + i) { Ok(c) => c, Err(_) => 0 }; if c == 0 { break; } b.unit(c); i += 1; }
             }
             90 => { let name = crate::k_text::zone_called(s); b.wide(if signed32(v(8)) == 1 { crate::k_text::summer_called(s, name) } else { name }); }
             37 => b.unit(37),
@@ -240,7 +246,7 @@ fn crt_text_time<S: Sys>(s: &S, p: u64) -> u64 {
     let v = |i: u64| -> u64 { peek32(p + 4 * i) };
     let days = since_1601(signed32(v(5)).wrapping_add(1900), v(4) + 1, v(3));
     let t = (days * 86400 + v(2) * 3600 + v(1) * 60 + v(0)).wrapping_sub(EPOCH);
-    t.wrapping_sub(s.ahead(t).0)
+    t.wrapping_sub(ahead(s, t).0)
 }
 fn strf<S: Sys>(s: &S, to: u64, room: u64, f: Wide, at: u64, unit: u64) -> Answer {
     if to == 0 || room == 0 { return invalid(s, EINVAL, 0); }
@@ -270,26 +276,80 @@ pub fn wcsftime<S: Sys>(s: &S, to: u64, room: u64, f: u64, at: u64) -> Answer { 
 /// The zone of the Mac as the variables of C's library have it: the seconds that UTC is ahead without summer time.
 fn zone<S: Sys>(s: &S) -> u64 {
     let g = shared(s);
-    if peek(g + ZONE_NAMES) == 0 {
-        let now = unix(s.now());
-        // The winter is in one half of the year, and the summer in the other.
-        let (a, b) = (s.ahead(now), s.ahead(now.wrapping_add(15778800)));
-        let plain = if a.1 { b.0 } else { a.0 };
-        poke32(g + ZONE, minus(plain));
-        poke32(g + ZONE + 4, if a.1 || b.1 { 1 } else { 0 });
-        poke32(g + ZONE + 8, if a.1 || b.1 { minus(3600) } else { 0 });
-        let name = crate::k_text::zone_called(s);
-        for (i, name) in [(0u64, name), (1, crate::k_text::summer_called(s, name))].iter() {
-            let at = crt::guest(s, 64);
-            let mut k = 0u64;
-            while k < name.count && k < 63 { poke8(at + k, name.get(k)); k += 1; }
-            poke8(at + k, 0);
-            crt::poke_word(s, g + ZONE_NAMES + crt::word(s) * *i, at);
-        }
-    }
+    if peek(g + ZONE_NAMES) == 0 { settle_zone(s); }
     g
 }
-pub fn _tzset<S: Sys>(s: &S) -> Answer { zone(s); Ok(0) }
+fn settle_zone<S: Sys>(s: &S) {
+    let g = shared(s);
+    let now = unix(s.now());
+    // The winter is in one half of the year, and the summer in the other.
+    let (a, b) = (s.ahead(now), s.ahead(now.wrapping_add(15778800)));
+    let plain = if a.1 { b.0 } else { a.0 };
+    poke32(g + ZONE, minus(plain));
+    poke32(g + ZONE + 4, if a.1 || b.1 { 1 } else { 0 });
+    poke32(g + ZONE + 8, if a.1 || b.1 { minus(3600) } else { 0 });
+    crt::set_c(s, crt::BY_TZ, 0);
+    let name = crate::k_text::zone_called(s);
+    call_zone(s, name, crate::k_text::summer_called(s, name));
+    from_tz(s);
+}
+/// The names of the zone and of its summer time, whose places stay.
+fn call_zone<S: Sys>(s: &S, name: Wide, summer: Wide) {
+    for (i, name) in [(0u64, name), (1, summer)].iter() {
+        let link = shared(s) + ZONE_NAMES + crt::word(s) * *i;
+        let at = if crt::peek_word(s, link) != 0 { crt::peek_word(s, link) } else { crt::guest(s, 64) };
+        let mut k = 0u64;
+        while k < name.count && k < 63 { poke8(at + k, name.get(k)); k += 1; }
+        poke8(at + k, 0);
+        crt::poke_word(s, link, at);
+    }
+}
+fn named_by_tz<S: Sys>(s: &S) -> bool { zone(s); crt::c(s, crt::BY_TZ) != 0 }
+/// TZ as _tzset's page has it: three letters, the hours that the zone is behind UTC with a sign, minutes and seconds if any, and three
+/// letters for its summer time if it has one. Letters alone are UTC. Another text, such as a name of the Mac's, says nothing.
+fn from_tz<S: Sys>(s: &S) {
+    let Some(w) = crate::process::variable(s, ascii(s, b"TZ")) else { return; };
+    let letters = |from: u64| -> bool { from + 3 <= w.count && (from..from + 3).all(|i| { let c = w.get(i) | 32; c >= 97 && c <= 122 }) };
+    if !letters(0) { return; }
+    let mut i = 3u64;
+    let west = i < w.count && w.get(i) == 45;
+    if i < w.count && (w.get(i) == 43 || w.get(i) == 45) { i += 1; }
+    let (mut seconds, mut unit, mut parts) = (0u64, 3600u64, 0u64);
+    while parts < 3 {
+        let (mut v, start) = (0u64, i);
+        while i < w.count && i < start + 2 && w.get(i) >= 48 && w.get(i) <= 57 { v = 10 * v + w.get(i) - 48; i += 1; }
+        if i == start { if parts != 0 || i != 3 || w.count != 3 { return; } break; }
+        if v > if parts == 0 { 24 } else { 59 } { return; }
+        seconds += v * unit;
+        unit /= 60;
+        parts += 1;
+        if i < w.count && w.get(i) == 58 && parts < 3 { i += 1; } else { break; }
+    }
+    let summer = i < w.count;
+    if summer && (!letters(i) || i + 3 != w.count) { return; }
+    let g = shared(s);
+    poke32(g + ZONE, if west { minus(seconds) } else { seconds });
+    poke32(g + ZONE + 4, if summer { 1 } else { 0 });
+    poke32(g + ZONE + 8, if summer { minus(3600) } else { 0 });
+    call_zone(s, w.first(3), if summer { w.from(i) } else { w.first(0) });
+    crt::set_c(s, crt::BY_TZ, 1);
+}
+/// How many seconds the zone is ahead of UTC at a time, and whether that is summer time. With TZ the summer goes by the rules of the
+/// United States, as the page says: from two o'clock of March's second Sunday to two o'clock of November's first.
+fn ahead<S: Sys>(s: &S, t: u64) -> (u64, bool) {
+    if !named_by_tz(s) { return s.ahead(t); }
+    let g = shared(s);
+    let by = minus(signed32(peek32(g + ZONE)));
+    if peek32(g + ZONE + 4) == 0 { return (by, false); }
+    let here = t.wrapping_add(by).wrapping_add(EPOCH);
+    let year = calendar(here.wrapping_mul(10000000)).0;
+    // 1 January 1601 was a Monday.
+    let sunday = |month: u64| -> u64 { let first = since_1601(year, month, 1); first + (13 - first % 7) % 7 };
+    let (from, to) = ((sunday(3) + 7) * 86400 + 7200, sunday(11) * 86400 + 3600);
+    if here >= from && here < to { (by.wrapping_add(3600), true) } else { (by, false) }
+}
+/// Reads the zone again: the program may have set TZ.
+pub fn _tzset<S: Sys>(s: &S) -> Answer { settle_zone(s); Ok(0) }
 pub fn __timezone<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE) }
 pub fn __daylight<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE + 4) }
 pub fn __dstbias<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE + 8) }
@@ -314,7 +374,7 @@ pub fn _ftime64<S: Sys>(s: &S, to: u64) -> Answer {
     s.w64(to, unix(now))?;
     s.w16(to + 8, now / 10000 % 1000)?;
     s.w16(to + 10, signed32(peek32(g + ZONE)).wrapping_add(0x1000000 * 60) / 60 - 0x1000000)?;
-    s.w16(to + 12, if s.ahead(unix(now)).1 { 1 } else { 0 })?;
+    s.w16(to + 12, if ahead(s, unix(now)).1 { 1 } else { 0 })?;
     Ok(0)
 }
 /// The same with a time of 32 bits, after which the rest follows at once.
@@ -324,7 +384,7 @@ pub fn _ftime32<S: Sys>(s: &S, to: u64) -> Answer {
     s.w32(to, unix(now))?;
     s.w16(to + 4, now / 10000 % 1000)?;
     s.w16(to + 6, signed32(peek32(g + ZONE)).wrapping_add(0x1000000 * 60) / 60 - 0x1000000)?;
-    s.w16(to + 8, if s.ahead(unix(now)).1 { 1 } else { 0 })?;
+    s.w16(to + 8, if ahead(s, unix(now)).1 { 1 } else { 0 })?;
     Ok(0)
 }
 pub fn _ftime32_s<S: Sys>(s: &S, to: u64) -> Answer { if to == 0 { return invalid(s, EINVAL, EINVAL); } _ftime32(s, to)?; Ok(0) }

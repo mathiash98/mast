@@ -49,6 +49,8 @@ const CALLED: u64 = 0x198;
 const ITS_RUNTIME: u64 = 0x1A0;
 /// The critical sections of `_lock`, by their numbers, once there is one.
 const LOCKS: u64 = 0x1A8;
+/// Whether the time zone is the one that TZ says, see `crt_time`.
+pub const BY_TZ: u64 = 0x1B0;
 
 // The guest's block.
 pub const ERRNO: u64 = 0x00;
