@@ -2,7 +2,8 @@
 # Copyright 2026 MetalSharp
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# tests/graphics/hooks.sh: hooks.c with each engine that has Direct3D 12. MAST_FRAMEWORK names another package to test.
+# tests/graphics/hooks.sh: hooks.c with each engine that has Direct3D 12, and share.cpp: textures and fences that devices and
+# processes share. MAST_FRAMEWORK names another package to test.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$PWD/build/tests/graphics/hooks framework=${MAST_FRAMEWORK:-$PWD/build/mast.framework} failed=0
@@ -15,4 +16,19 @@ for engine in Mullion DXVK,MetalVulkan; do
   MAST_BRIDGES=$engine perl -e 'alarm shift; exec @ARGV' 60 "$framework/Helpers/mast" run "$out/hooks.exe" > "$out/$engine.txt" 2>&1 || true
   if grep -a "^ok: hooks" "$out/$engine.txt"; then :; else grep -aE "^(wrong|failed|no )" "$out/$engine.txt" || tail -3 "$out/$engine.txt"; failed=1; fi
 done
+# Mullion alone shares between processes. Of D3DMetal's this is the table that it changes once the first shared texture is made.
+share() { # what it is, engine, program, what to do, what to run it under
+  local name=$1 engine=$2 program=$3 part=$4; shift 4
+  [ -d "$framework/Bridges/$engine" ] || { echo "share, $name: not in the package"; return; }
+  echo "share, $name"
+  MAST_BRIDGES=$engine perl -e 'alarm shift; exec @ARGV' 120 "$@" "$framework/Helpers/mast" run "$out/$program.exe" $part > "$out/share.txt" 2>&1 || true
+  grep -a "^share, .* 0 of [0-9]* wrong" "$out/share.txt" || { grep -aE "wrong|stopped" "$out/share.txt" || tail -3 "$out/share.txt"; failed=1; }
+}
+for c in x86_64 i686; do
+  $c-w64-mingw32-g++ -std=c++17 -O1 -Wall -Wno-missing-field-initializers -static -municode tests/graphics/share.cpp -o "$out/share-$c.exe" -ld3d11 -ld3d12 -ldxgi -ldxguid -luuid
+  share "Mullion, $c" Mullion share-$c ""
+  share "D3DMetal, $c" D3DMetal share-$c late
+done
+# Where launchd refuses names, as it does in some sandboxes, one process still shares with itself.
+share "Mullion without names" Mullion share-x86_64 refused sandbox-exec -p '(version 1)(allow default)(deny mach-register)'
 exit $failed
