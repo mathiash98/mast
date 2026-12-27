@@ -732,6 +732,14 @@ static void services() {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     CHECK(m != NULL);
     FAILS(OpenServiceA(m, "NoSuchService", SERVICE_QUERY_STATUS), ERROR_SERVICE_DOES_NOT_EXIST);
+    // Those of Windows' own whose work Mast does run already.
+    for (const char *name : { "Winmgmt", "bits", "Schedule", "msiserver", "NlaSvc" }) {
+        SC_HANDLE own = OpenServiceA(m, name, SERVICE_QUERY_STATUS | SERVICE_START);
+        CHECK(own != NULL); if (!own) continue;
+        SERVICE_STATUS now = {}; CHECK(QueryServiceStatus(own, &now)); IS(now.dwCurrentState, SERVICE_RUNNING);
+        FAILS(StartServiceA(own, 0, NULL), ERROR_SERVICE_ALREADY_RUNNING);
+        CloseServiceHandle(own);
+    }
     std::string line = "\"" + self + "\" service";
     SC_HANDLE s = OpenServiceA(m, "MastTest", SERVICE_ALL_ACCESS);
     if (s) { DeleteService(s); CloseServiceHandle(s); }
