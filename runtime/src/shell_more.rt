@@ -100,9 +100,6 @@ pub fn SHOpenWithDialog<S: Sys>(s: &S, owner: u64, info: u64) -> Answer {
     if s.r32(info + 16)? & 4 == 0 { return Ok(0); }
     Ok(if crate::shellapi::ShellExecuteW(s, owner, 0, file, 0, 0, 1)? > 32 { 0 } else { E_FAIL })
 }
-/// SHDefExtractIcon: S_FALSE if the file has no such icon. Partial: the size is the usual one.
-pub fn SHDefExtractIconW<S: Sys>(s: &S, file: u64, index: u64, _flags: u64, large: u64, small: u64, _size: u64) -> Answer { Ok(if crate::shellapi::ExtractIconExW(s, file, index, large, small, 1)? != 0 { 0 } else { 1 }) }
-pub fn SHDefExtractIconA<S: Sys>(s: &S, file: u64, index: u64, _flags: u64, large: u64, small: u64, _size: u64) -> Answer { Ok(if crate::shellapi::ExtractIconExA(s, file, index, large, small, 1)? != 0 { 0 } else { 1 }) }
 
 // shlwapi.
 

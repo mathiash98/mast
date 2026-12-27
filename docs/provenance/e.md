@@ -248,10 +248,10 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `ExtractAssociatedIconW` | shell32.dll | partial | `runtime/src/shell_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extractassociatediconw) | – | Waits | Waits |
 | `ExtractFiles` | advpack.dll | implemented | `runtime/src/advpack.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/advpub/nf-advpub-extractfiles) | – | Waits | Waits |
 | `ExtractFilesW` | advpack.dll | implemented | `runtime/src/advpack.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/advpub/nf-advpub-extractfilesw) | – | Waits | Waits |
-| `ExtractIconA` | shell32.dll | partial | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticona) | – | Waits | Waits |
-| `ExtractIconExA` | shell32.dll | partial | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa) | – | Waits | Waits |
-| `ExtractIconExW` | shell32.dll | partial | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexw) | – | Waits | Waits |
-| `ExtractIconW` | shell32.dll | partial | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonw) | – | Waits | Waits |
+| `ExtractIconA` | shell32.dll | implemented | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticona) | – | Waits | Waits |
+| `ExtractIconExA` | shell32.dll | implemented | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa) | – | Waits | Waits |
+| `ExtractIconExW` | shell32.dll | implemented | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexw) | – | Waits | Waits |
+| `ExtractIconW` | shell32.dll | implemented | `runtime/src/shellapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonw) | – | Waits | Waits |
 | `ExtSelectClipRgn` | gdi32.dll | implemented | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-extselectcliprgn) | – | Waits | Waits |
 | `ExtTextOutA` | gdi32.dll | implemented | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-exttextouta) | – | Waits | Waits |
 | `ExtTextOutW` | gdi32.dll | implemented | `runtime/src/gdi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-exttextoutw) | – | Waits | Waits |

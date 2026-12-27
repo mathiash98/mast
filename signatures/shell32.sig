@@ -42,10 +42,10 @@ SHGetFileInfoA u64(str,u32,ptr,u32,u32) partial
 SHFileOperationW i32(ptr) partial
 SHFileOperationA i32(ptr) partial
 SHFreeNameMappings void(ptr) implemented
-ExtractIconW handle(handle,wstr,u32) partial
-ExtractIconA handle(handle,str,u32) partial
-ExtractIconExW u32(wstr,i32,ptr,ptr,u32) partial
-ExtractIconExA u32(str,i32,ptr,ptr,u32) partial
+ExtractIconW handle(handle,wstr,u32) implemented
+ExtractIconA handle(handle,str,u32) implemented
+ExtractIconExW u32(wstr,i32,ptr,ptr,u32) implemented
+ExtractIconExA u32(str,i32,ptr,ptr,u32) implemented
 SHQueryRecycleBinW i32(wstr,ptr) partial
 SHEmptyRecycleBinW i32(handle,wstr,u32) partial
 module shell shlobj_core
@@ -58,6 +58,10 @@ SHGetSpecialFolderPathA bool(handle,ptr,i32,bool) implemented
 SHCreateDirectoryExW i32(handle,wstr,ptr) implemented
 SHCreateDirectory i32(handle,wstr) @165 implemented
 SHCreateDirectoryExA i32(handle,str,ptr) implemented
+module shellapi shlobj_core
+SHDefExtractIconW i32(wstr,i32,u32,ptr,ptr,u32) @6 partial
+SHDefExtractIconA i32(str,i32,u32,ptr,ptr,u32) partial
+
 module taskbar shobjidl_core
 MastTaskbar_QueryInterface i32(ptr,ptr,ptr) implemented -
 MastTaskbar_AddRef u32(ptr) implemented -
@@ -393,8 +397,6 @@ SHQueryUserNotificationState i32(ptr) implemented
 module shell_more shlobj_core
 SHChangeNotifyRegister u32(handle,i32,i32,u32,i32,ptr) @2 partial
 SHChangeNotifyDeregister bool(u32) @4 partial
-SHDefExtractIconW i32(wstr,i32,u32,ptr,ptr,u32) @6 partial
-SHDefExtractIconA i32(str,i32,u32,ptr,ptr,u32) partial
 SHGetKnownFolderIDList i32(ptr,u32,handle,ptr) implemented
 SHOpenWithDialog i32(handle,ptr) partial
 SHCreateAssociationRegistration i32(ptr,ptr) stub 0x80040154 - https://learn.microsoft.com/en-us/windows/win32/api/shobjidl/nf-shobjidl-shcreateassociationregistration

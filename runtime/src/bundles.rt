@@ -197,11 +197,11 @@ fn add_program<S: Sys>(s: &S, list: u64, title: Wide, target: Wide, arguments: W
     poke(e + E_KEY, utf8(s, key));
     poke(e + E_TYPES, document_types(s, target));
     // The icon: the shortcut's own file if it names one, else the program's.
-    let icon_file = if icon.count != 0 && !has(icon, b"%") && icon_index == 0 {
+    let icon_file = if icon.count != 0 && !has(icon, b"%") {
         match crate::grants::mac_of(s, icon) { Some(m) => match s.open_granted(m, O_READ) { Ok(f) => f, Err(_) => 0 }, None => 0 }
     } else { 0 };
-    let (data, data_size) = crate::image::icon_bytes(s, if icon_file != 0 { icon_file } else { file });
-    let (data, data_size) = if data_size == 0 && icon_file != 0 { crate::image::icon_bytes(s, file) } else { (data, data_size) };
+    let (data, data_size, _) = if icon_file != 0 { crate::image::icon_in(s, icon_file, signed32(icon_index) as i64, 0) } else { (0, 0, 0) };
+    let (data, data_size) = if data_size == 0 { crate::image::icon_bytes(s, file) } else { (data, data_size) };
     if icon_file != 0 { s.close(icon_file); }
     match crate::icons::pixels_from_image(s, data, data_size) {
         Some((px, w, h)) => {

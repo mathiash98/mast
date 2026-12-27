@@ -176,5 +176,49 @@ static void test_small() {
     P<IUnknown> none; IS(CoCreateInstance(CLSID_FileOperation, NULL, CLSCTX_INPROC_SERVER, IID_IStream, none.any()), E_NOINTERFACE); CHECK(!none);
 }
 
-static const Test tests[] = { { "folders", test_folders }, { "items", test_items }, { "operations", test_operations }, { "lists", test_lists }, { "small", test_small } };
+// A DLL with icons of its own: one of the system's, copied, with three groups, 5, 7 and 1000, of 16 and 48 pixels in one colour each.
+static std::vector<BYTE> square(int side, COLORREF c) {
+    std::vector<BYTE> b(sizeof(BITMAPINFOHEADER) + side * side * 4 + (side + 31) / 32 * 4 * side); BITMAPINFOHEADER h = { sizeof h, side, 2 * side, 1, 32 }; memcpy(b.data(), &h, sizeof h);
+    for (int i = 0; i < side * side; i++) { DWORD v = 0xFF000000 | c; memcpy(&b[sizeof h + 4 * i], &v, 4); }
+    return b;
+}
+static void put_group(HANDLE u, WORD group, WORD first, COLORREF c) {
+    int sides[] = { 16, 48 }; std::vector<BYTE> dir = { 0, 0, 1, 0, 2, 0 };
+    for (int i = 0; i < 2; i++) {
+        std::vector<BYTE> b = square(sides[i], c + i); WORD id = first + i; DWORD n = b.size(); CHECK(UpdateResourceW(u, MAKEINTRESOURCEW(3), MAKEINTRESOURCEW(id), 0, b.data(), n));
+        BYTE e[14] = { (BYTE)sides[i], (BYTE)sides[i], 0, 0, 1, 0, 32, 0 }; memcpy(e + 8, &n, 4); memcpy(e + 12, &id, 2); dir.insert(dir.end(), e, e + 14);
+    }
+    CHECK(UpdateResourceW(u, MAKEINTRESOURCEW(14), MAKEINTRESOURCEW(group), 0, dir.data(), dir.size()));
+}
+// What an icon looks like: its side, and the colour in the middle.
+static void looks(int line, HICON h, int side, COLORREF c) {
+    ICONINFO ii = {}; BITMAP b = {}; bool ok = h && GetIconInfo(h, &ii) && GetObjectW(ii.hbmColor, sizeof b, &b); DWORD v = 0;
+    if (ok) { HDC dc = CreateCompatibleDC(NULL); BITMAPINFO bi = {}; bi.bmiHeader = { sizeof(BITMAPINFOHEADER), b.bmWidth, -b.bmHeight, 1, 32 }; std::vector<DWORD> p(b.bmWidth * b.bmHeight); GetDIBits(dc, ii.hbmColor, 0, b.bmHeight, p.data(), &bi, 0); v = p[p.size() / 2 + b.bmWidth / 2] & 0xFFFFFF; DeleteDC(dc); }
+    if (!ok || b.bmWidth != side || b.bmHeight != side || v != c) { printf("  line %d: %ldx%ld of %lx, not %d of %lx\n", line, b.bmWidth, b.bmHeight, v, side, c); failures++; }
+    DeleteObject(ii.hbmColor); DeleteObject(ii.hbmMask); DestroyIcon(h);
+}
+#define LOOKS(h, side, c) looks(__LINE__, h, side, c)
+static void test_icons() {
+    CreateDirectoryW(ROOT, NULL); wchar_t self[MAX_PATH]; std::wstring exe = at(L"icons.dll"), ico = at(L"one.ico"); CHECK(CopyFileW(L"C:\\Windows\\System32\\version.dll", exe.c_str(), FALSE));
+    HANDLE u = BeginUpdateResourceW(exe.c_str(), FALSE); put_group(u, 5, 1, 0x100000); put_group(u, 7, 3, 0x200000); put_group(u, 1000, 5, 0x300000); CHECK(EndUpdateResourceW(u, FALSE));
+    IS(ExtractIconExW(exe.c_str(), -1, NULL, NULL, 0), 3); IS((INT_PTR)ExtractIconW(NULL, exe.c_str(), (UINT)-1), 3);
+    HICON l[5] = {}, s[5] = {}; memset(l, 0xCC, sizeof l); IS(ExtractIconExW(exe.c_str(), 0, l, s, 5), 3);
+    for (int i = 0; i < 3; i++) { LOOKS(l[i], 32, 0x100000 * (i + 1) + 1); LOOKS(s[i], 16, 0x100000 * (i + 1)); }
+    IS(ExtractIconExW(exe.c_str(), 2, l, NULL, 1), 1); LOOKS(l[0], 32, 0x300001); IS(ExtractIconExW(exe.c_str(), 3, l, NULL, 1), 0);
+    IS(ExtractIconExW(exe.c_str(), -7, l, s, 1), 1); LOOKS(l[0], 32, 0x200001); LOOKS(s[0], 16, 0x200000); IS(ExtractIconExW(exe.c_str(), -8, l, s, 1), 0);
+    LOOKS(ExtractIconW(NULL, exe.c_str(), 1), 32, 0x200001); LOOKS(ExtractIconW(NULL, exe.c_str(), (UINT)-1000), 32, 0x300001); CHECK(!ExtractIconW(NULL, exe.c_str(), 9));
+    UINT ids[4] = {}; IS(PrivateExtractIconsW(exe.c_str(), 1, 48, 48, l, ids, 1, 0), 1); LOOKS(l[0], 48, 0x200001); IS(ids[0], 4);
+    IS(PrivateExtractIconsW(exe.c_str(), 0, MAKELONG(48, 16), MAKELONG(48, 16), l, ids, 2, 0), 2); LOOKS(l[0], 48, 0x100001); LOOKS(l[1], 16, 0x100000);
+    IS(PrivateExtractIconsW(exe.c_str(), 0, 128, 128, NULL, NULL, 0, 0), 3); IS(PrivateExtractIconsW(exe.c_str(), 0, 128, 128, l, NULL, 1, 0), 1); LOOKS(l[0], 128, 0x100001);
+    OK(SHDefExtractIconW(exe.c_str(), 2, 0, &l[0], &s[0], MAKELONG(48, 16))); LOOKS(l[0], 48, 0x300001); LOOKS(s[0], 16, 0x300000); IS(SHDefExtractIconW(exe.c_str(), 3, 0, &l[0], NULL, 0), S_FALSE);
+    // Files of icons, others, and none.
+    std::vector<BYTE> b = square(16, 0x445566); DWORD n = b.size(), from = 22; BYTE head[22] = { 0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0 }; memcpy(head + 14, &n, 4); memcpy(head + 18, &from, 4);
+    HANDLE f = CreateFileW(ico.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(f, head, 22, &n, NULL); WriteFile(f, b.data(), b.size(), &n, NULL); CloseHandle(f);
+    IS(ExtractIconExW(ico.c_str(), -1, NULL, NULL, 0), 1); IS(ExtractIconExW(ico.c_str(), 0, l, s, 2), 1); LOOKS(l[0], 32, 0x445566); LOOKS(s[0], 16, 0x445566);
+    put(at(L"text.txt"), "text, and no icon"); IS((INT_PTR)ExtractIconW(NULL, at(L"text.txt").c_str(), 0), 1); IS((int)ExtractIconExW(at(L"none.exe").c_str(), 0, l, s, 1), -1); IS(GetLastError(), ERROR_FILE_NOT_FOUND);
+    IS((int)PrivateExtractIconsW(at(L"none.exe").c_str(), 0, 32, 32, l, NULL, 1, 0), -1);
+    WORD i = 0; HICON a = ExtractAssociatedIconW(NULL, wcscpy(self, at(L"text.txt").c_str()), &i); CHECK(a && a != (HICON)1);
+}
+
+static const Test tests[] = { { "folders", test_folders }, { "items", test_items }, { "operations", test_operations }, { "lists", test_lists }, { "icons", test_icons }, { "small", test_small } };
 int main(int n, char **v) { CoInitialize(NULL); int r = run_all(tests, sizeof tests / sizeof *tests, n, v); CoUninitialize(); return r; }

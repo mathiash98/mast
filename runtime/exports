@@ -6856,6 +6856,8 @@ mast_shell_SHGetSpecialFolderPathA runtime::api::shell_SHGetSpecialFolderPathA i
 mast_shell_SHCreateDirectoryExW runtime::api::shell_SHCreateDirectoryExW iiii>i
 mast_shell_SHCreateDirectory runtime::api::shell_SHCreateDirectory iii>i
 mast_shell_SHCreateDirectoryExA runtime::api::shell_SHCreateDirectoryExA iiii>i
+mast_shellapi_SHDefExtractIconW runtime::api::shellapi_SHDefExtractIconW iiiiiii>i
+mast_shellapi_SHDefExtractIconA runtime::api::shellapi_SHDefExtractIconA iiiiiii>i
 mast_taskbar_MastTaskbar_QueryInterface runtime::api::taskbar_MastTaskbar_QueryInterface iiii>i
 mast_taskbar_MastTaskbar_AddRef runtime::api::taskbar_MastTaskbar_AddRef ii>i
 mast_taskbar_MastTaskbar_Release runtime::api::taskbar_MastTaskbar_Release ii>i
@@ -7158,8 +7160,6 @@ mast_shell_more_SHGetStockIconInfo runtime::api::shell_more_SHGetStockIconInfo i
 mast_shell_more_SHQueryUserNotificationState runtime::api::shell_more_SHQueryUserNotificationState ii>i
 mast_shell_more_SHChangeNotifyRegister runtime::api::shell_more_SHChangeNotifyRegister iiiiiii>i
 mast_shell_more_SHChangeNotifyDeregister runtime::api::shell_more_SHChangeNotifyDeregister ii>i
-mast_shell_more_SHDefExtractIconW runtime::api::shell_more_SHDefExtractIconW iiiiiii>i
-mast_shell_more_SHDefExtractIconA runtime::api::shell_more_SHDefExtractIconA iiiiiii>i
 mast_shell_more_SHGetKnownFolderIDList runtime::api::shell_more_SHGetKnownFolderIDList iiiii>i
 mast_shell_more_SHOpenWithDialog runtime::api::shell_more_SHOpenWithDialog iii>i
 mast_shell_more_SHGetImageList runtime::api::shell_more_SHGetImageList iiii>i

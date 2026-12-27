@@ -250,7 +250,7 @@ pub fn ImageList_Replace<S: Sys>(s: &S, h: u64, i: u64, bitmap: u64, mask: u64) 
     Ok(1)
 }
 /// Pixels scaled into the list's size, with their alpha, by the average of the pixels each covers.
-fn scale_into(dst: u64, cx: i64, cy: i64, src: u64, w: i64, h: i64) {
+pub fn scale_into(dst: u64, cx: i64, cy: i64, src: u64, w: i64, h: i64) {
     let mut y = 0i64;
     while y < cy {
         let mut x = 0i64;

@@ -648,12 +648,7 @@ pub fn type_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Wide {
 fn icon_of<S: Sys>(s: &S, program: Wide, index: u64, size: i64) -> Answer {
     let mut icon = 0u64;
     if program.count != 0 {
-        let g = guest_text(s, crate::path::full(s, program));
-        let p = crate::process::guest_keep(s, 8);
-        let _ = PrivateExtractIconsW(s, g, 0, size as u64, size as u64, p, 0, 1, 0)?;
-        icon = s.r64(p)?;
-        crate::k_memory::free_guest(s, p);
-        guest_free(s, g);
+        if let Ok((h, _)) = crate::icons::from_icon_file(s, program, 0, size as u64) { icon = h; }
     }
     Ok(if icon != 0 { icon } else { shell_icon(s, index, size) })
 }
@@ -1040,47 +1035,84 @@ pub fn SHAddToRecentDocs<S: Sys>(_s: &S, _kind: u64, _what: u64) -> Answer { Ok(
 pub fn SHChangeNotify<S: Sys>(_s: &S, _event: u64, _flags: u64, _a: u64, _b: u64) -> Answer { Ok(0) }
 /// Programs run as the Mac's user, who is no administrator of Windows.
 pub fn IsUserAnAdmin<S: Sys>(s: &S) -> Answer { Ok(if crate::token::elevated(crate::token::own(s)) { 1 } else { 0 }) }
-/// The first icon of a program's file, as a new icon, or 0.
-fn first_icon<S: Sys>(s: &S, path: Wide) -> u64 {
-    let Some(mac) = crate::grants::mac_of(s, crate::path::full(s, path)) else { return 0; };
-    let file = match s.open_granted(mac, O_READ) { Ok(f) => f, Err(_) => return 0 };
-    let (data, size) = crate::image::icon_bytes(s, file);
-    s.close(file);
-    match crate::icons::pixels_from_image(s, data, size) { Some((px, w, h)) => crate::icons::icon_from_pixels(s, px, w, h), None => 0 }
-}
-/// Partial: the icons in a file, of which only the first is read; -1 asks how many there are, 1 or 0.
+/// The system's sizes of icons, SM_CXICON and SM_CXSMICON.
+const LARGE: u64 = 32;
+const SMALL: u64 = 16;
+/// The icons in a file: by their place from 0, by their identifier if the number is below 0, or -1 for how many there are. 1 for a file that can't have
+/// any, as the page says.
 fn extract<S: Sys>(s: &S, path: Wide, index: u64) -> u64 {
-    let icon = first_icon(s, path);
-    if index & 0xFFFFFFFF == 0xFFFFFFFF { if icon != 0 { let _ = crate::icons::DestroyIcon(s, icon); return 1; } return 0; }
-    if index & 0xFFFFFFFF != 0 { if icon != 0 { let _ = crate::icons::DestroyIcon(s, icon); } return 0; }
-    icon
+    let which = signed32(index) as i64;
+    let got = if which == -1 { crate::icons::count_in_file(s, path) } else { match crate::icons::from_icon_file(s, path, which, LARGE) { Ok((h, _)) => Ok(h), Err(e) => Err(e) } };
+    match got { Ok(v) => v, Err(e) => if e == crate::icons::NO_ICON_FILE { 1 } else { 0 } }
 }
 pub fn ExtractIconW<S: Sys>(s: &S, _instance: u64, file: u64, index: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; Ok(extract(s, w, index)) }
 pub fn ExtractIconA<S: Sys>(s: &S, _instance: u64, file: u64, index: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; Ok(extract(s, w, index)) }
-fn extract_ex<S: Sys>(s: &S, path: Wide, index: u64, large: u64, small: u64) -> Answer {
-    if index & 0xFFFFFFFF == 0xFFFFFFFF && large == 0 && small == 0 { return Ok(extract(s, path, index)); }
-    let mut n = 0u64;
-    if large != 0 { let i = extract(s, path, index); s.w64(large, i)?; if i != 0 { n = 1; } }
-    if small != 0 { let i = extract(s, path, index); s.w64(small, i)?; if i != 0 { n = 1; } }
-    Ok(n)
+/// Up to n icons from the first asked for on, each in up to two sizes: how many, or 0xFFFFFFFF for a file that isn't there. An identifier
+/// is one icon, and the next ones follow it in the file only by their place, so it is the only one.
+fn extract_ex<S: Sys>(s: &S, path: Wide, index: u64, large: u64, small: u64, sizes: (u64, u64), n: u64) -> Answer {
+    let which = signed32(index) as i64;
+    if large == 0 && small == 0 { return Ok(if which == -1 { match crate::icons::count_in_file(s, path) { Ok(v) => v, Err(_) => 0 } } else { 0 }); }
+    let n = n & 0xFFFFFFFF;
+    let mut i = 0u64;
+    while i < n {
+        if i != 0 && which < 0 { break; }
+        let mut any = false;
+        for (list, size) in [(large, sizes.0), (small, sizes.1)].iter() {
+            if *list == 0 { continue; }
+            match crate::icons::from_icon_file(s, path, which + i as i64, *size) {
+                Ok((h, _)) => { s.w64(*list + 8 * i, h)?; any = true; }
+                Err(e) => { if e == crate::icons::NO_FILE { crate::rtl::set_last_error(s, 2); return Ok(0xFFFFFFFF); } s.w64(*list + 8 * i, 0)?; }
+            }
+        }
+        if !any { break; }
+        i += 1;
+    }
+    Ok(i)
 }
-pub fn ExtractIconExW<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, _n: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; extract_ex(s, w, index, large, small) }
-/// PrivateExtractIcons: icons of a file in the size asked for. Partial: only the first of a file, in the size it has.
-/// With no room for handles it says how many there are.
-pub fn PrivateExtractIconsW<S: Sys>(s: &S, file: u64, index: u64, _cx: u64, _cy: u64, icons: u64, ids: u64, n: u64, _flags: u64) -> Answer {
+pub fn ExtractIconExW<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, n: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; extract_ex(s, w, index, large, small, (LARGE, SMALL), n) }
+pub fn ExtractIconExA<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, n: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; extract_ex(s, w, index, large, small, (LARGE, SMALL), n) }
+/// SHDefExtractIcon: the sizes are in the halves of a number, 0 for the usual ones. S_FALSE if the file has no such icon, E_FAIL if it isn't there. Without
+/// GIL_SIMULATEDOC, which would draw a page around it.
+pub fn SHDefExtractIconW<S: Sys>(s: &S, file: u64, index: u64, _flags: u64, large: u64, small: u64, size: u64) -> Answer {
+    if file == 0 { return Ok(E_INVALIDARG); }
+    let w = s.wide(file)?;
+    // -1 is an identifier here, and nobody asks for a number of icons.
+    let (a, b) = (size & 0xFFFF, size >> 16 & 0xFFFF);
+    let r = extract_ex(s, w, index, large, small, (if a == 0 { LARGE } else { least(a, 256) }, if b == 0 { SMALL } else { least(b, 256) }), 1)?;
+    Ok(if r == 0xFFFFFFFF { E_FAIL } else if r == 0 { 1 } else { S_OK })
+}
+pub fn SHDefExtractIconA<S: Sys>(s: &S, file: u64, index: u64, flags: u64, large: u64, small: u64, size: u64) -> Answer {
+    if file == 0 { return Ok(E_INVALIDARG); }
+    let w = crate::k_base::narrow_in(s, file)?;
+    let g = guest_text(s, w);
+    let r = SHDefExtractIconW(s, g, index, flags, large, small, size);
+    guest_free(s, g);
+    r
+}
+/// PrivateExtractIcons: icons of a file in the size asked for, or in two, which are in the halves of the number. With no room for handles it says how many there are.
+/// Partial: not from .bmp files, nor from programs of 16 bits.
+pub fn PrivateExtractIconsW<S: Sys>(s: &S, file: u64, index: u64, cx: u64, _cy: u64, icons: u64, ids: u64, n: u64, _flags: u64) -> Answer {
     if file == 0 { return Ok(0); }
     let w = s.wide(file)?;
-    if icons == 0 { return Ok(extract(s, w, 0xFFFFFFFF)); }
-    let word = s.word(icons);
-    for i in 0..n & 0xFFFFFFFF { crate::layout::set_handle(s, icons + word * i, 0)?; }
-    if n & 0xFFFFFFFF == 0 { return Ok(0); }
-    let icon = extract(s, w, index);
-    if icon == 0 { return Ok(0); }
-    crate::layout::set_handle(s, icons, icon)?;
-    s.want32(ids, 1)?;
-    Ok(1)
+    if icons == 0 { return Ok(match crate::icons::count_in_file(s, w) { Ok(v) => v, Err(_) => 0 }); }
+    let (word, n) = (s.word(icons), n & 0xFFFFFFFF);
+    let (first, second) = (cx & 0xFFFF, cx >> 16 & 0xFFFF);
+    let first = if first == 0 { LARGE } else { least(first, 1024) };
+    let which = signed32(index) as i64;
+    let sizes = if second != 0 { 2 } else { 1 };
+    let mut i = 0u64;
+    while i < n {
+        let next = if which < 0 { if i >= sizes { break; } which } else { which + (i / sizes) as i64 };
+        match crate::icons::from_icon_file(s, w, next, if i % sizes == 0 { first } else { least(second, 1024) }) {
+            Ok((h, id)) => { crate::layout::set_handle(s, icons + word * i, h)?; if ids != 0 { s.w32(ids + 4 * i, id)?; } }
+            Err(e) => { if e == crate::icons::NO_FILE { return Ok(0xFFFFFFFF); } break; }
+        }
+        i += 1;
+    }
+    let got = i;
+    while i < n { crate::layout::set_handle(s, icons + word * i, 0)?; if ids != 0 { s.w32(ids + 4 * i, 0)?; } i += 1; }
+    Ok(got)
 }
-pub fn ExtractIconExA<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, _n: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; extract_ex(s, w, index, large, small) }
 /// Partial: the Recycle Bin is the Mac's Trash, which Mast doesn't count or empty.
 pub fn SHQueryRecycleBinW<S: Sys>(s: &S, _root: u64, info: u64) -> Answer {
     if info == 0 { return Ok(E_INVALIDARG); }
