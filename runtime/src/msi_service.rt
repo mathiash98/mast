@@ -6,7 +6,7 @@
 use crate::effects::*;
 use crate::msi_db::{NOTHING, NULL_INTEGER};
 use crate::msi_run::*;
-use crate::msi_script::{O_A, O_B, text_at, undo};
+use crate::msi_script::{O_A, O_B, U_START, note_whole, text_at, undo};
 use crate::own::{Buffer, Wide};
 use crate::services::*;
 use crate::shellapi::{guest_alloc, guest_free, guest_text};
@@ -30,7 +30,7 @@ pub fn install<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
     let g = [guest_text(s, name), text_or_none(s, text_at(o, 1)), guest_text(s, text_at(o, 2)), if text_at(o, 3).count == 0 { 0 } else { crate::com::guest_copy(s, { needs.unit(0); needs.at }, needs.size) }, text_or_none(s, account)];
     let old = OpenServiceW(s, manager, g[0], ALL)?;
     let mut h = 0u64;
-    if old != 0 { ChangeServiceConfigW(s, old, kind, start, severity, g[2], 0, 0, g[3], g[4], 0, g[1])?; h = old; }
+    if old != 0 { if let Ok(k) = key_of(s, name) { note_whole(s, x, k); } ChangeServiceConfigW(s, old, kind, start, severity, g[2], 0, 0, g[3], g[4], 0, g[1])?; h = old; }
     else {
         h = CreateServiceW(s, manager, g[0], if g[1] == 0 { g[0] } else { g[1] }, ALL, kind, start, severity, g[2], 0, 0, g[3], g[4], 0)?;
         if h != 0 { undo(x, 9, 0, 0, &[name]); }
@@ -52,13 +52,14 @@ pub fn install<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
 /// 1 starts, 2 stops and 8 deletes a service; the second number says to wait until it is so.
 pub fn control<S: Sys>(s: &S, x: u64, o: u64) -> Answer {
     let (what, waits, name) = (peek(o + O_A), peek(o + O_B) != 0, text_at(o, 0));
-    if what == 8 { remove(s, name)?; return Ok(0); }
+    if what == 8 { if let Ok(k) = key_of(s, name) { note_whole(s, x, k); } remove(s, name)?; return Ok(0); }
     let manager = OpenSCManagerW(s, 0, 0, ALL)?;
     let g = guest_text(s, name);
     let h = OpenServiceW(s, manager, g, ALL)?;
     let mut failed = h == 0;
     if h != 0 {
         let status = guest_alloc(s, 40);
+        if what == 2 { QueryServiceStatus(s, h, status)?; if s.r32(status + 4)? == 4 { undo(x, U_START, 0, 0, &[name]); } }
         if what == 1 { failed = StartServiceW(s, h, 0, 0)? == 0 && crate::k_base::GetLastError(s)? != 1056; } else { ControlService(s, h, 1, status)?; }
         let wanted = if what == 1 { 4 } else { 1 };
         for _ in 0..300u64 {
@@ -84,6 +85,16 @@ pub fn remove<S: Sys>(s: &S, name: Wide) -> Result<(), Fault> {
     let g = guest_text(s, name);
     let h = OpenServiceW(s, manager, g, ALL)?;
     if h != 0 { let status = guest_alloc(s, 40); ControlService(s, h, 1, status)?; done(s, status); DeleteService(s, h)?; CloseServiceHandle(s, h)?; }
+    done(s, g);
+    CloseServiceHandle(s, manager)?;
+    Ok(())
+}
+/// Undoing: a service that was stopped runs again.
+pub fn start_again<S: Sys>(s: &S, name: Wide) -> Result<(), Fault> {
+    let manager = OpenSCManagerW(s, 0, 0, ALL)?;
+    let g = guest_text(s, name);
+    let h = OpenServiceW(s, manager, g, ALL)?;
+    if h != 0 { StartServiceW(s, h, 0, 0)?; CloseServiceHandle(s, h)?; }
     done(s, g);
     CloseServiceHandle(s, manager)?;
     Ok(())

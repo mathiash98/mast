@@ -36,6 +36,7 @@ pub fn package<S: Sys>(s: &S, path: Wide, line: Wide, level: u64, parent: u64) -
         // The files come from where the package was.
         if let Some(w) = product::value(s, code, ascii(s, b"InstallSource")) { if text::same(product::value(s, code, ascii(s, b"LocalPackage")).unwrap_or(NOTHING), full) { put(s, x, b"SourceDir", w); put(s, x, b"SOURCEDIR", w); } }
     } else if of(s, x, b"REMOVE").count != 0 && of(s, x, b"ADDLOCAL").count == 0 && parent == 0 { free(s, x); return Ok(1605); }
+    if let Some(missing) = transforms(s, x)? { error(s, x, 1624, missing, NOTHING)?; free(s, x); return Ok(1624); }
     poke(m + msi::M_SESSION, x);
     let empty = record(s, &[NOTHING, NOTHING]);
     message(s, x, INITIALIZE, empty)?;
@@ -50,8 +51,29 @@ pub fn package<S: Sys>(s: &S, path: Wide, line: Wide, level: u64, parent: u64) -
     log_line(s, x, b.done())?;
     let mut r = r;
     if r == 0 && peek(x + X_MODE) >> REBOOT_AT_END as u32 & 1 != 0 { r = 3010; }
+    // One inside of another installation is undone if that fails.
+    if (r == 0 || r == 3010) && crate::msi_script::joined(x) { crate::msi_script::hold(x); }
     if peek(x + X_HANDLE) != 0 { let _ = msi::close(s, peek(x + X_HANDLE))?; } else { free(s, x); }
     Ok(r)
+}
+/// The property TRANSFORMS: names with `;` between them, `:NAME` for one that is in the package, and before them all `@` or `|` for
+/// where they are kept. How a transform's file changes a package is nowhere documented, so none is applied: the log says so, and
+/// one that isn't there at all is an error, as on Windows. It gives the name of the first such.
+fn transforms<S: Sys>(s: &S, x: u64) -> Result<Option<Wide>, Fault> {
+    let mut rest = of(s, x, b"TRANSFORMS");
+    if rest.get(0) == 64 || rest.get(0) == 124 { rest = rest.from(1); }
+    while rest.count != 0 {
+        let one = rest.first(rest.find(59));
+        rest = rest.from(one.count + 1);
+        if one.count == 0 { continue; }
+        let mut beside = Buffer::new(s);
+        beside.wide(db::path(peek(x + X_DB)).first(db::path(peek(x + X_DB)).after_last(92)));
+        beside.wide(one);
+        let web = one.starts(b"http://") || one.starts(b"https://");
+        if one.get(0) != 58 && !web && !crate::msi_search::exists(s, crate::path::full(s, one)) && !crate::msi_search::exists(s, beside.done()) { return Ok(Some(one)); }
+        log(s, x, b"This transform isn't applied, which Mast can't do: ", one)?;
+    }
+    Ok(None)
 }
 /// The same of an installed product, by its code.
 pub fn configure<S: Sys>(s: &S, code: Wide, line: Wide, level: u64, parent: u64) -> Answer {
@@ -211,7 +233,7 @@ fn msiexec<S: Sys>(s: &S) -> Answer {
         rest = after;
         if is_any(t, &[b"quiet"]) { level = 2; continue; }
         if is_any(t, &[b"passive"]) { level = 3; continue; }
-        if is_any(t, &[b"norestart", b"promptrestart", b"forcerestart"]) { if text::lower(t.get(0)) == 110 { line.ascii(b" REBOOT=ReallySuppress"); } continue; }
+        if is_any(t, &[b"norestart", b"promptrestart", b"forcerestart"]) { match text::lower(t.get(0)) { 110 => { line.ascii(b" REBOOT=ReallySuppress"); } 102 => { line.ascii(b" REBOOT=Force"); } _ => { line.ascii(b" REBOOTPROMPT=\"\""); } } continue; }
         if is_any(t, &[b"uninstall"]) { t = ascii(s, b"x"); }
         if is_any(t, &[b"package"]) { t = ascii(s, b"i"); }
         if is_any(t, &[b"log"]) { t = ascii(s, b"l*"); }

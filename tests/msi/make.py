@@ -166,7 +166,7 @@ def sequence(rows): return [('Action', s(72, KEY)), ('Condition', s(255, NULL)),
 hello = b'Hello from a package.\r\n'
 long_one = b''.join(b'line %d of a longer file\r\n' % i for i in range(9000))
 odd = bytes(i * i >> 3 & 0xFF for i in range(70001))
-def package(folder, name, number, version, dlls, more_actions=(), more_steps=(), dialogs=False, external=False):
+def package(folder, name, number, version, dlls, more_actions=(), more_steps=(), dialogs=False, external=False, change=None, more=None):
     cab = cabinet([('mszip', [('hello', hello), ('long', long_one)]), ('lzx', [('odd', odd)]), ('stored', [('extra', b'extra')])])
     files = [('hello', 'c_main', 'hello.txt', hello), ('long', 'c_main', 'LONGER~1.TXT|A longer name.txt', long_one), ('odd', 'c_sub', 'odd.bin', odd), ('extra', 'c_extra', 'extra.txt', b'extra')]
     text72 = s(72)
@@ -238,6 +238,9 @@ def package(folder, name, number, version, dlls, more_actions=(), more_steps=(),
             ['Progress', 'Cancel', 'SpawnDialog', 'Sure', '1', 1], ['Last', 'Finish', 'EndDialog', 'Return', '1', 1], ['Stopped', 'Finish', 'EndDialog', 'Exit', '1', 1]])
         tables['ControlCondition'] = ([('Dialog_', s(72, KEY)), ('Control_', s(50, KEY)), ('Action', s(50, KEY)), ('Condition', s(255, KEY))], [['First', 'Next', 'Disable', 'GREETING = ""'], ['First', 'Next', 'Enable', 'GREETING <> ""']])
         tables['EventMapping'] = ([('Dialog_', s(72, KEY)), ('Control_', s(50, KEY)), ('Event', s(50, KEY)), ('Attribute', s(50))], [['Progress', 'Label', 'ActionText', 'Text'], ['Progress', 'Bar', 'SetProgress', 'Progress']])
+    if more: tables.update(more)
+    # What is different in one of them: the tables' rows by their names, and the streams.
+    if change: change({n: rows for n, (_, rows) in tables.items()}, streams)
     open(os.path.join(folder, name + '.msi'), 'wb').write(database(tables, streams, summary('Small Product', 'x64;1033', guid(0x40000 + number), 2)))
 
 folder = sys.argv[1]
@@ -248,3 +251,122 @@ package(folder, 'windows', 3, '1.0.0', dlls, dialogs=True)
 # Its last deferred action fails: everything goes back, and the action for that runs.
 package(folder, 'fails', 4, '1.0.0', dlls, [['Undo', 1281, 'actions64', 'Later'], ['UndoData', 51, 'Undo', 'C:\\undone.txt'], ['Fail', 1025, 'actions64', 'Fail']],
     [['UndoData', None, 3710], ['Undo', None, 3720], ['Fail', None, 5900]])
+
+# Names that lead out of the folder which things are unpacked to, in a cabinet and in packages.
+names = ['fine.txt', '../up1.txt', '..\\up2.txt', 'below/../../up3.txt', '/up4.txt', '\\up5.txt', 'C:/up6.txt', 'C:up7.txt', '.. /up8.txt', '.../up9.txt', 'below\\../..\\up10.txt', 'below/one.txt', 'below\\two.txt', 'last.txt']
+open(os.path.join(folder, 'names.cab'), 'wb').write(cabinet([('mszip', [(n, n.encode()) for n in names])]))
+def named(table, row, column, w):
+    def change(rows, streams): rows[table][row][column] = w
+    return change
+package(folder, 'names1', 0x50 + 1, '1.0.0', dlls, change=named('File', 0, 2, 'UP1.TXT|..\\..\\up11.txt'))
+package(folder, 'names2', 0x50 + 2, '1.0.0', dlls, change=named('File', 0, 2, '../../up12.txt'))
+package(folder, 'names3', 0x50 + 3, '1.0.0', dlls, change=named('DuplicateFile', 0, 3, '..\\..\\up13.txt'))
+package(folder, 'names4', 0x50 + 4, '1.0.0', dlls, change=named('Shortcut', 0, 2, 'UP|..\\..\\..\\..\\..\\..\\up14'))
+package(folder, 'names5', 0x50 + 5, '1.0.0', dlls, change=named('IniFile', 0, 1, '..\\..\\up15.ini'))
+package(folder, 'names6', 0x50 + 6, '1.0.0', dlls, change=named('Directory', 3, 2, '..\\..\\up16'))
+
+# Packages that have nothing in common with the others: their components' and upgrade codes go by `n`.
+def alone(rows, n):
+    for i, r in enumerate(rows['Component']): r[1] = guid(0x100000 + 16 * n + i)
+    for r in rows['Property']:
+        if r[0] == 'UpgradeCode': r[1] = guid(0x21000 + n)
+    rows['Upgrade'][0][0] = guid(0x21000 + n)
+def step(rows, action, number, condition=None):
+    rows['InstallExecuteSequence'][:] = [r for r in rows['InstallExecuteSequence'] if r[0] != action] + [[action, condition, number]]
+def component(rows, name): return next(r for r in rows['Component'] if r[0] == name)
+FAILS = [['Fail', 1025, 'actions64', 'Fail']], [['Fail', None, 5900]]
+def place(rows, streams):
+    alone(rows, 0x60)
+    rows['DuplicateFile'][0][3] = 'twin.txt'
+package(folder, 'place', 0x60, '1.0.0', dlls, change=place)
+# An older and a newer one, and the older one is removed after the end of the newer one's installation, or in the middle of it.
+def late(rows, streams):
+    alone(rows, 0x61)
+    rows['DuplicateFile'][0][3] = 'twin.txt'
+    component(rows, 'c_sub')[3] |= 16
+    step(rows, 'RemoveExistingProducts', 6700)
+package(folder, 'late1', 0x61, '1.0.0', dlls, change=late)
+package(folder, 'late2', 0x62, '2.0.0', dlls, change=late)
+def early(rows, streams):
+    alone(rows, 0x63)
+    step(rows, 'RemoveExistingProducts', 1501)
+package(folder, 'early1', 0x63, '1.0.0', dlls, change=early)
+package(folder, 'early2', 0x64, '2.0.0', dlls, *FAILS, change=early)
+package(folder, 'early3', 0x64, '2.0.0', dlls, change=early)
+# Two packages of one product.
+def minor(rows, streams):
+    alone(rows, 0x65)
+    rows['Property'][0][1] = guid(0x10065)
+package(folder, 'minor1', 0x65, '1.0.0', dlls, change=minor)
+package(folder, 'minor2', 0x66, '1.0.1', dlls, change=minor)
+def keeps(rows, streams):
+    alone(rows, 0x67)
+    component(rows, 'c_main')[3] |= 128
+package(folder, 'keeps', 0x67, '1.0.0', dlls, change=keeps)
+# Three cabinets, with one file in all of them, and blocks that are cut where a cabinet ends.
+def record(z, plain, number=None): return struct.pack('<IHH', checksum(z) ^ (len(z) | plain << 16), len(z), plain) + z
+def one_of_set(number, before, after, folders, files):
+    """`folders` has the kind and the blocks, `files` the size, the place, the folder and the name."""
+    names = b''.join(n.encode() + b'\0\0' for n in (before, after) if n)
+    listed = b''.join(struct.pack('<IIHHHH', size, at, k, (2026 - 1980) << 9 | 12 << 5 | 20, 12 << 11 | 34 << 5, 0x20) + n.encode() + b'\0' for size, at, k, n in files)
+    first = 36 + len(names) + 8 * len(folders)
+    at, table = first + len(listed), b''
+    for kind, blocks in folders: table += struct.pack('<IHH', at, len(blocks), kind); at += sum(map(len, blocks))
+    return b'MSCF' + struct.pack('<IIIIIBBHHHHH', 0, at, 0, first, 0, 3, 1, len(folders), len(files), (1 if before else 0) | (2 if after else 0), 0x77, number) + names + table + listed + b''.join(b for _, bs in folders for b in bs)
+parts = list(mszip(hello + long_one + b'extra'))
+def cut(k): z, n = parts[k]; return record(z[:len(z) // 3], 0), record(z[len(z) // 3:], n)
+(a1, a2), (b1, b2) = cut(2), cut(5)
+whole = lambda i, j: [record(z, n) for z, n in parts[i:j]]
+size = len(long_one)
+sets = {'d1.cab': one_of_set(0, None, 'd2.cab', [(0, [record(z, n) for z, n in stored(odd)]), (1, whole(0, 2) + [a1])], [(len(odd), 0, 0, 'odd'), (len(hello), 0, 1, 'hello'), (size, len(hello), 0xFFFE, 'long')]),
+    'd2.cab': one_of_set(1, 'd1.cab', 'd3.cab', [(1, [a2] + whole(3, 5) + [b1])], [(size, len(hello), 0xFFFF, 'long')]),
+    'd3.cab': one_of_set(2, 'd2.cab', None, [(1, [b2] + whole(6, len(parts)))], [(size, len(hello), 0xFFFD, 'long'), (5, len(hello) + size, 0, 'extra')])}
+# Two that name themselves as the next one and as the one before.
+rings = {'ring.cab': one_of_set(0, None, 'on.cab', [(1, whole(0, 2) + [a1])], [(size, len(hello), 0xFFFE, 'long')]),
+    'on.cab': one_of_set(1, 'ring.cab', 'on.cab', [(1, [a2] + whole(3, 5) + [b1])], [(size, len(hello), 0xFFFF, 'long')]),
+    'back.cab': one_of_set(2, 'back.cab', None, [(1, [b2] + whole(6, len(parts)))], [(size, len(hello), 0xFFFD, 'long'), (5, len(hello) + size, 0, 'extra')])}
+for name, b in [*sets.items(), *rings.items()]: open(os.path.join(folder, name), 'wb').write(b)
+def split(n, media, inside=False):
+    def change(rows, streams):
+        alone(rows, n)
+        for r in rows['File']: r[7] = {'odd': 1, 'hello': 2, 'long': 3, 'extra': 4}[r[0]]
+        rows['Media'][:] = [[i + 1, last, None, ('#' if inside else '') + name, None, None] for i, (last, name) in enumerate(media)]
+        del streams['cab1']
+        if inside: streams.update(sets)
+    return change
+package(folder, 'split1', 0x68, '1.0.0', dlls, change=split(0x68, [(3, 'd1.cab'), (3, 'd2.cab'), (4, 'd3.cab')]))
+# The file is said to be in the last cabinet, and the middle one isn't in the table.
+package(folder, 'split2', 0x69, '1.0.0', dlls, change=split(0x69, [(2, 'd1.cab'), (4, 'd3.cab')]))
+package(folder, 'split3', 0x6C, '1.0.0', dlls, change=split(0x6C, [(3, 'd1.cab'), (3, 'd2.cab'), (4, 'd3.cab')], True))
+package(folder, 'ring', 0x7A, '1.0.0', dlls, change=split(0x7A, [(4, 'ring.cab')]))
+package(folder, 'back', 0x7A, '1.0.0', dlls, change=split(0x7A, [(4, 'back.cab')]))
+def force(rows, streams):
+    alone(rows, 0x6A)
+    step(rows, 'InstallExecute', 5200)
+    step(rows, 'ForceReboot', 5210, 'NOT AFTERREBOOT')
+package(folder, 'force', 0x6A, '1.0.0', dlls, change=force)
+# Components with conditions, of which one is asked again at a repair.
+def again(rows, streams):
+    alone(rows, 0x6B)
+    component(rows, 'c_main')[4] = component(rows, 'c_sub')[4] = 'GONE <> "1"'
+    component(rows, 'c_sub')[3] |= 64
+package(folder, 'again', 0x6B, '1.0.0', dlls, change=again)
+# What says that a program is there for others: classes, names, extensions, kinds of content.
+C1, A1 = '{0000C001-1111-4222-8333-444455556666}', '{0000A001-1111-4222-8333-444455556666}'
+def shown(rows, streams):
+    alone(rows, 0x6D)
+    streams['Icon.small.ico'] = b'not really an icon'
+    for i, a in enumerate(['RegisterClassInfo', 'RegisterExtensionInfo', 'RegisterProgIdInfo', 'RegisterMIMEInfo']):
+        rows['InstallExecuteSequence'] += [[a, None, 4600 + i], ['Unr' + a[1:], None, 2700 + i]]
+package(folder, 'shown', 0x6D, '1.0.0', dlls, change=shown, more={
+    'Class': ([('CLSID', s(38, KEY)), ('Context', s(32, KEY)), ('Component_', s(72, KEY)), ('ProgId_Default', s(255, NULL)), ('Description', s(255, NULL)), ('AppId_', s(38, NULL)), ('FileTypeMask', s(255, NULL)),
+        ('Icon_', s(72, NULL)), ('IconIndex', I2 | NULL), ('DefInprocHandler', s(32, NULL)), ('Argument', s(255, NULL)), ('Feature_', s(38)), ('Attributes', I2 | NULL)],
+        [[C1, 'LocalServer32', 'c_main', 'Small.Thing.1', 'A small thing', A1, '0,2,FFFF,4D41;2,2,,5354', 'small.ico', 3, '2', '/embed', 'Main', 1]]),
+    'AppId': ([('AppId', s(38, KEY)), ('RemoteServerName', s(255, NULL)), ('LocalService', s(255, NULL)), ('ServiceParameters', s(255, NULL)), ('DllSurrogate', s(255, NULL)), ('ActivateAtStorage', I2 | NULL), ('RunAsInteractiveUser', I2 | NULL)],
+        [[A1, None, 'SmallService', '-run', None, 1, 1]]),
+    'ProgId': ([('ProgId', s(255, KEY)), ('ProgId_Parent', s(255, NULL)), ('Class_', s(38, NULL)), ('Description', s(255, NULL)), ('Icon_', s(72, NULL)), ('IconIndex', I2 | NULL)],
+        [['Small.Thing.1', None, C1, 'A small thing', 'small.ico', 1], ['Small.Thing', 'Small.Thing.1', None, 'A small thing', None, None], ['Small.File', None, None, 'A small file', None, None]]),
+    'Extension': ([('Extension', s(255, KEY)), ('Component_', s(72, KEY)), ('ProgId_', s(255, NULL)), ('MIME_', s(64, NULL)), ('Feature_', s(38))], [['smallfile', 'c_main', 'Small.File', 'small/file', 'Main']]),
+    'Verb': ([('Extension_', s(255, KEY)), ('Verb', s(32, KEY)), ('Sequence', I2 | NULL), ('Command', s(255, NULL)), ('Argument', s(255, NULL))], [['smallfile', 'print', 3, '&Print', '/p "%1"'], ['smallfile', 'view', 1, None, '"%1"']]),
+    'MIME': ([('ContentType', s(64, KEY)), ('Extension_', s(255)), ('CLSID', s(38, NULL))], [['small/file', 'smallfile', C1]]),
+    'Icon': ([('Name', s(72, KEY)), ('Data', STREAM)], [['small.ico', 1]])})

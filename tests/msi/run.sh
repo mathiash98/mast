@@ -18,6 +18,7 @@ for kind in x86_64 i686; do
   [ $kind = x86_64 ] || entry=_DllMainCRTStartup@12
   $kind-w64-mingw32-gcc -shared -O1 -Wall -fno-builtin -nostdlib -Wl,-e,$entry -Wl,--kill-at "$here/actions.c" -o "$out/actions-$kind.dll" -lmsi -luser32 -ladvapi32 -lkernel32
   $kind-w64-mingw32-gcc -O1 -Wall "$here/check.c" -o "$out/check-$kind.exe" -lmsi
+  $kind-w64-mingw32-gcc -O1 -Wall "$here/products.c" -o "$out/products-$kind.exe" -lmsi
   $kind-w64-mingw32-gcc -O1 -Wall -Wno-unknown-pragmas "$here/cabinets.c" -o "$out/cabinets-$kind.exe" -lcabinet -lrstrtmgr
 done
 python3 "$here/make.py" "$out" "$out/actions-x86_64.dll" "$out/actions-i686.dll"
@@ -27,6 +28,11 @@ for kind in x86_64 i686; do
   timeout 120 "$mast" run "$out/check-$kind.exe" > "$out/$kind.out" 2> "$out/$kind.err" || code=$?
   tr -d '\r' < "$out/$kind.out" > "$out/$kind.txt"
   if [ $code = 0 ] && diff "$here/check.txt" "$out/$kind.txt"; then echo "functions $kind: ok"; else bad "functions $kind" "exit code $code"; tail -3 "$out/$kind.err"; fi
+  # In a container of its own, so that nothing of the first is in the way.
+  code=0
+  MAST_CONTAINERS="$out/products-$kind" timeout 240 "$mast" run "$out/products-$kind.exe" > "$out/products-$kind.out" 2> "$out/products-$kind.err" || code=$?
+  tr -d '\r' < "$out/products-$kind.out" > "$out/products-$kind.txt"
+  if [ $code = 0 ] && diff "$here/products.txt" "$out/products-$kind.txt"; then echo "products $kind: ok"; else bad "products $kind" "exit code $code"; tail -3 "$out/products-$kind.err"; fi
   code=0
   timeout 60 "$mast" run "$out/cabinets-$kind.exe" > "$out/cabinets-$kind.out" 2> "$out/cabinets-$kind.err" || code=$?
   tr -d '\r' < "$out/cabinets-$kind.out" > "$out/cabinets-$kind.txt"

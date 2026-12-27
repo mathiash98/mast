@@ -203,11 +203,8 @@ fn unpack<S: Sys>(s: &S, cabinet: Wide, folder: Wide, list: Wide) -> Answer {
         let mut l = list;
         while l.count != 0 { let one = l.first(l.find(58)); if text::same(one, w) { wanted = true; } l = l.from(one.count + 1); }
         // A name never leads out of the folder.
-        let mut out = w.get(0) == 92 || w.find(58) < w.count;
-        let mut p = w;
-        loop { let one = p.first(p.find(92)); if one.is(b"..") { out = true; } if one.count == p.count { break; } p = p.from(one.count + 1); }
-        if wanted && !out {
-            let to = joined(s, folder, w);
+        if wanted && !crate::cab::leads_out(w) {
+            let to = crate::path::full(s, joined(s, folder, w));
             e = if make_folders(s, to.first(to.after_last(92))) { infrun::taken_out(s, c, i, to)? } else { 3 };
         }
         s.set_t(SCRATCH, mark);

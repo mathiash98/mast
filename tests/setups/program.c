@@ -91,6 +91,30 @@ static void inf(void) {
     CHECK(RegOpenKeyA(HKEY_CURRENT_USER, "Software\\MastInf", &r) == ERROR_FILE_NOT_FOUND);
 }
 
+/* The services that an INF file adds and removes, with the flags of its lines. */
+static DWORD word_of(const char *path, const char *name) { DWORD v = 99, n = 4; RegGetValueA(HKEY_LOCAL_MACHINE, path, name, RRF_RT_REG_DWORD, NULL, &v, &n); return v; }
+static void serving(void) {
+    #define SERVICES "System\\CurrentControlSet\\Services\\"
+    put("s.inf", "[Version]\r\nSignature=\"$CHICAGO$\"\r\n[First]\r\nAddService=MastInfOne,,Install,Log,Application,MastInfSource\r\n[Again]\r\nAddService=MastInfOne,0x18,Other\r\n"
+        "[Over]\r\nAddService=MastInfOne,,Other\r\n[Gone]\r\nDelService=MastInfOne,4,Application,MastInfSource\r\n[Install]\r\nDisplayName=First name\r\nServiceType=0x10\r\nStartType=3\r\n"
+        "ErrorControl=1\r\nServiceBinary=%11%\\none.exe\r\nAddReg=Own\r\n[Other]\r\nDisplayName=Second name\r\nServiceType=0x10\r\nStartType=4\r\nErrorControl=0\r\nServiceBinary=%11%\\none.exe\r\n"
+        "[Own]\r\nHKR,Parameters,Number,0x10001,5\r\n[Log]\r\nAddReg=Source\r\n[Source]\r\nHKR,,TypesSupported,0x10001,7\r\n");
+    char t[MAX_PATH], w[100] = ""; GetFullPathNameA("s.inf", MAX_PATH, t, NULL);
+    DWORD n = sizeof w; HKEY k; HINF h = SetupOpenInfFileA(t, NULL, INF_STYLE_WIN4, NULL); CHECK(h != INVALID_HANDLE_VALUE);
+    CHECK(SetupInstallServicesFromInfSectionA(h, "First", 0));
+    CHECK(word_of(SERVICES "MastInfOne", "Start") == 3 && word_of(SERVICES "MastInfOne\\Parameters", "Number") == 5);
+    CHECK(word_of(SERVICES "EventLog\\Application\\MastInfSource", "TypesSupported") == 7);
+    /* SPSVCINST_NOCLOBBER_DISPLAYNAME and _STARTTYPE: what a person has set stays, and the rest is the file's. */
+    CHECK(SetupInstallServicesFromInfSectionA(h, "Again", 0));
+    CHECK(word_of(SERVICES "MastInfOne", "Start") == 3 && word_of(SERVICES "MastInfOne", "ErrorControl") == 0);
+    CHECK(!RegGetValueA(HKEY_LOCAL_MACHINE, SERVICES "MastInfOne", "DisplayName", RRF_RT_REG_SZ, NULL, w, &n) && !strcmp(w, "First name"));
+    CHECK(SetupInstallServicesFromInfSectionA(h, "Over", 0) && word_of(SERVICES "MastInfOne", "Start") == 4);
+    CHECK(SetupInstallServicesFromInfSectionA(h, "Gone", 0));
+    CHECK(RegOpenKeyA(HKEY_LOCAL_MACHINE, SERVICES "EventLog\\Application\\MastInfSource", &k) == ERROR_FILE_NOT_FOUND);
+    CHECK(RegOpenKeyA(HKEY_LOCAL_MACHINE, SERVICES "MastInfOne", &k) == ERROR_FILE_NOT_FOUND);
+    SetupCloseInfFile(h);
+}
+
 static void rights(void) {
     /* Whether this one is an administrator, as the examples of CheckTokenMembership and AccessCheck ask it. */
     SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY; PSID admins; BOOL in = FALSE;
@@ -301,7 +325,7 @@ int main(int argc, char **argv) {
         WaitForSingleObject(i.hProcess, INFINITE); GetExitCodeProcess(i.hProcess, &x); return (int)x;
     }
     if (!strcmp(p, "base")) { CHECK((ULONG_PTR)GetModuleHandleA(NULL) == ((ULONG_PTR)1 << 16 << 16)); void *q = malloc(1000); CHECK(q); free(q); }
-    else if (!strcmp(p, "fusion")) fusion(0); else if (!strcmp(p, "unfusion")) fusion(1); else if (!strcmp(p, "engine") && argc > 2) engine(argv[2]); else if (!strcmp(p, "inf")) inf(); else if (!strcmp(p, "rights")) rights();
+    else if (!strcmp(p, "fusion")) fusion(0); else if (!strcmp(p, "unfusion")) fusion(1); else if (!strcmp(p, "engine") && argc > 2) engine(argv[2]); else if (!strcmp(p, "inf")) inf(); else if (!strcmp(p, "serving")) serving(); else if (!strcmp(p, "rights")) rights();
     else if (!strcmp(p, "versions")) versions(); else if (!strcmp(p, "delay")) delay(); else if (!strcmp(p, "media")) media(); else if (!strcmp(p, "names")) names(); else if (!strcmp(p, "over")) over();
     else { printf("no such part\n"); return 2; }
     printf("%s: done, %d failed\n", p, failed);

@@ -50,7 +50,9 @@ const D_STREAMS: u64 = 120;
 pub const D_CHANGED: u64 = 128;
 /// How many have it: its handle, its views, and the streams that records hold.
 const D_REFS: u64 = 136;
-const D_SIZE: u64 = 144;
+/// Tables that were dropped. A view may have one still, so they stay as long as the database.
+const D_DROPPED: u64 = 144;
+const D_SIZE: u64 = 152;
 
 // A table.
 pub const T_NEXT: u64 = 0;
@@ -319,6 +321,8 @@ pub fn close<S: Sys>(s: &S, d: u64) {
     if refs != 0 { return; }
     let mut t = peek(d + D_TABLES);
     while t != 0 { let next = peek(t + T_NEXT); free_table(t); t = next; }
+    t = peek(d + D_DROPPED);
+    while t != 0 { let next = peek(t + T_NEXT); free_table(t); t = next; }
     let mut x = peek(d + D_STREAMS);
     while x != 0 { if peek(x + X_DATA) != 0 { give_back(peek(x + X_DATA)); } x = peek(x + X_NEXT); }
     let mut a = peek(d + D_ARENA);
@@ -556,7 +560,8 @@ pub fn drop_table(d: u64, t: u64) {
     if before == 0 { poke(d + D_TABLES, peek(t + T_NEXT)); } else { poke(before + T_NEXT, peek(t + T_NEXT)); }
     let x = stream(d, wide(peek(t + T_NAME)), 1);
     if x != 0 { drop_stream(d, x); }
-    free_table(t);
+    poke(t + T_NEXT, peek(d + D_DROPPED));
+    poke(d + D_DROPPED, t);
     poke(d + D_CHANGED, 1);
 }
 /// A further column, with null in every row.
@@ -573,7 +578,7 @@ pub fn add_column(d: u64, t: u64, name: u64, kind: u64, temporary: bool) {
         let old = row(t, i);
         let new = new_row(t);
         copy(new, old, 8 + 8 * n);
-        give_back(old);
+        // A view may have the old one still, so it stays.
         poke(peek(t + T_ROWS) + 8 * i, new);
     }
     poke(d + D_CHANGED, 1);
