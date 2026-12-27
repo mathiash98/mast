@@ -230,11 +230,9 @@ uint64_t mast_arm_stop(uint64_t thread) { return (uint64_t)pthread_kill((pthread
 // Whether a word could be an instruction, as far as its class says.
 static int instruction(uint32_t word) { uint32_t class = word >> 25 & 15; return class > 3 || class == 2; }
 
-// Makes whole pages ones of code, which can be run and read. What they were before the program runs them is data to the Mac.
-uint64_t mast_arm_code(uint64_t at, uint64_t size) {
-    uint32_t *w = (uint32_t *)at, *end = (uint32_t *)(at + size);
-    int open = 0;
-    for (uint32_t *p = w; p < end; p++) {
+// Looks for the next word from `p` to `end` that can't run as it is, in pages that begin at `w`, and gives what is to be there instead.
+uint32_t *mast_arm_unfit(uint32_t *w, uint32_t *p, uint32_t *end, uint32_t *instead) {
+    for (; p < end; p++) {
         int service = (*p & 0xFFE0001F) == 0xD4000001, cycles = (*p & 0xFFFFFFE0) == 0xD53B9D00;
         if (!service && !cycles) continue;
         // Data among the code looks like one once in 65,536 words. It keeps its bytes, unless a return follows as in every
@@ -242,10 +240,37 @@ uint64_t mast_arm_code(uint64_t at, uint64_t size) {
         int sure = p + 1 < end && p[1] == 0xD65F03C0;
         if (!sure) { sure = 1; for (int i = -4; i <= 4; i++) if (p + i >= w && p + i < end && !instruction(p[i])) sure = 0; }
         if (!sure) continue;
+        *instead = service ? *p ^ 3 : 0xD53BE040 | (*p & 31);
+        return p;
+    }
+    return NULL;
+}
+
+// Puts memory of the process's own in the place of whole pages, with the same bytes. At no moment is there anything else.
+int mast_arm_replace(uint64_t at, uint64_t size) {
+    void *copy = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (copy == MAP_FAILED) return 0;
+    memcpy(copy, (void *)at, size);
+    mach_vm_address_t to = at;
+    vm_prot_t now, most;
+    kern_return_t r = mach_vm_remap(mach_task_self(), &to, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (mach_vm_address_t)copy, FALSE, &now, &most, VM_INHERIT_COPY);
+    munmap(copy, size);
+    return r == KERN_SUCCESS;
+}
+
+// Makes whole pages ones of code, which can be run and read. What they were before the program runs them is data to the Mac.
+uint64_t mast_arm_code(uint64_t at, uint64_t size) {
+    uint32_t *w = (uint32_t *)at, *end = (uint32_t *)(at + size), instead;
+    int open = 0;
+    for (uint32_t *p = w; (p = mast_arm_unfit(w, p, end, &instead)); p++) {
         if (!open && mprotect((void *)at, size, PROT_READ | PROT_WRITE)) return 0;
         open = 1;
-        *p = service ? *p ^ 3 : 0xD53BE040 | (*p & 31);
+        *p = instead;
     }
+    sys_icache_invalidate((void *)at, size);
+    if (!mprotect((void *)at, size, PROT_READ | PROT_EXEC)) return 1;
+    // A large image is the file that a session's processes share, and the Mac runs none of that unless somebody signed it.
+    if (mprotect((void *)at, size, PROT_READ) || !mast_arm_replace(at, size)) return 0;
     sys_icache_invalidate((void *)at, size);
     return mprotect((void *)at, size, PROT_READ | PROT_EXEC) == 0;
 }
