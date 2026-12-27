@@ -22,6 +22,8 @@ HRESULT make_engine_factory(const GUID &iid, mbi::any out);
 std::vector<Class> transform_classes(), show_classes(), device_classes();
 Ref<IMFSample> packed_sample(const AVPacket *p);
 extern const std::vector<mbi_export> platform_exports, source_exports, reader_exports, writer_exports, transform_exports, session_exports, play_exports, show_exports, allocator_exports;
+extern const std::vector<mbi_export> dxcore_exports;                                 // dxcore.cpp
+std::vector<mbi_interface> dxcore_interfaces();
 
 // The player's lines for a source: which tracks a program chose of it goes by the ids of its streams.
 int track_of(IMFMediaSource *source, IMFStreamDescriptor *stream);

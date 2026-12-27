@@ -1352,7 +1352,10 @@ What is there:
   program's own, `IMFMediaEngine` with frames into Direct3D 11 textures, and MFPlay.
 - **DirectShow**: the filter graph with `RenderFile` and filters that a program adds or connects itself, also of its own;
   control, events, seeking, rate, volume; the Video Renderer, VMR-7, VMR-9 and EVR in a window of theirs, in one that the program
-  gives them, or windowless; the sample grabber and the null renderer; and the device enumerator.
+  gives them, or windowless; the sample grabber and the null renderer; the device enumerator; and
+  the capture graph builder, which joins filters but has no cameras.
+- **DXCore** (`bridges/media/dxcore.cpp`): the adapters of the program's DXGI, with the same numbers. Generic machine learning and
+  notifications of the memory's budget aren't claimed.
 
 What isn't:
 

@@ -257,7 +257,7 @@ static void registered() {
 int main(int count, char **args) {
     const struct { const char *name; void (*what)(); } parts[] = { { "reader", reader }, { "hevc", hevc }, { "sound", sound }, { "files", files }, { "async", async }, { "streams", streams }, { "platform", platform }, { "sources", sources }, { "decoders", decoders }, { "converters", converters }, { "registered", registered }, { "write", write_part },
         { "session", session_part }, { "grab", grab_part }, { "sink", sink_part }, { "engine", engine_part }, { "texture", texture_part }, { "play", play_part },
-        { "graph", graph_part }, { "windowless", windowless_part }, { "grabber", grabber_part }, { "capture", capture_part }, { "custom", custom_part }, { "devices", devices_part }, { "show-sound", show_sound_part }, { "moved-sound", moved_sound_part }, { "play-sound", play_sound_part },
+        { "graph", graph_part }, { "windowless", windowless_part }, { "grabber", grabber_part }, { "capture", capture_part }, { "dxcore", dxcore_part }, { "custom", custom_part }, { "devices", devices_part }, { "show-sound", show_sound_part }, { "moved-sound", moved_sound_part }, { "play-sound", play_sound_part },
     };
     CoInitializeEx(NULL, COINIT_MULTITHREADED); IS(MFStartup(MF_VERSION, MFSTARTUP_FULL), S_OK);
     for (auto &p : parts) if (count > 1 && !strcmp(args[1], p.name)) { p.what(); printf("%s: done, %d failed\n", p.name, failures); fflush(stdout); return failures != 0; }

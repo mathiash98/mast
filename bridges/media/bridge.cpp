@@ -50,11 +50,12 @@ extern "C" __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_e
         add("mfplay.dll", play);
         add("mfmediaengine.dll", server);
         add("quartz.dll", quartz);
+        add("mastdxc.dll", dxcore_exports);
         // The decoders' own DLLs and some of DirectShow's, which have nothing but their classes.
         for (auto name : { "msmpeg2vdec.dll", "msauddecmft.dll", "mp3dmod.dll", "colorcnv.dll", "resampledmo.dll", "msvproc.dll", "hevcdecoder.dll", "mp4sdecd.dll", "mfmjpegdec.dll", "msvp9dec.dll", "qedit.dll", "devenum.dll", "evr.dll" }) add(name, server);
         return v;
     }();
-    static const std::vector<mbi_interface> interfaces = joined<mbi_interface>({ sound_interfaces(), interfaces_of<IUnknown, IClassFactory, ISequentialStream, IStream, IMFAttributes, IMFMediaType, IMFVideoMediaType, IMFAudioMediaType, IMFMediaBuffer, IMF2DBuffer, IMF2DBuffer2, IMFDXGIBuffer, IMFSample,
+    static const std::vector<mbi_interface> interfaces = joined<mbi_interface>({ sound_interfaces(), dxcore_interfaces(), interfaces_of<IUnknown, IClassFactory, ISequentialStream, IStream, IMFAttributes, IMFMediaType, IMFVideoMediaType, IMFAudioMediaType, IMFMediaBuffer, IMF2DBuffer, IMF2DBuffer2, IMFDXGIBuffer, IMFSample,
         IMFMediaEvent, IMFMediaEventGenerator, IMFMediaEventQueue, IMFAsyncResult, IMFAsyncCallback, IMFByteStream, IMFCollection, IMFActivate, IMFDXGIDeviceManager, IMFMediaSource, IMFMediaStream, IMFStreamDescriptor, IMFPresentationDescriptor,
         IMFMediaTypeHandler, IMFSourceResolver, IMFTopologyNode, IMFTopology, IMFTopoLoader, IMFMediaSession, IMFMediaSink, IMFStreamSink, IMFClock, IMFPresentationClock, IMFPresentationTimeSource, IMFClockStateSink, IMFGetService, IMFRateControl,
         IMFRateSupport, IMFSimpleAudioVolume, IMFAudioStreamVolume, IMFSampleGrabberSinkCallback, IMFVideoDisplayControl, IMFVideoSampleAllocator, IMFVideoSampleAllocatorEx, IMFVideoSampleAllocatorNotify, IMFVideoSampleAllocatorCallback, IMFShutdown, IMFTransform, IMFSourceReader, IMFSourceReaderEx, IMFSourceReaderCallback, IMFSinkWriter, IMFSinkWriterCallback, IMFReadWriteClassFactory, IWMResamplerProps, IMFMediaEngine, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineClassFactory, IMFMediaError, IMFMediaTimeRange, IMFMediaEngineSrcElements,
