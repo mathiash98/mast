@@ -11,6 +11,7 @@ use crate::effects::*;
 use crate::k_base::{fail, narrow_in};
 use crate::own::{Buffer, Wide, ascii, copy, give_back, keep, scratch};
 use crate::rtl::set_last_error;
+use crate::secure;
 use crate::state::*;
 use crate::text;
 
@@ -34,9 +35,9 @@ pub const PROVIDER: u64 = 0x4D415354;
 const O_NEXT: u64 = 0;
 const O_KIND: u64 = 8;
 pub const O_ALGORITHM: u64 = 16;
+/// Of a hash: the state of the Mac's, once it has data.
 pub const O_DATA: u64 = 24;
 const O_SIZE: u64 = 32;
-const O_ROOM: u64 = 40;
 const O_DONE: u64 = 48;
 /// The key of an HMAC: its size and its bytes.
 const O_KEY: u64 = 56;
@@ -290,18 +291,10 @@ pub fn CryptHashData<S: Sys>(s: &S, h: u64, from: u64, size: u64, _flags: u64) -
     let size = size & 0xFFFFFFFF;
     if size == 0 { return Ok(1); }
     let p = s.span(from, size, READ)?;
-    let (have, room) = (peek(o + O_SIZE), peek(o + O_ROOM));
-    if have + size > room {
-        let mut more = if room == 0 { 256 } else { 2 * room };
-        while more < have + size { more = 2 * more; }
-        let new = keep(more);
-        if have != 0 { copy(new, peek(o + O_DATA), have); }
-        if peek(o + O_DATA) != 0 { give_back(peek(o + O_DATA)); }
-        poke(o + O_DATA, new);
-        poke(o + O_ROOM, more);
-    }
-    copy(peek(o + O_DATA) + have, p, size);
-    poke(o + O_SIZE, have + size);
+    let kind = digest_kind(kind_in(o));
+    if kind == 0 { return fail(s, NTE_BAD_HASH_STATE); }
+    let state = state_of(s, o, kind);
+    s.secure(secure::HASH_MORE, kind, if peek(o + O_KEY) != 0 { 1 } else { 0 }, state, p, size, 0);
     Ok(1)
 }
 /// The hash that an HMAC is made with is in the upper half of its algorithm.
@@ -310,13 +303,21 @@ fn kind_in(o: u64) -> u64 { let a = peek(o + O_ALGORITHM); if a >> 32 != 0 { a >
 pub fn digest_of<S: Sys>(s: &S, h: u64) -> Option<(u64, u64, u64)> {
     match object_of(s, h, HASH) { Some(o) => { let n = finish(s, o); Some((digest_kind(kind_in(o)), o + O_DIGEST, n)) } None => None }
 }
+/// The state of a hash that takes data. It begins with the first, as the kind of an HMAC is told after it was made.
+fn state_of<S: Sys>(s: &S, o: u64, kind: u64) -> u64 {
+    if peek(o + O_DATA) == 0 {
+        poke(o + O_DATA, keep(secure::HASH_STATE));
+        let k = peek(o + O_KEY);
+        s.secure(secure::HASH_BEGIN, kind, if k != 0 { 1 } else { 0 }, peek(o + O_DATA), if k != 0 { k + 8 } else { 0 }, if k != 0 { peek(k) } else { 0 }, 0);
+    }
+    peek(o + O_DATA)
+}
 /// The digest of a hash, made the first time it is asked for; then the hash takes no more data.
 fn finish<S: Sys>(s: &S, o: u64) -> u64 {
     let kind = digest_kind(kind_in(o));
     if peek(o + O_DONE) == 0 {
-        let at = if peek(o + O_DATA) != 0 { peek(o + O_DATA) } else { o + O_DIGEST };
-        let k = peek(o + O_KEY);
-        s.digest(kind, if k != 0 { k + 8 } else { 0 }, if k != 0 { peek(k) } else { 0 }, at, peek(o + O_SIZE), o + O_DIGEST);
+        let state = state_of(s, o, kind);
+        s.secure(secure::HASH_END, kind, if peek(o + O_KEY) != 0 { 1 } else { 0 }, state, o + O_DIGEST, 0, 0);
         poke(o + O_DONE, 1);
     }
     digest_size(kind)
@@ -353,6 +354,7 @@ pub fn CryptSetHashParam<S: Sys>(s: &S, h: u64, which: u64, from: u64, flags: u6
     if which & 0xFFFFFFFF == 5 && peek(o + O_KEY) != 0 {
         let a = s.r32(from)?;
         if digest_kind(a) == 0 { return fail(s, NTE_BAD_ALGID); }
+        if peek(o + O_DATA) != 0 { return fail(s, NTE_BAD_HASH_STATE); }
         poke(o + O_ALGORITHM, CALG_HMAC | a << 32);
         return Ok(1);
     }
@@ -369,7 +371,7 @@ pub fn CryptDuplicateHash<S: Sys>(s: &S, h: u64, _reserved: u64, _flags: u64, ou
     copy(c, o, O_TOTAL);
     poke(c + O_NEXT, next);
     if peek(o + O_KEY) != 0 { let n = 8 + peek(peek(o + O_KEY)); let k = keep(n); copy(k, peek(o + O_KEY), n); poke(c + O_KEY, k); }
-    if peek(o + O_DATA) != 0 { let d = keep(peek(o + O_ROOM)); copy(d, peek(o + O_DATA), peek(o + O_SIZE)); poke(c + O_DATA, d); }
+    if peek(o + O_DATA) != 0 { let d = keep(secure::HASH_STATE); copy(d, peek(o + O_DATA), secure::HASH_STATE); poke(c + O_DATA, d); }
     s.w64(out, c)?;
     Ok(1)
 }

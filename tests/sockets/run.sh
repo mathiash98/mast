@@ -12,7 +12,7 @@ x86_64-w64-mingw32-gcc -O2 -Wall -static tests/sockets/net.c -o "$out/net.exe" -
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations"
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 failed=0
-if [ "${1:-}" != news ]; then
+if [ "${1:-}" != news ] && [ "${1:-}" != adapters ]; then
   echo "translated:"
   (cd "$out" && "$mast" run net.exe ${1:+"$1"}) || failed=$((failed + 1))
   echo "interpreted:"
@@ -30,5 +30,12 @@ if [ -z "${1:-}" ] || [ "$1" = news ]; then
   wait "$news" || failed=$((failed + 1))
   exec 3>&-
   cat "$out/news.txt"
+fi
+if [ -z "${1:-}" ] || [ "$1" = adapters ]; then
+  # What the Mac itself says of its network, whatever it is on. And what 32-bit programs have another layout for.
+  server=$(scutil --dns | awk '$1 ~ /^nameserver/ && $3 ~ /^[0-9.]+$/ { print $3; exit }') gateway=$(route -n get default 2> /dev/null | awk '$1 == "gateway:" && $2 ~ /^[0-9.]+$/ { print $2 }')
+  i686-w64-mingw32-gcc -O2 -Wall -static tests/sockets/net.c -o "$out/net32.exe" -lws2_32 -lmswsock -liphlpapi
+  for part in messages lookups names options; do (cd "$out" && "$mast" run net32.exe $part) || failed=$((failed + 1)); done
+  for program in net net32; do (cd "$out" && "$mast" run $program.exe adapters "${server:-none}" "${gateway:-none}") || failed=$((failed + 1)); done
 fi
 [ "$failed" = 0 ] && echo "sockets: passed" || { echo "sockets: $failed runs failed"; exit 1; }

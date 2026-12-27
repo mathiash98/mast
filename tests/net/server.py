@@ -1,7 +1,7 @@
 # Copyright 2026 MetalSharp
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# tests/net/server.py FOLDER: what tests/net/program.cpp talks to, on 127.0.0.1 alone: HTTP with exact bytes, TLS with
+# tests/net/server.py FOLDER PORT: what tests/net/program.cpp talks to, on 127.0.0.1 alone: HTTP with exact bytes, TLS with
 # the folder's certificates, an HTTP and a SOCKS proxy, and WebSockets. Writes the ports to FOLDER/ports when it is up.
 import base64, gzip, hashlib, os, socket, ssl, struct, sys, threading, time, zlib
 sys.dont_write_bytecode = True
@@ -294,6 +294,10 @@ def serve(s, secure=False, proxied=False):
                     s.sendall(piece(at, m))
                     at += m
                     count('sent', m)
+        elif path == '/middle.der':         # where "lone" says that its issuer is
+            count('middle')
+            with open(os.path.join(folder, 'middle.der'), 'rb') as f:
+                reply(s, 200, [], f.read())
         elif path == '/sent':
             with lock:
                 n = counts.pop('sent', 0)
@@ -421,10 +425,10 @@ def either(s):
         serve(s, True)
 
 
-def listen(name, what, cert=None, asks=None, protocols=None):
+def listen(name, what, cert=None, asks=None, protocols=None, port=0):
     l = socket.socket()
     l.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    l.bind(('127.0.0.1', 0))
+    l.bind(('127.0.0.1', port))
     l.listen(256)
     context = None
     if cert:
@@ -468,6 +472,8 @@ ports = [
     listen('good', lambda s: serve(s, True), 'good'),
     listen('other', lambda s: serve(s, True), 'other'),
     listen('expired', lambda s: serve(s, True), 'expired'),
+    listen('lone', lambda s: serve(s, True), 'lone'),
+    listen('issuers', serve, port=int(sys.argv[2])),
     listen('demands', lambda s: serve(s, True), 'good', ssl.CERT_REQUIRED),
     listen('asks', lambda s: serve(s, True), 'good', ssl.CERT_OPTIONAL),
     listen('two', either, 'good', None, ['h2', 'http/1.1']),

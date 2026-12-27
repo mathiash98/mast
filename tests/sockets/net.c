@@ -147,16 +147,34 @@ static void nonblocking(void) {
     WSAPOLLFD p[2] = {{c, POLLRDNORM, 0}, {s, POLLRDNORM | POLLWRNORM, 0}};
     CHECK(WSAPoll(p, 2, 1000) == 2 && (p[0].revents & POLLRDNORM) && (p[1].revents & POLLWRNORM) && !(p[1].revents & POLLRDNORM));
     CHECK(recv(c, b, sizeof b, 0) == 3);
-    // A failed connection that didn't wait: select's errors tell it.
+    // A connection that WSAPoll or SO_ERROR waited for is there for the calls that follow.
+    for (int i = 0; i < 2; i++) {
+        SOCKET k = socket(AF_INET, SOCK_STREAM, 0);
+        ioctlsocket(k, FIONBIO, &on);
+        CHECK(connect(k, (struct sockaddr *)&a, n) == 0 || WSAGetLastError() == WSAEWOULDBLOCK);
+        SOCKET other = accept(l, NULL, NULL);
+        WSAPOLLFD one = {k, POLLWRNORM, 0};
+        int problem = -1, room = sizeof problem;
+        if (i == 0) CHECK(WSAPoll(&one, 1, 5000) == 1 && one.revents == POLLWRNORM);
+        CHECK(!getsockopt(k, SOL_SOCKET, SO_ERROR, (char *)&problem, &room) && problem == 0);
+        CHECK(send(k, "x", 1, 0) == 1);
+        CHECK(recv(k, b, 1, 0) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
+        CHECK(recv(other, b, sizeof b, 0) == 1 && b[0] == 'x');
+        closesocket(other);
+        closesocket(k);
+    }
+    // A failed connection that didn't wait: select's errors tell it, and nothing else does.
     closesocket(l);
     SOCKET d = socket(AF_INET, SOCK_STREAM, 0);
     ioctlsocket(d, FIONBIO, &on);
     CHECK(connect(d, (struct sockaddr *)&a, n) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
     for (int i = 0; i < 2; i++) {
-        FD_ZERO(&w); FD_ZERO(&e);
-        FD_SET(d, &w); FD_SET(d, &e);
-        CHECK(select(0, NULL, &w, &e, &t) == 1 && FD_ISSET(d, &e) && !FD_ISSET(d, &w));
+        FD_ZERO(&w); FD_ZERO(&e); FD_ZERO(&rd);
+        FD_SET(d, &w); FD_SET(d, &e); FD_SET(d, &rd);
+        CHECK(select(0, &rd, &w, &e, &t) == 1 && FD_ISSET(d, &e) && !FD_ISSET(d, &w) && !FD_ISSET(d, &rd));
     }
+    WSAPOLLFD refused = {d, POLLWRNORM, 0};
+    CHECK(WSAPoll(&refused, 1, 1000) == 1 && (refused.revents & (POLLERR | POLLHUP)) == (POLLERR | POLLHUP));
     // The other end went: whoever waits for errors alone waits on.
     shutdown(s, SD_SEND);
     FD_ZERO(&rd); FD_SET(c, &rd);
@@ -190,12 +208,24 @@ static void datagrams(void) {
     CHECK(!getsockname(b, (struct sockaddr *)&at, &n) && at.sin_port != 0);
     CHECK(sendto(a, "datagram", 8, 0, (struct sockaddr *)&at, sizeof at) == 8);
     char buf[64];
-    struct sockaddr_in from;
-    int fn = sizeof from;
+    struct sockaddr_in from, mine = {0};
+    int fn = sizeof from, mn = sizeof mine;
+    // Sending gave it a port.
+    CHECK(!getsockname(a, (struct sockaddr *)&mine, &mn) && mine.sin_port != 0);
     CHECK(recvfrom(b, buf, sizeof buf, 0, (struct sockaddr *)&from, &fn) == 8 && fn == 16 && from.sin_addr.s_addr == inet_addr("127.0.0.1"));
     // Too long for the buffer: the start of it, and WSAEMSGSIZE.
     CHECK(sendto(a, "0123456789", 10, 0, (struct sockaddr *)&at, sizeof at) == 10);
     CHECK(recvfrom(b, buf, 4, 0, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE && !memcmp(buf, "0123", 4));
+    // The largest there is, also after the program asked for a small buffer.
+    static char large[65507], got[65507];
+    memset(large, 'x', sizeof large);
+    for (int i = 0; i < 2; i++) {
+        large[65506] = '0' + i;
+        CHECK(sendto(a, large, sizeof large, 0, (struct sockaddr *)&at, sizeof at) == 65507);
+        CHECK(recv(b, got, sizeof got, 0) == 65507 && !memcmp(got, large, sizeof got));
+        int small = 8192;
+        CHECK(!setsockopt(a, SOL_SOCKET, SO_SNDBUF, (char *)&small, sizeof small));
+    }
     int type = 0, size = sizeof type;
     CHECK(!getsockopt(a, SOL_SOCKET, SO_TYPE, (char *)&type, &size) && type == SOCK_DGRAM);
     unsigned int most = 0;
@@ -203,6 +233,73 @@ static void datagrams(void) {
     CHECK(!getsockopt(a, SOL_SOCKET, SO_MAX_MSG_SIZE, (char *)&most, &size) && most == 65507);
     closesocket(a);
     closesocket(b);
+}
+
+// A thread that waits in a call for a socket that another thread closes comes back with an error; one that waits for another
+// socket waits on.
+static struct waiting { int how; SOCKET s; volatile LONG result, error, done; } waits[7];
+static DWORD WINAPI wait_there(void *given) {
+    struct waiting *w = given;
+    char b[8];
+    LONG r = 0;
+    fd_set f;
+    FD_ZERO(&f);
+    FD_SET(w->s, &f);
+    WSAPOLLFD p = {w->s, POLLRDNORM, 0};
+    WSABUF all = {sizeof b, b};
+    DWORD n = 0, flags = 0;
+    switch (w->how) {
+        case 0: case 6: r = recv(w->s, b, sizeof b, 0); break;
+        case 1: r = accept(w->s, NULL, NULL) == INVALID_SOCKET ? -1 : 0; break;
+        case 2: r = recvfrom(w->s, b, sizeof b, 0, NULL, NULL); break;
+        case 3: r = select(0, &f, NULL, NULL, NULL); break;
+        case 4: r = WSAPoll(&p, 1, -1) == 1 && p.revents == POLLNVAL ? -1 : 0; break;
+        case 5: r = WSARecv(w->s, &all, 1, &n, &flags, NULL, NULL); break;
+    }
+    w->error = WSAGetLastError();
+    w->result = r;
+    w->done = 1;
+    return 0;
+}
+static void closing(void) {
+    SOCKET others[7];
+    HANDLE threads[7];
+    struct sockaddr_in at = {.sin_family = AF_INET};
+    int n = sizeof at;
+    for (int i = 0; i < 7; i++) {
+        struct sockaddr_storage a;
+        int an = sizeof a;
+        waits[i].how = i;
+        others[i] = INVALID_SOCKET;
+        if (i == 1) { waits[i].s = listener(AF_INET, &a, &an); memcpy(&at, &a, sizeof at); }
+        else if (i == 2) {
+            struct sockaddr_in any = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+            waits[i].s = socket(AF_INET, SOCK_DGRAM, 0);
+            CHECK(!bind(waits[i].s, (struct sockaddr *)&any, sizeof any));
+        } else CHECK(pair(AF_INET, &waits[i].s, &others[i]));
+        threads[i] = CreateThread(NULL, 0, wait_there, &waits[i], 0, NULL);
+    }
+    Sleep(200);
+    for (int i = 0; i < 6; i++) CHECK(!waits[i].done);
+    for (int i = 0; i < 6; i++) {
+        CHECK(!closesocket(waits[i].s));
+        CHECK(WaitForSingleObject(threads[i], 3000) == WAIT_OBJECT_0);
+        CHECK(waits[i].result == SOCKET_ERROR && (i == 4 || waits[i].error == (i == 3 ? WSAENOTSOCK : WSAEINTR)));
+        CHECK(send(waits[i].s, "x", 1, 0) == SOCKET_ERROR && WSAGetLastError() == WSAENOTSOCK);
+        CloseHandle(threads[i]);
+    }
+    // The port of the listener is free again.
+    SOCKET again = socket(AF_INET, SOCK_STREAM, 0);
+    int yes = 1;
+    CHECK(!setsockopt(again, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&yes, sizeof yes) && !bind(again, (struct sockaddr *)&at, n));
+    closesocket(again);
+    // The seventh slept through all that.
+    CHECK(!waits[6].done);
+    CHECK(send(others[6], "awake", 5, 0) == 5);
+    CHECK(WaitForSingleObject(threads[6], 3000) == WAIT_OBJECT_0 && waits[6].result == 5);
+    CloseHandle(threads[6]);
+    closesocket(waits[6].s);
+    for (int i = 0; i < 7; i++) if (others[i] != INVALID_SOCKET) closesocket(others[i]);
 }
 
 // By default a socket for all addresses and one for a single address may have the same port, in either order, and two for the
@@ -270,6 +367,35 @@ static void options(void) {
     CHECK(!WSAIoctl(c, SIO_KEEPALIVE_VALS, &k, sizeof k, NULL, 0, &r, NULL, NULL));
     SOCKET base = 0;
     CHECK(!WSAIoctl(c, SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &r, NULL, NULL) && base == c && r == sizeof base);
+    // The address here from which another is reached, and the interfaces, as programs that look for others on the same network ask.
+    struct sockaddr_in there = {0}, here = {0};
+    there.sin_family = AF_INET; there.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(!WSAIoctl(c, SIO_ROUTING_INTERFACE_QUERY, &there, sizeof there, &here, sizeof here, &r, NULL, NULL));
+    CHECK(r == sizeof here && here.sin_family == AF_INET && here.sin_port == 0 && here.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    INTERFACE_INFO all[64];
+    int loopbacks = 0;
+    CHECK(!WSAIoctl(c, SIO_GET_INTERFACE_LIST, NULL, 0, all, sizeof all, &r, NULL, NULL) && r >= sizeof *all && r % sizeof *all == 0);
+    for (DWORD i = 0; i < r / sizeof *all; i++)
+        if (all[i].iiAddress.AddressIn.sin_addr.s_addr == htonl(INADDR_LOOPBACK))
+            loopbacks += all[i].iiFlags & IFF_UP && all[i].iiFlags & IFF_LOOPBACK && !(all[i].iiFlags & IFF_POINTTOPOINT) && all[i].iiNetmask.AddressIn.sin_addr.s_addr == htonl(0xFF000000);
+    CHECK(loopbacks == 1);
+    CHECK(WSAIoctl(c, SIO_GET_INTERFACE_LIST, NULL, 0, all, 10, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEFAULT);
+    // .NET sets IPV6_PROTECTION_LEVEL; what can't be kept is refused.
+    SOCKET six = socket(AF_INET6, SOCK_DGRAM, 0);
+    v = 0; size = sizeof v;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, &size) && v == -1);
+    v = PROTECTION_LEVEL_UNRESTRICTED;
+    CHECK(!setsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, sizeof v));
+    v = 0;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, &size) && v == PROTECTION_LEVEL_UNRESTRICTED);
+    v = PROTECTION_LEVEL_RESTRICTED;
+    CHECK(setsockopt(six, IPPROTO_IPV6, IPV6_PROTECTION_LEVEL, (char *)&v, sizeof v) == SOCKET_ERROR && WSAGetLastError() == WSAENOPROTOOPT);
+    v = 1;
+    CHECK(!setsockopt(six, IPPROTO_IPV6, IPV6_DONTFRAG, (char *)&v, sizeof v));
+    CHECK(!setsockopt(six, IPPROTO_IPV6, 71, (char *)&v, sizeof v)); // IPV6_MTU_DISCOVER
+    v = 0;
+    CHECK(!getsockopt(six, IPPROTO_IPV6, 71, (char *)&v, &size) && v == 1);
+    closesocket(six);
     closesocket(c);
     closesocket(s);
 }
@@ -326,6 +452,85 @@ static void overlapped_port(void) {
     closesocket(s2);
     closesocket(c);
     CloseHandle(port);
+}
+
+// WSARecvMsg: where a datagram came from, and what the socket's options ask to be told of it; WSASendMsg with a message of its own.
+static DWORD control_of(WSAMSG *m, int level, int type, void *to, unsigned size) {
+    for (WSACMSGHDR *h = WSA_CMSG_FIRSTHDR(m); h; h = WSA_CMSG_NXTHDR(m, h))
+        if (h->cmsg_level == level && h->cmsg_type == type) { memcpy(to, WSA_CMSG_DATA(h), size); return (DWORD)(h->cmsg_len - WSA_CMSG_LEN(0)); }
+    return 0;
+}
+static void messages(void) {
+    GUID id = WSAID_WSARECVMSG;
+    DWORD r, on = 1;
+    for (int family = AF_INET; ; family = AF_INET6) {
+        int six = family == AF_INET6, level = six ? IPPROTO_IPV6 : IPPROTO_IP;
+        SOCKET in = socket(family, SOCK_DGRAM, 0), out = socket(family, SOCK_DGRAM, 0);
+        LPFN_WSARECVMSG receive = NULL;
+        CHECK(!WSAIoctl(in, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof id, &receive, sizeof receive, &r, NULL, NULL) && receive);
+        if (!receive) return;
+        char data[16], control[256];
+        struct sockaddr_storage at = {0}, from;
+        WSABUF b = {sizeof data, data};
+        WSAMSG m = {(struct sockaddr *)&from, sizeof from, &b, 1, {sizeof control, control}, 0};
+        CHECK(receive(in, &m, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL); // not bound
+        int n = six ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+        at.ss_family = family;
+        if (six) ((struct sockaddr_in6 *)&at)->sin6_addr = in6addr_loopback; else ((struct sockaddr_in *)&at)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(!bind(in, (struct sockaddr *)&at, n) && !getsockname(in, (struct sockaddr *)&at, &n));
+        CHECK(!setsockopt(in, level, six ? IPV6_PKTINFO : IP_PKTINFO, (char *)&on, sizeof on));
+        CHECK(!setsockopt(in, level, 50, (char *)&on, sizeof on)); // IP_RECVECN and IPV6_RECVECN
+        DWORD asked = 0;
+        int size = sizeof asked;
+        CHECK(!getsockopt(in, level, 50, (char *)&asked, &size) && asked == 1);
+        // Sent with ECN's bits as 2.
+        union { WSACMSGHDR h; char room[64]; } own = {0};
+        WSABUF hello = {5, (char *)"hello"};
+        WSAMSG w = {(struct sockaddr *)&at, n, &hello, 1, {WSA_CMSG_SPACE(sizeof(INT)), own.room}, 0};
+        own.h.cmsg_len = WSA_CMSG_LEN(sizeof(INT)); own.h.cmsg_level = level; own.h.cmsg_type = 50;
+        *(INT *)WSA_CMSG_DATA(&own.h) = 2;
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL) && r == 5);
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0;
+        CHECK(!receive(in, &m, &r, NULL, NULL) && r == 5 && !memcmp(data, "hello", 5));
+        CHECK(m.dwFlags == 0 && m.namelen == n && from.ss_family == family);
+        struct sockaddr_storage me = {0};
+        int mn = sizeof me;
+        getsockname(out, (struct sockaddr *)&me, &mn);
+        CHECK(((struct sockaddr_in *)&me)->sin_port == ((struct sockaddr_in *)&from)->sin_port);
+        INT ecn = 0;
+        CHECK(control_of(&m, level, 50, &ecn, sizeof ecn) == sizeof ecn && ecn == 2);
+        if (six) {
+            struct in6_pktinfo p = {0};
+            CHECK(control_of(&m, level, IPV6_PKTINFO, &p, sizeof p) == sizeof p && !memcmp(&p.ipi6_addr, &in6addr_loopback, 16) && p.ipi6_ifindex);
+        } else {
+            struct in_pktinfo p = {0};
+            CHECK(control_of(&m, level, IP_PKTINFO, &p, sizeof p) == sizeof p && p.ipi_addr.s_addr == htonl(INADDR_LOOPBACK) && p.ipi_ifindex);
+        }
+        // Too little room for the control data, then for the datagram.
+        w.Control.len = 0; w.Control.buf = NULL;
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        m.namelen = sizeof from; m.Control.len = 8; m.dwFlags = 0;
+        CHECK(!receive(in, &m, &r, NULL, NULL) && r == 5 && m.dwFlags == MSG_CTRUNC && m.Control.len == 0);
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0; b.len = 3;
+        CHECK(receive(in, &m, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE && m.dwFlags & MSG_TRUNC);
+        // Overlapped, by a port.
+        HANDLE port = CreateIoCompletionPort((HANDLE)in, NULL, 7, 0);
+        WSAOVERLAPPED o = {0};
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0; b.len = sizeof data;
+        memset(data, 0, sizeof data);
+        CHECK(receive(in, &m, NULL, &o, NULL) == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING);
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        ULONG_PTR key = 0;
+        LPOVERLAPPED done = NULL;
+        CHECK(GetQueuedCompletionStatus(port, &r, &key, &done, 5000) && key == 7 && done == &o && r == 5 && !memcmp(data, "hello", 5));
+        CHECK(m.namelen == n && m.Control.len > 0 && m.dwFlags == 0);
+        // A message that isn't known is refused, not dropped.
+        own.h.cmsg_type = 9999; w.Control.len = WSA_CMSG_SPACE(sizeof(INT)); w.Control.buf = own.room;
+        CHECK(WSASendMsg(out, &w, 0, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL);
+        closesocket(in); closesocket(out); CloseHandle(port);
+        if (six) break;
+    }
 }
 
 static volatile LONG routine_count, routine_bytes;
@@ -553,6 +758,30 @@ static void names(void) {
     CHECK(named && !strcmp(named->h_name, "localhost") && named->h_addrtype == AF_INET6 && !memcmp(named->h_addr_list[0], &this_one, 16));
     struct hostent *h = gethostbyname("localhost");
     CHECK(h && h->h_addrtype == AF_INET && h->h_length == 4 && h->h_addr_list[0] && *(u_long *)h->h_addr_list[0] == htonl(INADDR_LOOPBACK));
+    // This computer's own names, which no DNS is asked for: addresses that a socket here can have.
+    char own_names[2][64];
+    DWORD own_size = sizeof own_names[1];
+    CHECK(!gethostname(own_names[0], sizeof own_names[0]) && GetComputerNameA(own_names[1], &own_size));
+    for (int k = 0; k < 2; k++) {
+        h = gethostbyname(own_names[k]);
+        CHECK(h && h->h_addrtype == AF_INET && h->h_addr_list[0] && !strcmp(h->h_name, own_names[k]));
+        for (int i = 0; h && h->h_addr_list[i]; i++) {
+            SOCKET u = socket(AF_INET, SOCK_DGRAM, 0);
+            struct sockaddr_in here_too = {0};
+            here_too.sin_family = AF_INET;
+            here_too.sin_addr = *(struct in_addr *)h->h_addr_list[i];
+            CHECK(!bind(u, (struct sockaddr *)&here_too, sizeof here_too));
+            closesocket(u);
+        }
+        struct addrinfo own_hints = {0};
+        own_hints.ai_family = AF_INET; own_hints.ai_socktype = SOCK_STREAM; own_hints.ai_flags = AI_CANONNAME;
+        list = NULL;
+        CHECK(getaddrinfo(own_names[k], "80", &own_hints, &list) == 0 && list && list->ai_socktype == SOCK_STREAM && ((struct sockaddr_in *)list->ai_addr)->sin_port == htons(80));
+        CHECK(list && list->ai_canonname && !strcmp(list->ai_canonname, own_names[k]));
+        h = gethostbyname(own_names[k]);
+        CHECK(list && h && ((struct sockaddr_in *)list->ai_addr)->sin_addr.s_addr == *(u_long *)h->h_addr_list[0]);
+        freeaddrinfo(list);
+    }
     struct servent *sv = getservbyname("http", "tcp");
     CHECK(sv && sv->s_port == htons(80) && !strcmp(sv->s_proto, "tcp"));
     struct protoent *pe = getprotobyname("udp");
@@ -565,6 +794,54 @@ static void names(void) {
 }
 
 // A socket that another process gets: inherited, and duplicated.
+// GetAddrInfoExW beside the program: with a routine, with an event, and cancelled.
+// The two are in the library of the compiler, but not in its headers.
+INT WSAAPI GetAddrInfoExCancel(LPHANDLE handle);
+INT WSAAPI GetAddrInfoExOverlappedResult(LPOVERLAPPED overlapped);
+static struct { HANDLE told; DWORD error, thread; void *pointer; LONG times; } asked;
+static void CALLBACK on_answer(DWORD error, DWORD bytes, LPWSAOVERLAPPED o) {
+    (void)bytes;
+    asked.error = error; asked.thread = GetCurrentThreadId(); asked.pointer = ((OVERLAPPED *)o)->Pointer;
+    InterlockedIncrement(&asked.times);
+    SetEvent(asked.told);
+}
+static void lookups(void) {
+    ADDRINFOEXW *a = NULL, hints = {0};
+    OVERLAPPED o = {0};
+    HANDLE cancel = NULL;
+    WCHAR name[32] = L"127.0.0.1";
+    hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+    asked.told = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(GetAddrInfoExW(name, L"80", NS_DNS, NULL, &hints, &a, NULL, &o, on_answer, &cancel) == WSA_IO_PENDING && cancel);
+    name[0] = 0; // it has its own copy
+    CHECK(WaitForSingleObject(asked.told, 5000) == 0 && asked.error == 0 && asked.pointer == &a && asked.thread != GetCurrentThreadId());
+    CHECK(a && a->ai_family == AF_INET && ((struct sockaddr_in *)a->ai_addr)->sin_port == htons(80) && !a->ai_next);
+    CHECK(GetAddrInfoExOverlappedResult(&o) == 0);
+    CHECK(GetAddrInfoExCancel(&cancel) == WSA_INVALID_HANDLE); // it ended
+    if (a) FreeAddrInfoExW(a);
+    // By an event, and a name that isn't there.
+    OVERLAPPED e = {0};
+    e.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hints.ai_flags = AI_NUMERICHOST;
+    CHECK(GetAddrInfoExW(L"no number", NULL, NS_DNS, NULL, &hints, &a, NULL, &e, NULL, NULL) == WSA_IO_PENDING);
+    CHECK(WaitForSingleObject(e.hEvent, 5000) == 0 && !a && GetAddrInfoExOverlappedResult(&e) == WSAHOST_NOT_FOUND);
+    // Cancelled, if that comes first: told once either way.
+    for (int i = 0; i < 20; i++) {
+        asked.times = 0;
+        LONG r = GetAddrInfoExW(L"127.0.0.1", L"80", NS_DNS, NULL, &hints, &a, NULL, &o, on_answer, &cancel);
+        CHECK(r == WSA_IO_PENDING);
+        r = GetAddrInfoExCancel(&cancel);
+        CHECK(WaitForSingleObject(asked.told, 5000) == 0);
+        CHECK(r == 0 ? asked.error == WSA_E_CANCELLED && !a : r == WSA_INVALID_HANDLE && asked.error == 0 && a);
+        CHECK(GetAddrInfoExOverlappedResult(&o) == (INT)asked.error);
+        if (a) FreeAddrInfoExW(a);
+        Sleep(2);
+        CHECK(asked.times == 1);
+    }
+    CHECK(GetAddrInfoExOverlappedResult(NULL) == WSAEINVAL);
+    CloseHandle(e.hEvent); CloseHandle(asked.told);
+}
+
 static void children(void) {
     struct sockaddr_storage a;
     int an = sizeof a;
@@ -637,6 +914,82 @@ static void news(void) {
     CHECK(CancelMibChangeNotify2(a) == NO_ERROR && CancelMibChangeNotify2(i) == NO_ERROR);
 }
 
+// The Mac's servers of names and its way out, which run.sh takes from the Mac's own tools: `net.exe adapters SERVER GATEWAY`, each
+// an IPv4 address or "none".
+static int has(const char *list, const char *one) { return !strcmp(list, one); }
+static char *text_of(SOCKADDR *a) { static char t[64]; *t = 0; if (a->sa_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)a)->sin_addr, t, sizeof t); return t; }
+static const char *server_wanted, *gateway_wanted;
+static void adapters(void) {
+    int servers = !strcmp(server_wanted, "none"), gateways = !strcmp(gateway_wanted, "none"), any = 0, old = gateways, count = 0;
+    for (int family = 0; family < 3; family++) for (int k = 0; k < 2; k++) {
+        // Without the servers of names, then with the gateways.
+        ULONG size = 0, flags = k ? GAA_FLAG_INCLUDE_GATEWAYS : GAA_FLAG_SKIP_DNS_SERVER, f = family == 0 ? AF_UNSPEC : family == 1 ? AF_INET : AF_INET6;
+        ULONG r = GetAdaptersAddresses(f, flags, NULL, NULL, &size);
+        CHECK(r == ERROR_BUFFER_OVERFLOW);
+        char *room = malloc(size + 16);
+        memset(room, 0x77, size + 16);
+        CHECK(GetAdaptersAddresses(f, flags, NULL, (IP_ADAPTER_ADDRESSES *)room, &size) == 0);
+        for (int i = 0; i < 16; i++) CHECK(room[size + i] == 0x77);
+        // The one that leads out comes first, and AirDrop's isn't there.
+        if (k && f == AF_INET && !has("none", gateway_wanted)) {
+            IP_ADAPTER_GATEWAY_ADDRESS *g = ((IP_ADAPTER_ADDRESSES *)room)->FirstGatewayAddress;
+            CHECK(g && has(text_of(g->Address.lpSockaddr), gateway_wanted));
+        }
+        for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)room; a; a = a->Next) CHECK(wcsncmp(a->FriendlyName, L"awdl", 4) && (a->Next == NULL) == (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK));
+        for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)room; a; a = a->Next) {
+            CHECK(a->DnsSuffix != NULL);
+            if (!k) CHECK(!a->FirstDnsServerAddress && !a->FirstGatewayAddress);
+            for (IP_ADAPTER_DNS_SERVER_ADDRESS *d = a->FirstDnsServerAddress; d; d = d->Next) {
+                CHECK(d->Length == sizeof *d && d->Address.iSockaddrLength == (d->Address.lpSockaddr->sa_family == AF_INET ? 16 : 28));
+                CHECK(f == AF_UNSPEC || d->Address.lpSockaddr->sa_family == f);
+                if (has(text_of(d->Address.lpSockaddr), server_wanted)) servers = 1;
+            }
+            for (IP_ADAPTER_GATEWAY_ADDRESS *g = a->FirstGatewayAddress; g; g = g->Next) {
+                CHECK(f == AF_UNSPEC || g->Address.lpSockaddr->sa_family == f);
+                if (has(text_of(g->Address.lpSockaddr), gateway_wanted)) gateways = 1;
+            }
+        }
+        free(room);
+    }
+    CHECK(servers);
+    CHECK(gateways);
+    // The older ways: FIXED_INFO, whose further servers follow it, and IP_ADAPTER_INFO.
+    ULONG size = sizeof(FIXED_INFO);
+    FIXED_INFO *n = calloc(1, size);
+    ULONG r = GetNetworkParams(n, &size);
+    if (r == ERROR_BUFFER_OVERFLOW) { CHECK(size > sizeof *n && (size - sizeof *n) % sizeof(IP_ADDR_STRING) == 0); n = realloc(n, size); r = GetNetworkParams(n, &size); }
+    CHECK(r == 0 && n->HostName[0]);
+    for (IP_ADDR_STRING *d = &n->DnsServerList; d; d = d->Next) { count++; if (has(d->IpAddress.String, server_wanted)) any = 1; }
+    CHECK(any || !strcmp(server_wanted, "none"));
+    CHECK(size == sizeof *n + (count - 1) * sizeof(IP_ADDR_STRING));
+    free(n);
+    size = 0;
+    r = GetAdaptersInfo(NULL, &size);
+    if (r == ERROR_BUFFER_OVERFLOW) {
+        IP_ADAPTER_INFO *all = calloc(1, size);
+        CHECK(GetAdaptersInfo(all, &size) == 0);
+        for (IP_ADAPTER_INFO *a = all; a; a = a->Next) {
+            if (has(a->GatewayList.IpAddress.String, gateway_wanted)) old = 1;
+            CHECK(a->DhcpEnabled ? strcmp(a->DhcpServer.IpAddress.String, "0.0.0.0") : !a->LeaseObtained);
+            CHECK(a->LeaseExpires >= a->LeaseObtained);
+        }
+        free(all);
+    }
+    CHECK(old);
+    // The route to what is on no network of this Mac's goes by the gateway; TEST-NET-1 is nobody's.
+    MIB_IPFORWARDROW row;
+    if (strcmp(gateway_wanted, "none")) {
+        CHECK(GetBestRoute(inet_addr("192.0.2.1"), 0, &row) == 0 && row.dwForwardDest == 0 && row.dwForwardNextHop == inet_addr(gateway_wanted));
+        SOCKADDR_INET far_one = { .Ipv4 = { .sin_family = AF_INET, .sin_addr.s_addr = inet_addr("192.0.2.1") } }, near_one = far_one, mine;
+        near_one.Ipv4.sin_addr.s_addr = inet_addr(gateway_wanted);
+        MIB_IPFORWARD_ROW2 way;
+        CHECK(GetBestRoute2(NULL, 0, NULL, &far_one, 0, &way, &mine) == 0);
+        CHECK(way.NextHop.Ipv4.sin_addr.s_addr == inet_addr(gateway_wanted) && way.DestinationPrefix.PrefixLength == 0);
+        CHECK(GetBestRoute2(NULL, 0, NULL, &near_one, 0, &way, &mine) == 0);
+        CHECK(way.NextHop.Ipv4.sin_addr.s_addr == 0 && way.DestinationPrefix.PrefixLength != 0 && mine.Ipv4.sin_addr.s_addr);
+    }
+}
+
 static int child(char **argv) {
     WSADATA w;
     WSAStartup(MAKEWORD(2, 2), &w);
@@ -659,13 +1012,14 @@ int main(int argc, char **argv) {
     }
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w) || w.wVersion != MAKEWORD(2, 2)) { printf("WSAStartup failed\n"); return 1; }
+    if (argc > 3 && !strcmp(argv[1], "adapters")) { server_wanted = argv[2]; gateway_wanted = argv[3]; }
     struct { const char *name; void (*run)(void); } checks[] = {
-        {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams},
+        {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams}, {"closing", closing},
         {"sharing", sharing}, {"options", options}, {"overlapped", overlapped_port}, {"routines", routines_and_events},
-        {"extensions", extensions}, {"files", files}, {"names", names}, {"children", children}, {"news", news},
+        {"extensions", extensions}, {"messages", messages}, {"files", files}, {"names", names}, {"lookups", lookups}, {"children", children}, {"news", news}, {"adapters", adapters},
     };
     for (unsigned i = 0; i < sizeof checks / sizeof *checks; i++) {
-        if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news) continue;
+        if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news || checks[i].run == adapters) continue;
         int before = failures;
         checks[i].run();
         printf("%-12s %s\n", checks[i].name, failures == before ? "ok" : "FAILED");

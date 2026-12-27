@@ -85,6 +85,31 @@ uint64_t certificate_context(const std::string &der) {
     uint64_t v[] = { 1, reinterpret_cast<uint64_t>(der.data()), der.size() };   // X509_ASN_ENCODING
     return f && !der.empty() ? host->call_program(f, "pI{in:u8*2}I", v) : 0;
 }
+// Those that issued a server's certificate go to the user's store CA, as crypt32.dll does with those of its chains, see `learn` in
+// runtime/src/chains.rt.
+void keep_issuers(const std::vector<std::string> &above) {
+    static const mbi_addr open = program_function("crypt32.dll", "CertOpenSystemStoreW"), add = program_function("crypt32.dll", "CertAddEncodedCertificateToStore"),
+        close = program_function("crypt32.dll", "CertCloseStore");
+    static std::mutex lock;
+    static std::vector<std::string> known;                      // most servers have the same few
+    std::vector<std::string> fresh;
+    {
+        std::lock_guard g(lock);
+        for (auto &der : above) if (known.size() < 256 && std::find(known.begin(), known.end(), der) == known.end()) { known.push_back(der); fresh.push_back(der); }
+    }
+    if (fresh.empty() || !open || !add || !close) return;
+    DWORD error = host->get_last_error();
+    uint64_t v[] = { 0, reinterpret_cast<uint64_t>(u"CA") };
+    if (uint64_t store = host->call_program(open, "ppW", v)) {
+        for (auto &der : fresh) {
+            uint64_t w[] = { store, 1, reinterpret_cast<uint64_t>(der.data()), der.size(), 2, 0 };     // CERT_STORE_ADD_USE_EXISTING
+            host->call_program(add, "ipI{in:u8*3}IIp", w);
+        }
+        uint64_t x[] = { store, 0 };
+        host->call_program(close, "ipI", x);
+    }
+    host->set_last_error(error);
+}
 // The private key is one of ncrypt.dll's, which gives the Mac's by a property that only Mast has.
 ClientCertificate client_certificate(const void *context) {
     static const mbi_addr key_of = program_function("crypt32.dll", "CryptAcquireCertificatePrivateKey"), property = program_function("ncrypt.dll", "NCryptGetProperty"),

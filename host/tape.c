@@ -1275,15 +1275,16 @@ u64 tape_display_wide(u64 d) { return off() ? CGDisplayPixelsWide((CGDirectDispl
 u64 tape_display_high(u64 d) { return off() ? CGDisplayPixelsHigh((CGDirectDisplayID)d) : ANSWER(T_DISPLAY, 2, 0, CGDisplayPixelsHigh((CGDirectDisplayID)d)); }
 
 // CoreFoundation's objects are numbers in a replay: only what comes out of them is on the tape.
+extern OSStatus mast_trusted(u64 from, CFArrayRef *out);        // host/secure.c's, without those that are set to be never trusted
 u64 tape_anchors(u64 to) {
-    if (off()) return (u64)SecTrustCopyAnchorCertificates(P(to));
-    u64 r = ANSWER32(T_SECTRUST, 0, 0, SecTrustCopyAnchorCertificates(P(to)));
+    if (off()) return (u64)mast_trusted(0, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 0, 0, mast_trusted(0, P(to)));
     keep(to, 8);
     return r;
 }
 u64 tape_trusted(u64 of, u64 to) {
-    if (off()) return (u64)SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to));
-    u64 r = ANSWER32(T_SECTRUST, 1, of, SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to)));
+    if (off()) return (u64)mast_trusted(1 + of, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 1, of, mast_trusted(1 + of, P(to)));
     keep(to, 8);
     return r;
 }
@@ -1473,6 +1474,14 @@ u64 tape_sockets(u64 process, u64 udp, u64 rows, u64 most) {
     keep(rows, r * 56); // Row in host/sockets.c.
     return r;
 }
+extern u64 mast_network(u64 rows, u64 most, u64 domain, u64 room);
+u64 tape_network(u64 rows, u64 most, u64 domain, u64 room) {
+    if (off()) return mast_network(rows, most, domain, room);
+    u64 r = ANSWER(T_SOCKETS, 2, most, mast_network(rows, most, domain, room));
+    keep(rows, r * 40); // Fact in host/sockets.c.
+    keep(domain, room);
+    return r;
+}
 
 // Mast's own functions with many parts. Each says what it writes where it is; here are the sizes.
 
@@ -1500,7 +1509,7 @@ u64 tape_changes(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 extern u64 mast_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);
 u64 tape_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     // AES-GCM and a key from a password only compute.
-    if (off() || what == 50 || what == 51) return mast_secure(what, a, b, c, d, e, f);
+    if (off() || (what >= 50 && what <= 54)) return mast_secure(what, a, b, c, d, e, f);
     u64 r = ANSWER(T_SECURE, what, 0, mast_secure(what, a, b, c, d, e, f));
     switch (what) {
     // TLS, see mast_tls: a step tells how much it took, a record what it had.

@@ -2,9 +2,10 @@
 # Copyright 2026 MetalSharp
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# tests/net/certificates.sh FOLDER: an authority that nobody trusts and the certificates of tests/net/server.py: "good"
-# for 127.0.0.1, "other" for another name, "expired" for 127.0.0.1 in the past. For clients, as .pfx files with the password
-# "test": "client", "curve" of a second authority below the first, whose certificate is with it, and "stranger".
+# tests/net/certificates.sh FOLDER PORT: an authority that nobody trusts and the certificates of tests/net/server.py: "good"
+# for 127.0.0.1, "other" for another name, "expired" for 127.0.0.1 in the past, and "lone", which says that who issued it
+# is at PORT. For clients, as .pfx files with the password "test": "client", "curve" of a second authority below the first, whose
+# certificate is with it, and "stranger".
 set -euo pipefail
 cd "$1"
 openssl=/usr/bin/openssl
@@ -42,6 +43,10 @@ sign client
 $openssl req -new -newkey rsa:2048 -nodes -keyout middle.key -out middle.csr -subj "/CN=Mast Test Middle" 2>/dev/null
 printf 'basicConstraints=critical,CA:TRUE\n' > middle.ext
 sign middle
+$openssl x509 -in middle.pem -outform der -out middle.der
+$openssl req -new -newkey rsa:2048 -nodes -keyout lone.key -out lone.csr -subj "/CN=lone" 2>/dev/null
+printf "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:$2/middle.der\n" > lone.ext
+$openssl x509 -req -in lone.csr -CA middle.pem -CAkey middle.key -set_serial 78 -days 20 -sha256 -extfile lone.ext -out lone.pem 2>/dev/null
 $openssl ecparam -name prime256v1 -genkey -noout -out curve.key
 $openssl req -new -key curve.key -out curve.csr -subj "/CN=curve" 2>/dev/null
 printf "$for_clients" > curve.ext

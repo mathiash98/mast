@@ -265,6 +265,7 @@ tape_secure runtime::host::mast_secure iiiiiii>i
 tape_locale runtime::host::mast_locale iiiiii>i
 tape_changes runtime::host::mast_changes iiiiiii>i
 tape_sockets runtime::host::mast_sockets iiii>i
+tape_network runtime::host::mast_network iiii>i
 tape_share_word runtime::host::mast_share_word iiii>i
 mast_arm_start runtime::host::mast_arm_start >i
 mast_arm_stop runtime::host::mast_arm_stop i>i

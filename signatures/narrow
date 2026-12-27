@@ -1125,8 +1125,11 @@ WSASend i32(handle,in:WSABUF*2,u32,ptr,u32,ptr,ptr)
 WSASend = shared
 WSASendTo i32(handle,in:WSABUF*2,u32,ptr,u32,ptr,i32,ptr,ptr)
 WSASendTo = shared
-WSASendMsg i32(handle,in:WSAMSG,u32,ptr,ptr,ptr)
+# Their control data has the layout of the program too, and WSARecvMsg answers in the WSAMSG.
+WSASendMsg i32(handle,ptr,u32,ptr,ptr,ptr)
 WSASendMsg = shared
+WSARecvMsg i32(handle,ptr,ptr,ptr,ptr)
+WSARecvMsg = shared
 WSAGetOverlappedResult bool(handle,ptr,ptr,bool,ptr)
 WSAGetOverlappedResult = shared
 # SIO_GET_EXTENSION_FUNCTION_POINTER gives a pointer.
@@ -1149,7 +1152,8 @@ GetAddrInfoW i32(wstr,wstr,in:ADDRINFO,out:ptr)
 GetAddrInfoW = shared
 freeaddrinfo = shared
 FreeAddrInfoW = shared
-GetAddrInfoExW i32(wstr,wstr,u32,ptr,in:ADDRINFOEX,out:ptr,ptr,ptr,ptr,out:handle)
+# The answer and the handle are the places of the program, as a lookup with an OVERLAPPED writes there after the call.
+GetAddrInfoExW i32(wstr,wstr,u32,ptr,in:ADDRINFOEX,ptr,ptr,ptr,ptr,ptr)
 GetAddrInfoExW = shared
 GetAddrInfoExA i32(str,str,u32,ptr,in:ADDRINFOEX,out:ptr,ptr,ptr,ptr,ptr)
 GetAddrInfoExA = shared

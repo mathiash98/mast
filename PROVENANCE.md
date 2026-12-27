@@ -38,7 +38,7 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**J**](docs/provenance/j.md) | 12 | 0 | 3 | 4 | 5 | 0 |
 | [**K**](docs/provenance/k.md) | 33 | 0 | 15 | 11 | 7 | 0 |
 | [**L**](docs/provenance/l.md) | 415 | 0 | 104 | 63 | 248 | 27 |
-| [**M**](docs/provenance/m.md) | 1,693 | 0 | 1,424 | 228 | 41 | 18 |
+| [**M**](docs/provenance/m.md) | 1,694 | 0 | 1,425 | 228 | 41 | 18 |
 | [**N**](docs/provenance/n.md) | 373 | 2 | 110 | 77 | 184 | 16 |
 | [**O**](docs/provenance/o.md) | 177 | 0 | 86 | 36 | 55 | 3 |
 | [**P**](docs/provenance/p.md) | 568 | 0 | 314 | 68 | 186 | 4 |
@@ -48,12 +48,12 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**T**](docs/provenance/t.md) | 112 | 0 | 75 | 15 | 22 | 15 |
 | [**U**](docs/provenance/u.md) | 125 | 0 | 88 | 19 | 18 | 2 |
 | [**V**](docs/provenance/v.md) | 409 | 0 | 370 | 37 | 2 | 6 |
-| [**W**](docs/provenance/w.md) | 452 | 7 | 204 | 58 | 183 | 29 |
+| [**W**](docs/provenance/w.md) | 453 | 7 | 205 | 58 | 183 | 29 |
 | [**X**](docs/provenance/x.md) | 1 | 0 | 0 | 1 | 0 | 0 |
 | [**Y**](docs/provenance/y.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Z**](docs/provenance/z.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Other**](docs/provenance/other.md) | 835 | 1 | 495 | 339 | 0 | 96 |
-| **All** | **10,976** | **14** | **6,883** | **1,944** | **2,135** | **573** |
+| **All** | **10,978** | **14** | **6,885** | **1,944** | **2,135** | **573** |
 
 <!-- rows end -->
 

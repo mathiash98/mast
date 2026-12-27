@@ -57,6 +57,8 @@ pub const HELD_POOL_IO: u64 = 11;
 pub const HELD_LOOKUP: u64 = 12;
 /// A keyed event: HELD_NEXT is its number, by which its keys differ from another's.
 pub const HELD_KEYED: u64 = 13;
+/// A name that GetAddrInfoExW looks up while the program goes on, see `net_more`.
+pub const HELD_ASKED: u64 = 14;
 
 // Of those that threads wait for.
 /// An event's state, a semaphore's count, or how often a mutant's owner has it.
@@ -208,8 +210,10 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     let object = peek(at);
     poke(at, 0);
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
+    let socket = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::SOCKET_DEVICE && peek(object + COUNT) > 1;
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
+    if socket { crate::winsock::handle_closed(s, object); }
     SUCCESS
 }
 

@@ -112,6 +112,35 @@ fn load<S: Sys>(s: &S, st: u64, place: u64, name: Wide) -> Result<(), Fault> {
 }
 fn number_in<S: Sys>(s: &S, k: u64, name: &[u8]) -> u64 { match registry::get(k, ascii(s, name)) { Ok(v) => if peek(v + registry::SIZE) >= 4 { peek32(peek(v + registry::DATA)) } else { 0 }, Err(_) => 0 } }
 fn text_in<S: Sys>(s: &S, k: u64, name: &[u8]) -> Wide { match registry::get(k, ascii(s, name)) { Ok(v) => Wide { at: peek(v + registry::DATA), count: peek(v + registry::SIZE) / 2 }.trim(), Err(_) => NOTHING } }
+/// The certificates that the registry has of a system store, the user's and then the machine's: each one's place and size, which
+/// are good until something changes there.
+pub fn ders<S: Sys>(s: &S, name: &[u8], to: &mut Buffer<S>) {
+    for place in [USER, MACHINE].iter() {
+        let Some(all) = there(s, *place, path(s, ascii(s, name), 1, (0, 0))) else { continue; };
+        let mut i = 0u64;
+        while let Ok(k) = registry::nth_key(all, i) {
+            i += 1;
+            let Ok(v) = registry::get(k, ascii(s, b"Blob")) else { continue; };
+            let (c, n, mut at) = (peek(v + registry::DATA), peek(v + registry::SIZE), 0u64);
+            while at + 12 <= n && peek32(c + at + 8) <= n - at - 12 {
+                let m = peek32(c + at + 8);
+                if peek32(c + at) == 32 { to.u64(c + at + 12); to.u64(m); break; }
+                at += 12 + m;
+            }
+        }
+    }
+}
+/// Whether the user or the machine has a certificate in CA, and one put there for the user.
+pub fn has_issuer<S: Sys>(s: &S, b: u64) -> bool {
+    let p = path(s, ascii(s, b"CA"), 1, hash(s, 1, b));
+    there(s, USER, p).is_some() || there(s, MACHINE, p).is_some()
+}
+pub fn keep_issuer<S: Sys>(s: &S, b: u64) {
+    let Some(k) = made(s, USER, path(s, ascii(s, b"CA"), 1, hash(s, 1, b))) else { return; };
+    let mut o = Buffer::new(s);
+    put_element(s, &mut o, 1, b);
+    let _ = registry::set(s, k, ascii(s, b"Blob"), 3, o.at, o.size);
+}
 /// The physical stores that were registered for a system store. Partial: those that are system stores or files themselves.
 fn load_others<S: Sys>(s: &S, st: u64, place: u64, name: Wide) -> Result<(), Fault> {
     let mut p = Buffer::new(s);

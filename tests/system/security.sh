@@ -22,16 +22,40 @@ printf '[req]\ndistinguished_name=n\nx509_extensions=x\nprompt=no\n[n]\nCN=local
 /usr/bin/openssl ecparam -name secp384r1 -genkey -noout -out d.pem
 /usr/bin/openssl req -x509 -new -key d.pem -sha256 -days 30 -subj /CN=someone -out d.crt 2>/dev/null
 /usr/bin/openssl pkcs12 -export -inkey d.pem -in d.crt -passout pass:test -out d.pfx
+# Chains: a root's certificate that has ended; and a root, one below it, and two whose issuer is only at an address, once in a message.
+mkdir ca; : > ca/index; echo 1000 > ca/serial
+printf '[ca]\ndefault_ca=h\n[h]\ndatabase=ca/index\nnew_certs_dir=ca\nserial=ca/serial\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n' > ca.conf
+certificate() { # NAME EXTENSIONS FROM UNTIL HOW-IT-IS-SIGNED...
+  /usr/bin/openssl req -new -newkey rsa:2048 -nodes -keyout "$1.key" -out "$1.csr" -subj "/CN=Mast $1" 2>/dev/null
+  printf "$2" > "$1.ext"
+  /usr/bin/openssl ca -batch -notext -config ca.conf -in "$1.csr" -out "$1.pem" -extfile "$1.ext" -startdate "$3" -enddate "$4" "${@:5}" 2>/dev/null
+  /usr/bin/openssl x509 -in "$1.pem" -outform der -out "$1.der"
+}
+certificate ended 'basicConstraints=critical,CA:TRUE\n' 200101000000Z 200201000000Z -selfsign -keyfile ended.key
+from=$(date -u -v-2d +%y%m%d%H%M%SZ) until=$(date -u -v+30d +%y%m%d%H%M%SZ) issuers=$((40000 + RANDOM % 9000))
+certificate root 'basicConstraints=critical,CA:TRUE\n' $from $until -selfsign -keyfile root.key
+certificate inter 'basicConstraints=critical,CA:TRUE\n' $from $until -cert root.pem -keyfile root.key
+for name in alone:der bundled:p7c; do
+  certificate ${name%:*} "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:mast.test,IP:::1\nbasicConstraints=CA:FALSE\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:$issuers/inter.${name#*:}\n" $from $until -cert inter.pem -keyfile inter.key
+done
+mkdir issuers; mv inter.der issuers; cp issuers/inter.der .
+/usr/bin/openssl crl2pkcs7 -nocrl -certfile root.pem -certfile inter.pem -outform der -out issuers/inter.p7c
+python3 -m http.server --bind 127.0.0.1 --directory issuers $issuers > issuers.log 2>&1 &
+giver=$!
 port=$((20000 + RANDOM % 20000))
 /usr/bin/openssl s_server -accept $port -key k.pem -cert c.pem -www >/dev/null 2>&1 &
 server=$!
-trap 'kill $server 2>/dev/null' EXIT
+trap 'kill $server $giver 2>/dev/null' EXIT
 sleep 1
 failed=0
 run() { echo "$1"; if timeout 100 "$mast" run "$out/security.exe" "$@" | tee "$out/$1.txt" && grep -q "^$1: done, 0 failed" "$out/$1.txt"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi; }
 run keys
 run tls $port
 run both
+run chains
+# Asked for once each: not when the program forbids it, and not again.
+[ "$(grep -c 'GET /inter' issuers.log)" = 2 ] || { echo "  the issuers were asked for otherwise:"; cat issuers.log; failed=$((failed + 1)); }
+run learned
 # The other way about: a server in the program, and openssl's client with a certificate.
 port=$((port + 1))
 run serve $port &

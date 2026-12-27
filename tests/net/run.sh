@@ -17,8 +17,9 @@ done
 xcrun clang++ -std=c++20 -O1 -Wall "$here/vectors.cpp" "$PWD/bridges/net/ntlm.cpp" "$PWD/bridges/net/hpack.cpp" -o "$out/vectors"
 echo vectors
 "$out/vectors" || { echo "net: the specifications' examples come out otherwise"; exit 1; }
-"$here/certificates.sh" "$out/server"
-python3 "$here/server.py" "$out/server" > "$out/server.log" 2>&1 &
+issuers=$((20000 + RANDOM % 20000))
+"$here/certificates.sh" "$out/server" $issuers
+python3 "$here/server.py" "$out/server" $issuers > "$out/server.log" 2>&1 &
 server=$!
 # Python's TLS may not know of 1.3; openssl's server does, and demands a certificate.
 newest=$((20000 + RANDOM % 20000))

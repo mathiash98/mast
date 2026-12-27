@@ -185,10 +185,12 @@ struct ClientCertificate {
 };
 // From certificates in DER, the first being the program's, and its private key, a SecKeyRef.
 ClientCertificate client_certificate(const std::vector<std::string> &chain, void *key);
-struct Security { DWORD wrong = 0; bool client_cert_asked = false; std::vector<std::string> issuers; int tls = 0, cipher = 0, bits = 0; Certificate certificate; };
-// Checks a server's certificate as the Mac does. `trust` is a SecTrustRef.
-DWORD check_trust(void *trust, const std::string &host, bool revocation, Certificate &out);
+struct Security { DWORD wrong = 0; bool client_cert_asked = false; std::vector<std::string> issuers; int tls = 0, cipher = 0, bits = 0; Certificate certificate; std::vector<std::string> above; };
+// Checks a server's certificate as the Mac does. `trust` is a SecTrustRef. If the server left out who issued it, that is fetched, unless
+// the program lets an unknown authority pass. `above`: the DER of those between it and a root that the Mac trusts.
+DWORD check_trust(void *trust, const std::string &host, bool revocation, bool fetch, Certificate &out, std::vector<std::string> &above);
 DWORD not_ignored(DWORD wrong, DWORD ignore);
+void keep_issuers(const std::vector<std::string> &above);       // on a thread that may call the program
 
 constexpr DWORD FOREVER = 0xFFFFFFFF;
 struct Target {

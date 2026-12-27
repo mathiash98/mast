@@ -1061,6 +1061,7 @@ impl Net for Mac {
             NET_SERVICE_BY_PORT => Ok(host::getservbyport(a, b)),
             NET_PROTOCOL_BY_NAME => Ok(host::getprotobyname(a)),
             NET_SOCKETS_OF => Ok(host::mast_sockets(a, b, c, d)),
+            NET_FACTS => Ok(host::mast_network(a, b, c, d)),
             NET_PROTOCOL_BY_NUMBER => Ok(host::getprotobynumber(a)),
             NET_TEXT_TO_ADDRESS => Ok(host::inet_pton(a, b, c) & 0xFFFFFFFF),
             NET_ADDRESS_TO_TEXT => { let r = host::inet_ntop(a, b, c, d); if r == 0 { Err(28) } else { Ok(r) } }
