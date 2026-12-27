@@ -24,6 +24,7 @@ ImageRvaToSection = dbghelp.ImageRvaToSection
 ImageRvaToVa = dbghelp.ImageRvaToVa
 ImagehlpApiVersion = dbghelp.ImagehlpApiVersion
 ImagehlpApiVersionEx = dbghelp.ImagehlpApiVersionEx
+MakeSureDirectoryPathExists = dbghelp.MakeSureDirectoryPathExists
 StackWalk64 = dbghelp.StackWalk64
 SymAddrIncludeInlineTrace = dbghelp.SymAddrIncludeInlineTrace
 SymCleanup = dbghelp.SymCleanup

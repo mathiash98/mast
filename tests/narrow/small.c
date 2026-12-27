@@ -126,6 +126,7 @@ void start(void) {
     r = make(path);
     HANDLE hf = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0); CloseHandle(hf);
     say("MakeSureDirectoryPathExists %d, a file in it %d\n", r, hf != INVALID_HANDLE_VALUE);
+    say("imagehlp's is the same %d\n", (void *)of("imagehlp", "MakeSureDirectoryPathExists") == (void *)make);
     r = search(root, "name.txt", got); say("SearchTreeForFile %d, the same %d\n", r, !lstrcmpiA(path, got));
     r = search(root, "other.txt", got); e = GetLastError(); say("another %d %ld\n", r, e);
     int files = 0;
