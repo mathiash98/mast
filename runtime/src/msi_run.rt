@@ -345,6 +345,15 @@ pub fn message<S: Sys>(s: &S, x: u64, kind: u64, r: u64) -> Answer {
     s.set_t(crate::own::SCRATCH, mark);
     Ok(answer)
 }
+/// A record's text with the template that was put into its field 0, which goes again: a template without fields is the answer itself,
+/// so it is copied first.
+fn with_template<S: Sys>(s: &S, x: u64, r: u64) -> Result<Wide, Fault> {
+    let mut b = Buffer::new(s);
+    let w = format::record(s, x, r)?;
+    b.wide(w);
+    rec::clear(s, r, 0);
+    Ok(b.done())
+}
 fn message_text<S: Sys>(s: &S, x: u64, kind: u64, r: u64) -> Result<Wide, Fault> {
     let what = kind & 0xFF000000;
     let mut b = Buffer::new(s);
@@ -362,7 +371,7 @@ fn message_text<S: Sys>(s: &S, x: u64, kind: u64, r: u64) -> Result<Wide, Fault>
         }
         ACTION_DATA => {
             let t = get(x, ascii(s, b"MsiActionTemplate"));
-            if t.count != 0 && rec::kind(r, 0) == rec::EMPTY { rec::set_text(s, r, 0, t); let w = format::record(s, x, r)?; rec::clear(s, r, 0); return Ok(w); }
+            if t.count != 0 && rec::kind(r, 0) == rec::EMPTY { rec::set_text(s, r, 0, t); return with_template(s, x, r); }
         }
         _ => {}
     }
@@ -374,9 +383,7 @@ fn message_text<S: Sys>(s: &S, x: u64, kind: u64, r: u64) -> Result<Wide, Fault>
         let template = if i == 0 { own_error(s, n) } else { cell_text(row(t, i - 1), 1) };
         if template.count != 0 {
             rec::set_text(s, r, 0, template);
-            let w = format::record(s, x, r)?;
-            rec::clear(s, r, 0);
-            return Ok(w);
+            return with_template(s, x, r);
         }
     }
     format::record(s, x, r)
