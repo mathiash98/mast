@@ -77,15 +77,15 @@ pub fn finished<S: Sys>(s: &S, o: u64, overlapped: u64, status: u64, count: u64)
     if overlapped == 0 { return Ok(()); }
     layout::set_result(s, overlapped, status, count)?;
     let handle = layout::event(s, overlapped)?;
-    let set = crate::port::finished(s, o, overlapped, status, count, handle);
-    if handle & !1 != 0 && set { nt::set_event(s, handle & !1, 1, 0)?; }
+    crate::port::finished(s, o, overlapped, status, count, handle);
+    if handle & !1 != 0 { nt::set_event(s, handle & !1, 1, 0)?; }
     Ok(())
 }
 /// An operation begins that ends later: its OVERLAPPED says so, and its event isn't set until then.
-pub fn begun<S: Sys>(s: &S, _o: u64, overlapped: u64) -> Result<(), Fault> {
+pub fn begun<S: Sys>(s: &S, o: u64, overlapped: u64) -> Result<(), Fault> {
     layout::set_result(s, overlapped, PENDING, 0)?;
     let event = layout::event(s, overlapped)? & !1;
-    if event != 0 { nt::set_event(s, event, 0, 0)?; }
+    if event != 0 { nt::set_event(s, event, 0, 0)?; } else { crate::object::file_busy(o); }
     Ok(())
 }
 /// The same for an operation that was pending and ended later, which its port always hears of.
@@ -148,14 +148,39 @@ fn with_routine<S: Sys>(s: &S, overlapped: u64, routine: u64, read: bool, h: u64
 }
 pub fn ReadFileEx<S: Sys>(s: &S, h: u64, to: u64, size: u64, overlapped: u64, routine: u64) -> Answer { with_routine(s, overlapped, routine, true, h, to, size) }
 pub fn WriteFileEx<S: Sys>(s: &S, h: u64, from: u64, size: u64, overlapped: u64, routine: u64) -> Answer { with_routine(s, overlapped, routine, false, h, from, size) }
-pub fn GetOverlappedResult<S: Sys>(s: &S, _h: u64, overlapped: u64, got: u64, wait: u64) -> Answer {
+pub fn GetOverlappedResult<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, wait: u64) -> Answer { overlapped_result(s, h, overlapped, got, if wait & 0xFFFFFFFF != 0 { 0xFFFFFFFF } else { 0 }, false) }
+fn overlapped_result<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, alertable: bool) -> Answer {
     // A file's read is done when ReadFile returns; its write, see `later`, and what a pipe was asked may end later.
-    if !crate::named_pipe::wait_for(s, overlapped, wait != 0)? { return Ok(0); }
+    let r = wait_for(s, h, overlapped, time, alertable)?;
+    if r != 0 { return fail(s, r); }
     s.w32(got, layout::count(s, overlapped)?)?;
     let status = layout::status(s, overlapped)?;
     truth(s, status)
 }
-pub fn GetOverlappedResultEx<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, _alertable: u64) -> Answer { GetOverlappedResult(s, h, overlapped, got, if time == 0 { 0 } else { 1 }) }
+pub fn GetOverlappedResultEx<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, alertable: u64) -> Answer { overlapped_result(s, h, overlapped, got, time, alertable & 0xFFFFFFFF != 0) }
+/// Waits until an operation has ended, for so many milliseconds: 0, or ERROR_IO_INCOMPLETE for one that goes on and isn't to be waited
+/// for, WAIT_TIMEOUT, or WAIT_IO_COMPLETION when the thread ran an APC.
+pub fn wait_for<S: Sys>(s: &S, h: u64, overlapped: u64, time: u64, alertable: bool) -> Result<u64, Fault> {
+    if layout::status(s, overlapped)? != PENDING { return Ok(0); }
+    let time = time & 0xFFFFFFFF;
+    if time == 0 { return Ok(996); }
+    let end = crate::sync::deadline(s, crate::sync::milliseconds(time));
+    loop {
+        // Its own event, or else the file, as Windows has it.
+        let event = layout::event(s, overlapped)? & !1;
+        let e = match object::get(s, event, object::EVENT) { Ok(e) => e, Err(_) => object::awaited(s, h).unwrap_or(0) };
+        let mut units = crate::sync::left(s, end);
+        if e != 0 && peek(e + object::TYPE) == object::EVENT {
+            let r = crate::sync::wait(s, crate::sync::one(s, e), 1, false, units, alertable)?;
+            if r == USER_APC { return Ok(192); }
+        }
+        if layout::status(s, overlapped)? != PENDING { return Ok(0); }
+        units = crate::sync::left(s, end);
+        if units == 0 { return Ok(258); }
+        // Another operation of the file set it, or the program: it looks again in a while.
+        if crate::sync::pause(s, least(units, 10000), alertable)? == USER_APC { return Ok(192); }
+    }
+}
 pub fn CancelIo<S: Sys>(s: &S, h: u64) -> Answer {
     match file_of(s, h) {
         Ok(o) => { if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, 0, false); } else if is_pipe(o) { crate::named_pipe::cancel(s, o, 0, true); } else { crate::changes::cancel(s, o, 0, true); crate::opens::cancel(s, o, 0, true); } Ok(1) }
@@ -997,7 +1022,9 @@ pub fn AreFileApisANSI<S: Sys>(_s: &S) -> Answer { Ok(1) }
 /// DeviceIoControl: the codes that `nt::control` answers. Partial: as it.
 pub fn DeviceIoControl<S: Sys>(s: &S, h: u64, code: u64, input: u64, input_size: u64, output: u64, output_size: u64, returned: u64, overlapped: u64) -> Answer {
     let (status, n) = crate::nt::control(s, h, code, input, input_size & 0xFFFFFFFF, output, output_size & 0xFFFFFFFF)?;
-    if overlapped != 0 { layout::set_result(s, overlapped, status, n)?; }
+    if overlapped != 0 {
+        match file_of(s, h) { Ok(o) => finished(s, o, overlapped, status, n)?, Err(_) => layout::set_result(s, overlapped, status, n)? }
+    }
     s.want32(returned, n)?;
     if status & 0xC0000000 == 0xC0000000 { return refuse(s, status); }
     Ok(1)

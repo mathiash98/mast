@@ -1,10 +1,12 @@
 // Copyright 2026 MetalSharp
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// Files between processes and between handles: sharing modes, locks of ranges, and that both go with a process that is killed.
+// Files between processes and between handles: sharing modes, locks of ranges, and that both go with a process that is killed; what views
+// show, operations that end later, and messages of several threads.
 // What is expected is from the pages of CreateFileW, LockFile, LockFileEx, UnlockFile and _locking, and from MS-FSA.
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -294,6 +296,144 @@ static void views(const char *name) {
     CloseHandle(r);
 }
 
+// Operations that end later, and what waits for them.
+static HANDLE pipe_pair(const char *name, DWORD mode, DWORD flags, HANDLE *client) {
+    HANDLE s = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | flags, mode, 1, 4096, 4096, 0, NULL);
+    *client = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, flags, NULL);
+    if (mode & PIPE_READMODE_MESSAGE) { DWORD m = PIPE_READMODE_MESSAGE; SetNamedPipeHandleState(*client, &m, NULL, NULL); }
+    return s;
+}
+static VOID CALLBACK called(ULONG_PTR to) { ++*(int *)to; }
+typedef struct { union { LONG status; PVOID p; }; ULONG_PTR n; } BLOCK;
+typedef LONG (WINAPI *READER)(HANDLE, HANDLE, PVOID, PVOID, BLOCK *, PVOID, ULONG, LARGE_INTEGER *, ULONG *);
+static void overlapped(const char *file_name) {
+    const char *name = "\\\\.\\pipe\\files overlapped";
+    HANDLE c, s = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 4096, 4096, 0, NULL);
+    OVERLAPPED o = {0}, p = {0};
+    DWORD n = 0, start;
+    int ran = 0;
+    // Without an event the file itself is waited for.
+    check(WaitForSingleObject(s, 0) == WAIT_OBJECT_0, "a file with nothing to do is set");
+    check(!ConnectNamedPipe(s, &o) && GetLastError() == ERROR_IO_PENDING, "ConnectNamedPipe waits");
+    check(WaitForSingleObject(s, 0) == WAIT_TIMEOUT, "so the pipe isn't set");
+    check(!GetOverlappedResult(s, &o, &n, FALSE) && GetLastError() == ERROR_IO_INCOMPLETE, "GetOverlappedResult doesn't wait");
+    check(!GetOverlappedResultEx(s, &o, &n, 0, FALSE) && GetLastError() == ERROR_IO_INCOMPLETE, "nor GetOverlappedResultEx for no time");
+    start = GetTickCount();
+    check(!GetOverlappedResultEx(s, &o, &n, 60, FALSE) && GetLastError() == WAIT_TIMEOUT, "GetOverlappedResultEx's time");
+    start = GetTickCount() - start;
+    check(start >= 40 && start < 5000, "is over when it is");
+    QueueUserAPC(called, GetCurrentThread(), (ULONG_PTR)&ran);
+    check(!GetOverlappedResultEx(s, &o, &n, INFINITE, TRUE) && GetLastError() == WAIT_IO_COMPLETION && ran == 1, "an APC ends an alertable one");
+    c = CreateFileA("//./pipe/Files Overlapped", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check(c != INVALID_HANDLE_VALUE, "a pipe's name with slashes");
+    check(GetOverlappedResultEx(s, &o, &n, 10000, FALSE), "the client came");
+    check(WaitForSingleObject(s, 10000) == WAIT_OBJECT_0, "and the pipe is set");
+
+    // A packet for each operation that didn't fail, and an event always.
+    HANDLE port = CreateIoCompletionPort(s, NULL, 5, 0), e = CreateEventA(NULL, TRUE, FALSE, NULL);
+    ULONG_PTR key;
+    OVERLAPPED *got;
+    char text[64];
+    WriteFile(c, "a message", 9, &n, NULL);
+    check(!ReadFile(s, text, 4, NULL, &p) && GetLastError() == ERROR_MORE_DATA, "a part of a message");
+    check(!GetQueuedCompletionStatus(port, &n, &key, &got, 1000) && GetLastError() == ERROR_MORE_DATA && got == &p && n == 4, "has its packet");
+    check(ReadFile(s, text, sizeof text, NULL, &p), "the rest");
+    check(GetQueuedCompletionStatus(port, &n, &key, &got, 1000) && got == &p && n == 5, "too");
+    check(SetFileCompletionNotificationModes(s, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS | FILE_SKIP_SET_EVENT_ON_HANDLE), "its modes");
+    p.hEvent = e;
+    WriteFile(c, "a message", 9, &n, NULL);
+    check(ReadFile(s, text, sizeof text, NULL, &p) && WaitForSingleObject(e, 0) == WAIT_OBJECT_0, "an event of its own is always set");
+    check(!GetQueuedCompletionStatus(port, &n, &key, &got, 0) && !got, "and no packet comes");
+    check(!ReadFile(s, text, sizeof text, NULL, &p) && GetLastError() == ERROR_IO_PENDING && WaitForSingleObject(e, 0) == WAIT_TIMEOUT, "a read waits");
+    check(CancelIoEx(s, &p) && !GetOverlappedResult(s, &p, &n, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED, "until it is cancelled");
+    check(!GetQueuedCompletionStatus(port, &n, &key, &got, 1000) && GetLastError() == ERROR_OPERATION_ABORTED && got == &p, "which has a packet");
+
+    // NtReadFile waits no more than ReadFile.
+    READER read = (READER)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtReadFile");
+    BLOCK b = {{0}, 0};
+    ResetEvent(e);
+    check(read(s, e, NULL, NULL, &b, text, sizeof text, NULL, NULL) == 0x103, "NtReadFile is pending");
+    WriteFile(c, "native", 6, &n, NULL);
+    check(WaitForSingleObject(e, 10000) == WAIT_OBJECT_0 && b.status == 0 && b.n == 6 && !memcmp(text, "native", 6), "and ends with the message");
+    CloseHandle(c);
+    CloseHandle(s);
+    CloseHandle(port);
+
+    // A client that came first.
+    s = pipe_pair("\\\\.\\pipe\\files first", PIPE_TYPE_BYTE, FILE_FLAG_OVERLAPPED, &c);
+    port = CreateIoCompletionPort(s, NULL, 6, 0);
+    check(!ConnectNamedPipe(s, &o) && GetLastError() == ERROR_PIPE_CONNECTED, "a client that came before");
+    check(!GetQueuedCompletionStatus(port, &n, &key, &got, 50) && !got, "has no packet");
+    // More than there is room for.
+    static char big[1 << 20], back[1 << 20];
+    for (int i = 0; i < (int)sizeof big; i++) big[i] = (char)(i * 7 + (i >> 9));
+    ResetEvent(e);
+    p.hEvent = e;
+    check(!WriteFile(c, big, sizeof big, NULL, &p) && GetLastError() == ERROR_IO_PENDING, "a long write goes on");
+    OVERLAPPED q = {0}, r = {0};
+    q.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    check(!WriteFile(c, "end", 3, NULL, &q) && GetLastError() == ERROR_IO_PENDING, "the next waits for its turn");
+    check(WaitForSingleObject(e, 30) == WAIT_TIMEOUT, "while nobody reads");
+    r.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    DWORD all = 0;
+    while (all < sizeof big) {
+        if (!ReadFile(s, back + all, sizeof big - all, NULL, &r) && GetLastError() != ERROR_IO_PENDING) break;
+        if (!GetOverlappedResult(s, &r, &n, TRUE)) break;
+        all += n;
+    }
+    check(all == sizeof big && !memcmp(big, back, sizeof big), "all of it comes");
+    check(GetOverlappedResult(c, &p, &n, TRUE) && n == sizeof big, "and the write has ended");
+    if (!ReadFile(s, text, sizeof text, NULL, &r)) GetOverlappedResult(s, &r, &n, TRUE);
+    check(!memcmp(text, "end", 3) && GetOverlappedResult(c, &q, &n, TRUE) && n == 3, "then the next");
+    check(!WriteFile(c, big, sizeof big, NULL, &p) && GetLastError() == ERROR_IO_PENDING && CancelIoEx(c, &p) &&
+          !GetOverlappedResult(c, &p, &n, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED, "a write is cancelled");
+    CloseHandle(c);
+    CloseHandle(s);
+    CloseHandle(port);
+
+    // DeviceIoControl tells the event: FSCTL_SET_SPARSE.
+    HANDLE f = CreateFileA(file_name, GENERIC_READ | GENERIC_WRITE, 7, NULL, OPEN_ALWAYS, FILE_FLAG_OVERLAPPED, NULL);
+    ResetEvent(e);
+    check((DeviceIoControl(f, 0x900C4, NULL, 0, NULL, 0, NULL, &p) || GetLastError() == ERROR_IO_PENDING) && WaitForSingleObject(e, 1000) == WAIT_OBJECT_0, "DeviceIoControl's event");
+    CloseHandle(f);
+}
+
+// Messages of several threads on one pipe stay whole.
+static HANDLE near_end, far_end;
+static LONG spoiled, arrived;
+static DWORD WINAPI writes(void *number) {
+    DWORD *m = malloc(40000), n;
+    for (DWORD i = 0; i < 400; i++) {
+        DWORD words = 1 + (i * 37 + (DWORD)(ULONG_PTR)number * 11) % (i % 20 ? 50 : 9000);
+        for (DWORD k = 0; k < words; k++) m[k] = words;
+        if (!WriteFile(near_end, m, 4 * words, &n, NULL) || n != 4 * words) InterlockedIncrement(&spoiled);
+    }
+    free(m);
+    return 0;
+}
+static DWORD WINAPI reads(void *unused) {
+    DWORD *m = malloc(40000), n;
+    while (ReadFile(far_end, m, 40000, &n, NULL) && n) {
+        for (DWORD k = 0; k < n / 4; k++) if (4 * m[k] != n) { InterlockedIncrement(&spoiled); break; }
+        InterlockedIncrement(&arrived);
+    }
+    free(m);
+    return 0;
+}
+static void messages(void) {
+    near_end = pipe_pair("\\\\.\\pipe\\files messages", PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 0, &far_end);
+    HANDLE w[3], r[2];
+    for (int i = 0; i < 3; i++) w[i] = CreateThread(NULL, 0, writes, (void *)(ULONG_PTR)i, 0, NULL);
+    for (int i = 0; i < 2; i++) r[i] = CreateThread(NULL, 0, reads, NULL, 0, NULL);
+    check(WaitForMultipleObjects(3, w, TRUE, 30000) == WAIT_OBJECT_0, "threads write messages");
+    DWORD n;
+    WriteFile(near_end, "", 0, &n, NULL);
+    WriteFile(near_end, "", 0, &n, NULL);
+    check(WaitForMultipleObjects(2, r, TRUE, 30000) == WAIT_OBJECT_0, "threads read them");
+    check(arrived == 1200 && !spoiled, "each message is whole");
+    if (arrived != 1200 || spoiled) printf("  %ld came, %ld of them spoiled\n", (long)arrived, (long)spoiled);
+}
+
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "child")) return child(argv[2], argv[3]);
     char folder[MAX_PATH], name[MAX_PATH];
@@ -304,6 +444,8 @@ int main(int argc, char **argv) {
     sharing(name);
     locks(name);
     views(name);
+    overlapped(name);
+    messages();
     check(DeleteFileA(name), "nothing has it any more");
     printf("files of %d-bit processes: %d checks, %d wrong\n", (int)(8 * sizeof(void *)), checks, wrong);
     return wrong != 0;

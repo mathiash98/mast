@@ -248,7 +248,7 @@ pub fn ReadDirectoryChangesW<S: Sys>(s: &S, h: u64, to: u64, size: u64, subtree:
     if !works(s, r) { return refuse(s, NO_MEMORY); }
     if routine == 0 {
         let event = layout::event(s, overlapped)? & !1;
-        if event != 0 { crate::nt::set_event(s, event, 0, 0)?; }
+        if event != 0 { crate::nt::set_event(s, event, 0, 0)?; } else { crate::object::file_busy(o); }
     }
     let q = keep(Q_SIZE);
     poke(q + Q_TO, to);

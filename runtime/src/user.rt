@@ -277,7 +277,7 @@ pub fn MsgWaitForMultipleObjectsEx<S: Sys>(s: &S, count: u64, handles: u64, time
     let mut i = 0u64;
     while i < count {
         let h = s.r64(handles + 8 * i)?;
-        match crate::object::any(s, h) { Ok(o) => poke(list + 8 * i, o), Err(_) => { crate::own::give_back(list); crate::rtl::set_last_error(s, 6); return Ok(0xFFFFFFFF); } }
+        match crate::object::awaited(s, h) { Ok(o) => poke(list + 8 * i, o), Err(_) => { crate::own::give_back(list); crate::rtl::set_last_error(s, 6); return Ok(0xFFFFFFFF); } }
         i += 1;
     }
     let r = message_wait(s, q, list, count, time, mask, flags);

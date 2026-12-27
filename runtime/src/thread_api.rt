@@ -219,7 +219,7 @@ fn signal_object<S: Sys>(s: &S, h: u64) -> Answer {
     }
 }
 fn wait_for<S: Sys>(s: &S, h: u64, limit: u64, alertable: bool) -> Answer {
-    match object::any(s, h) { Ok(o) => sync::wait(s, sync::one(s, o), 1, false, limit, alertable), Err(e) => Ok(e) }
+    match object::awaited(s, h) { Ok(o) => sync::wait(s, sync::one(s, o), 1, false, limit, alertable), Err(e) => Ok(e) }
 }
 pub fn SignalObjectAndWait<S: Sys>(s: &S, signal: u64, wait: u64, time: u64, alertable: u64) -> Answer {
     let status = signal_object(s, signal)?;

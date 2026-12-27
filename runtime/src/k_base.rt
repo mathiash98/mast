@@ -977,7 +977,7 @@ pub fn ReleaseSemaphore<S: Sys>(s: &S, h: u64, by: u64, old: u64) -> Answer { le
 const WAIT_FAILED: u64 = 0xFFFFFFFF;
 fn waited<S: Sys>(s: &S, r: u64) -> Answer { if r & 0x80000000 != 0 { refuse(s, r)?; Ok(WAIT_FAILED) } else { Ok(r) } }
 pub fn WaitForSingleObjectEx<S: Sys>(s: &S, h: u64, time: u64, alertable: u64) -> Answer {
-    let r = match object::any(s, h) {
+    let r = match object::awaited(s, h) {
         Ok(o) => if peek(o + object::TYPE) == object::KEY { OBJECT_TYPE_MISMATCH } else { let list = scratch(s, 8); poke(list, o); sync::wait(s, list, 1, false, sync::milliseconds(time), alertable & 0xFFFFFFFF != 0)? },
         Err(e) => e,
     };

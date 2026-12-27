@@ -103,17 +103,29 @@ fn offset_of<S: Sys>(s: &S, at: u64) -> Result<Option<u64>, Fault> { if at == 0 
 fn io_done<S: Sys>(s: &S, o: u64, event: u64, routine: u64, context: u64, io: u64, status: u64, n: u64) -> Answer {
     let r = io_status(s, io, status, n)?;
     if status == SUCCESS || status == END_OF_FILE || status == BUFFER_OVERFLOW {
-        let set = crate::port::finished(s, o, context, status, n, 0);
-        if set { done_event(s, event); }
+        crate::port::finished(s, o, context, status, n, 0);
+        done_event(s, event);
         if routine != 0 { crate::sync::queue_apc(s, s.thread(), routine, context, io, 0); }
     }
     Ok(r)
+}
+/// The same for one that was pending, asked for by the thread with the records `thread`.
+pub fn io_ended<S: Sys>(s: &S, o: u64, event: u64, routine: u64, thread: u64, context: u64, io: u64, status: u64, n: u64) -> Result<(), Fault> {
+    crate::layout::set_result(s, io, status, n)?;
+    // Without a context there is no packet.
+    crate::port::completed(s, o, context, status, n, if context == 0 { 1 } else { 0 });
+    done_event(s, event);
+    if routine != 0 { crate::sync::queue_apc(s, thread, routine, context, io, 0); }
+    Ok(())
 }
 pub fn NtReadFile<S: Sys>(s: &S, handle: u64, event: u64, routine: u64, context: u64, io: u64, to: u64, size: u64, offset: u64, _key: u64) -> Answer {
     let o = match object::get(s, handle, FILE) { Ok(o) => o, Err(e) => return Ok(e) };
     let place = s.span(to, size, WRITE)?;
     let at = offset_of(s, offset)?;
     s.span(io, 2 * s.word(io), WRITE)?;
+    if peek(o + file::DEVICE) == crate::path::PIPE_DEVICE {
+        if let Some(r) = crate::named_pipe::ask_native(s, o, true, place, size, io, event, routine, context)? { return Ok(r); }
+    }
     // A message longer than the buffer gives what fits, and says there is more.
     let r = if peek(o + file::DEVICE) == crate::path::PIPE_DEVICE { crate::named_pipe::receive(s, o, place, size) } else {
         match file::read(s, o, place, size, at) { Ok(n) => Ok((n, false)), Err(e) => Err(e) }
@@ -128,6 +140,11 @@ pub fn NtWriteFile<S: Sys>(s: &S, handle: u64, event: u64, routine: u64, context
     let place = s.span(from, size, READ)?;
     let at = offset_of(s, offset)?;
     s.span(io, 2 * s.word(io), WRITE)?;
+    if peek(o + file::DEVICE) == crate::path::PIPE_DEVICE {
+        if let Some(r) = crate::named_pipe::ask_native(s, o, false, place, size, io, event, routine, context)? {
+            return if r == PENDING { Ok(r) } else { io_done(s, o, event, routine, context, io, r, if r == SUCCESS { size } else { 0 }) };
+        }
+    }
     match file::write(s, o, place, size, at) {
         Ok(n) => io_done(s, o, event, routine, context, io, SUCCESS, n),
         Err(e) => io_done(s, o, event, routine, context, io, e, 0),
@@ -612,7 +629,7 @@ pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u
     let list = scratch(s, 8 * count);
     let mut i = 0u64;
     while i < count {
-        match object::any(s, s.r64(handles + 8 * i)?) {
+        match object::awaited(s, s.r64(handles + 8 * i)?) {
             Ok(o) => if peek(o + object::TYPE) == KEY { return Ok(OBJECT_TYPE_MISMATCH); } else { poke(list + 8 * i, o) },
             Err(e) => return Ok(e),
         }
@@ -622,7 +639,7 @@ pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u
 }
 pub fn NtWaitForSingleObject<S: Sys>(s: &S, handle: u64, alertable: u64, limit: u64) -> Answer {
     let limit = sync::limit_of(s, limit)?;
-    match object::any(s, handle) {
+    match object::awaited(s, handle) {
         Ok(o) => { let list = scratch(s, 8); poke(list, o); sync::wait(s, list, 1, false, limit, alertable & 0xFF != 0) }
         Err(e) => Ok(e),
     }
