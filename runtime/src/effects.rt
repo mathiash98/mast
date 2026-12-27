@@ -429,6 +429,8 @@ pub trait Children: Place {
     fn open_shared(&self, name: u64) -> Result<(u64, u64), u64>;
     /// Whether libraries are shared with the session's other processes, see `pe::map`.
     fn shares_images(&self) -> bool;
+    /// Whether what this process does goes on a tape or comes from one.
+    fn taped(&self) -> bool;
     /// Lets go of it, and takes the name away when no other process has it.
     fn unshare(&self, name: u64, file: u64);
     /// Memory of this size that only this process names: a file without a name.

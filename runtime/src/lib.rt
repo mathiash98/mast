@@ -183,6 +183,7 @@ pub mod thread_api;
 pub mod child;
 pub mod choices;
 pub mod options;
+pub mod opens;
 pub mod crt_process;
 pub mod clr;
 pub mod cmd;

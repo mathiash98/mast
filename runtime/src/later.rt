@@ -43,11 +43,10 @@ pub fn begin<S: Sys>(s: &S, o: u64, from: u64, size: u64, overlapped: u64) -> Re
     let event = layout::event(s, overlapped)? & !1;
     let at = layout::place(s, overlapped)?;
     // The places with the highest bit are the file's end, which only one write at a time finds, or an error.
-    if event == 0 || at >> 63 != 0 { return Ok(false); }
+    if event == 0 || at >> 63 != 0 || crate::opens::held(s, o, at, size, true) { return Ok(false); }
     let w = s.new_thread();
     if w == 0 { return Ok(false); }
-    layout::set_result(s, overlapped, PENDING, 0)?;
-    crate::nt::set_event(s, event, 0, 0)?;
+    k_files::begun(s, o, overlapped)?;
     // It doesn't hold the runtime's lock while it writes.
     poke(w + LOCKS, 0);
     let record = keep(W_SIZE_OF);

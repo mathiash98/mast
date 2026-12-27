@@ -249,7 +249,23 @@ pub fn _setmode<S: Sys>(s: &S, fd: u64, mode: u64) -> Answer {
     poke(at + 8, (old & !(TEXT | UTF16 | UTF8)) | kind);
     Ok(if old & UTF16 != 0 { 0x20000 } else if old & UTF8 != 0 { 0x40000 } else if old & TEXT != 0 { 0x4000 } else { 0x8000 })
 }
-pub fn _locking<S: Sys>(s: &S, fd: u64, _how: u64, _size: u64) -> Answer { match slot(s, fd) { Some(_) => Ok(0), None => invalid(s, EBADF, END) } }
+/// _LK_UNLCK 0, _LK_LOCK 1, _LK_NBLCK 2, _LK_RLCK 3 and _LK_NBRLCK 4. Those that wait try ten times, a second apart.
+pub fn _locking<S: Sys>(s: &S, fd: u64, how: u64, size: u64) -> Answer {
+    let Some(at) = slot(s, fd) else { return invalid(s, EBADF, END); };
+    let (h, how, size) = (peek(at), how & 0xFFFFFFFF, signed32(size));
+    if how > 4 || negative(size) { return invalid(s, EINVAL, END); }
+    let from = match k_files::seek(s, h, 0, 1) { Ok(x) => x, Err(e) => { from_windows(s, e); return Ok(END); } };
+    let mut tries = 0u64;
+    loop {
+        let r = if how == 0 { crate::opens::unlock(s, h, from, size) } else { crate::opens::lock(s, h, from, size, true, true, 0)? };
+        if r == SUCCESS { return Ok(0); }
+        tries += 1;
+        // EDEADLOCK.
+        if r == LOCK_NOT_GRANTED && how & 1 != 0 { if tries == 10 { return bad(s, 36, END); } crate::k_base::Sleep(s, 1000)?; continue; }
+        from_windows(s, win32(r));
+        return Ok(END);
+    }
+}
 
 // Streams.
 

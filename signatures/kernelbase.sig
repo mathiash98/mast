@@ -224,10 +224,10 @@ GetFileSize u32(handle,ptr) implemented
 SetEndOfFile bool(handle) implemented
 SetFileValidData bool(handle,i64) implemented
 GetFileType u32(handle) implemented
-LockFile bool(handle,u32,u32,u32,u32) partial
-UnlockFile bool(handle,u32,u32,u32,u32) partial
-LockFileEx bool(handle,u32,u32,u32,u32,ptr) partial
-UnlockFileEx bool(handle,u32,u32,u32,ptr) partial
+LockFile bool(handle,u32,u32,u32,u32) implemented
+UnlockFile bool(handle,u32,u32,u32,u32) implemented
+LockFileEx bool(handle,u32,u32,u32,u32,ptr) implemented
+UnlockFileEx bool(handle,u32,u32,u32,ptr) implemented
 GetFileTime bool(handle,ptr,ptr,ptr) implemented
 SetFileTime bool(handle,ptr,ptr,ptr) partial
 GetFileAttributesW u32(wstr) implemented

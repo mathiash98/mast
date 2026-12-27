@@ -1229,6 +1229,9 @@ they needed, and what else gains from it:
   times of the C runtime's private set, the window stations' and desktops' security, and secondary logon among the services.
 - **Fibers in callbacks of the system**, `tests/narrow/fibers.c`.
 - GDI+ reads a picture from the start of a stream that stands at its end.
+- **Sharing modes and locks** (`opens.rt`): a table that the processes of a session share has who opened which file, how, and
+  which ranges are locked. The entries of a process that was killed go when they would stand in another's way. A read or write
+  looks there only if the file's part of the table has locks at all.
 - **Writes that end later** (`later.rt`): with `FILE_FLAG_OVERLAPPED` and an event, WriteFile gives `ERROR_IO_PENDING` and a
   thread of the host writes. Rockstar's launcher counts on it: without it, it updates itself again and again.
   `tests/processes`, `writes`.

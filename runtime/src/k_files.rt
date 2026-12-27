@@ -81,6 +81,13 @@ pub fn finished<S: Sys>(s: &S, o: u64, overlapped: u64, status: u64, count: u64)
     if handle & !1 != 0 && set { nt::set_event(s, handle & !1, 1, 0)?; }
     Ok(())
 }
+/// An operation begins that ends later: its OVERLAPPED says so, and its event isn't set until then.
+pub fn begun<S: Sys>(s: &S, _o: u64, overlapped: u64) -> Result<(), Fault> {
+    layout::set_result(s, overlapped, PENDING, 0)?;
+    let event = layout::event(s, overlapped)? & !1;
+    if event != 0 { nt::set_event(s, event, 0, 0)?; }
+    Ok(())
+}
 /// The same for an operation that was pending and ended later, which its port always hears of.
 pub fn completed<S: Sys>(s: &S, o: u64, overlapped: u64, status: u64, count: u64) -> Result<(), Fault> {
     if overlapped == 0 { return Ok(()); }
@@ -151,17 +158,17 @@ pub fn GetOverlappedResult<S: Sys>(s: &S, _h: u64, overlapped: u64, got: u64, wa
 pub fn GetOverlappedResultEx<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, _alertable: u64) -> Answer { GetOverlappedResult(s, h, overlapped, got, if time == 0 { 0 } else { 1 }) }
 pub fn CancelIo<S: Sys>(s: &S, h: u64) -> Answer {
     match file_of(s, h) {
-        Ok(o) => { if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, 0, false); } else if is_pipe(o) { crate::named_pipe::cancel(s, o, 0, true); } else { crate::changes::cancel(s, o, 0, true); } Ok(1) }
+        Ok(o) => { if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, 0, false); } else if is_pipe(o) { crate::named_pipe::cancel(s, o, 0, true); } else { crate::changes::cancel(s, o, 0, true); crate::opens::cancel(s, o, 0, true); } Ok(1) }
         Err(e) => refuse(s, e),
     }
 }
 fn is_pipe(o: u64) -> bool { peek(o + file::DEVICE) == path::PIPE_DEVICE }
-/// CancelIoEx: a socket's, a pipe's or a folder's requests, all or one; those of files end soon by themselves, so none are cancelled.
+/// CancelIoEx: a socket's, a pipe's or a folder's requests and locks that are waited for, all or one; the writes of files end soon by themselves, so none are cancelled.
 pub fn CancelIoEx<S: Sys>(s: &S, h: u64, overlapped: u64) -> Answer { match cancel_one(s, h, overlapped) { Ok(true) => Ok(1), Ok(false) => fail(s, 1168), Err(e) => refuse(s, e) } }
 /// Whether there was one to cancel.
 pub fn cancel_one<S: Sys>(s: &S, h: u64, overlapped: u64) -> Result<bool, u64> {
     let o = file_of(s, h)?;
-    Ok(if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, overlapped, true) } else if is_pipe(o) { crate::named_pipe::cancel(s, o, overlapped, false) } else { crate::changes::cancel(s, o, overlapped, false) })
+    Ok(if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, overlapped, true) } else if is_pipe(o) { crate::named_pipe::cancel(s, o, overlapped, false) } else { crate::changes::cancel(s, o, overlapped, false) || crate::opens::cancel(s, o, overlapped, false) })
 }
 pub fn FlushFileBuffers<S: Sys>(s: &S, h: u64) -> Answer {
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
@@ -219,11 +226,28 @@ pub fn GetFileType<S: Sys>(s: &S, h: u64) -> Answer {
     if peek(o + file::DEVICE) != 0 { return Ok(if peek(o + file::DEVICE) == path::DISK_DEVICE { 1 } else { 2 }); }
     match s.stat_open(peek(o + file::FD)) { Ok(stat) => Ok(match stat.kind { FOLDER | PLAIN => 1, 2 | 6 => 2, 1 | 12 => 3, _ => 0 }), Err(e) => refuse(s, from_host(e)) }
 }
-/// One process of a container can't see what another locks yet; locks of its own never collide with one thread.
-pub fn LockFile<S: Sys>(s: &S, h: u64, _low: u64, _high: u64, _size: u64, _size_high: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn UnlockFile<S: Sys>(s: &S, h: u64, _low: u64, _high: u64, _size: u64, _size_high: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn LockFileEx<S: Sys>(s: &S, h: u64, _flags: u64, _zero: u64, _size: u64, _high: u64, _overlapped: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn UnlockFileEx<S: Sys>(s: &S, h: u64, _zero: u64, _size: u64, _high: u64, _overlapped: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
+fn whole(low: u64, high: u64) -> u64 { (low & 0xFFFFFFFF) | high << 32 }
+/// LockFile: an exclusive lock, now or not at all.
+pub fn LockFile<S: Sys>(s: &S, h: u64, low: u64, high: u64, size: u64, size_high: u64) -> Answer {
+    let r = crate::opens::lock(s, h, whole(low, high), whole(size, size_high), true, true, 0)?;
+    truth(s, r)
+}
+pub fn UnlockFile<S: Sys>(s: &S, h: u64, low: u64, high: u64, size: u64, size_high: u64) -> Answer { let r = crate::opens::unlock(s, h, whole(low, high), whole(size, size_high)); truth(s, r) }
+/// LockFileEx: LOCKFILE_FAIL_IMMEDIATELY is 1 and LOCKFILE_EXCLUSIVE_LOCK 2.
+pub fn LockFileEx<S: Sys>(s: &S, h: u64, flags: u64, zero: u64, size: u64, high: u64, overlapped: u64) -> Answer {
+    if zero & 0xFFFFFFFF != 0 || overlapped == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let at = layout::place(s, overlapped)?;
+    let r = crate::opens::lock(s, h, at, whole(size, high), flags & 2 != 0, flags & 1 != 0, overlapped)?;
+    if r == PENDING { return fail(s, 997); }
+    if r == SUCCESS { if let Ok(o) = file_of(s, h) { finished(s, o, overlapped, r, 0)?; } }
+    truth(s, r)
+}
+pub fn UnlockFileEx<S: Sys>(s: &S, h: u64, zero: u64, size: u64, high: u64, overlapped: u64) -> Answer {
+    if zero & 0xFFFFFFFF != 0 || overlapped == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let at = layout::place(s, overlapped)?;
+    let r = crate::opens::unlock(s, h, at, whole(size, high));
+    truth(s, r)
+}
 
 pub fn GetFileTime<S: Sys>(s: &S, h: u64, created: u64, accessed: u64, written: u64) -> Answer {
     match stat_of(s, h) { Ok((_, stat)) => { s.want64(created, stat.created)?; s.want64(accessed, stat.accessed)?; s.want64(written, stat.written)?; Ok(1) } Err(e) => refuse(s, e) }

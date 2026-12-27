@@ -190,6 +190,11 @@ pub fn get<S: Sys>(s: &S, handle: u64, kind: u64) -> Result<u64, u64> {
     if peek(o + TYPE) == kind { Ok(o) } else { Err(OBJECT_TYPE_MISMATCH) }
 }
 
+fn handled<S: Sys>(s: &S, object: u64) -> bool {
+    let mut i = 0u64;
+    while i < s.p(HANDLE_LIMIT) { if peek(s.p(HANDLES) + 8 * i) == object { return true; } i += 1; }
+    false
+}
 /// Closes a handle, and the object with its last one.
 pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     if signed32(handle) == THIS_PROCESS || signed32(handle) == THIS_THREAD { return SUCCESS; }
@@ -201,6 +206,8 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     let object = peek(at);
     poke(at, 0);
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
+    // A section may still have the object, but the file isn't open any more.
+    if peek(object + TYPE) == FILE && crate::opens::noted(object) && (peek(object + COUNT) == 1 || !handled(s, object)) { crate::opens::left(s, object); }
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
     SUCCESS

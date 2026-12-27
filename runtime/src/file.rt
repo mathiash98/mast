@@ -10,6 +10,7 @@
 
 use crate::effects::*;
 use crate::object::{self, COUNT, FILE};
+use crate::opens;
 use crate::own::{Buffer, Wide, copy, give_back, keep, keep_wide, scratch};
 use crate::path::{self, CONSOLE, CONSOLE_IN, CONSOLE_OUT, DISK_DEVICE, NULL_DEVICE, Spot};
 use crate::state::*;
@@ -358,18 +359,6 @@ pub fn copy_all<S: Sys>(s: &S, from: u64, to: u64) -> Done {
     result
 }
 
-/// Whether other open files of the process let this one be opened so.
-fn shared<S: Sys>(s: &S, stat: &Stat, access: u64, share: u64) -> bool {
-    let mut i = 2u64;
-    while i < s.p(HANDLE_LIMIT) {
-        let o = peek(s.p(HANDLES) + 8 * i);
-        if o != 0 && peek(o + object::TYPE) == FILE && peek(o + ID) == stat.id && peek(o + VOLUME) == stat.volume && peek(o + DEVICE) == 0 {
-            if clash(access, peek(o + SHARE)) || clash(peek(o + ACCESS), share) { return false; }
-        }
-        i += 1;
-    }
-    true
-}
 /// Whether no other object of the process is this file.
 pub fn alone<S: Sys>(s: &S, o: u64) -> bool {
     let mut i = 2u64;
@@ -379,9 +368,6 @@ pub fn alone<S: Sys>(s: &S, o: u64) -> bool {
         i += 1;
     }
     true
-}
-fn clash(access: u64, share: u64) -> bool {
-    (access & 0x21 != 0 && share & 1 == 0) || (access & 6 != 0 && share & 2 == 0) || (access & DELETE != 0 && share & 4 == 0)
 }
 
 fn device<S: Sys>(s: &S, spot: Spot, access: u64) -> Answer {
@@ -414,6 +400,7 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
         return Err(ACCESS_DENIED);
     }
     let mut did = 1u64;
+    let mut needs = access;
     // The file that was made stays open.
     let mut made = None;
     let mut found = match find(s, spot.drive, spot.path) {
@@ -429,8 +416,12 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
                 return Err(ACCESS_DENIED);
             }
             if options & DELETE_ON_CLOSE != 0 && crate::module::holds(s, f.stat.id, f.stat.volume) { return Err(CANNOT_DELETE); }
-            if !shared(s, &f.stat, if replaces { access | WRITE_DATA } else { access }, share) { return Err(SHARING_VIOLATION); }
-            let up = if (writes || replaces || access & 0x110 != 0) && lower_layer(s, f.root) && (!folder || access & 0x110 != 0) { copy_up(s, f, spot.path)? } else { f };
+            if replaces { needs |= WRITE_DATA; }
+            // Others may have it open as another layer has it, which the look below doesn't see.
+            let up = if (writes || replaces || access & 0x110 != 0) && lower_layer(s, f.root) && (!folder || access & 0x110 != 0) {
+                if !opens::free(s, f.stat.volume, f.stat.id, needs, share) { return Err(SHARING_VIOLATION); }
+                copy_up(s, f, spot.path)?
+            } else { f };
             if replaces { did = if how == SUPERSEDE { 0 } else { 3 }; }
             up
         }
@@ -452,15 +443,19 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
     let mode = if folder { O_READ | O_FOLDER } else if writes || did != 1 { O_BOTH } else { O_READ };
     let file = match made { Some(file) => Ok(file), None => s.open(found.root, found.path, mode) };
     let file = match file { Ok(f) => f, Err(e) => { if did == 2 { s.remove(found.root, found.path, folder); } return Err(from_host(e)); } };
-    if did == 0 || did == 3 { match s.resize(file, 0) { Ok(_) => {} Err(e) => { s.close(file); return Err(from_host(e)); } } }
+    let o = object::new(FILE);
+    poke(o + FD, file);
+    poke(o + ACCESS, access);
+    // Who opens a folder always lets others list it.
+    poke(o + SHARE, if folder { share | 1 } else { share });
+    poke(o + VOLUME, found.stat.volume);
+    poke(o + ID, found.stat.id);
+    if !opens::enter(s, o, needs, false) { s.close(file); give_back(o); return Err(SHARING_VIOLATION); }
+    if did == 0 || did == 3 { match s.resize(file, 0) { Ok(_) => {} Err(e) => { opens::left(s, o); s.close(file); give_back(o); return Err(from_host(e)); } } }
     if did != 1 && !folder {
         if attributes & 2 != 0 { s.set_flags(file, 0x8000); }
         if attributes & 1 != 0 { s.set_mode(file, false); }
     }
-    let o = object::new(FILE);
-    poke(o + FD, file);
-    poke(o + ACCESS, access);
-    poke(o + SHARE, share);
     poke(o + STATE, (if folder { IS_FOLDER } else if found.stat.kind == PLAIN { SEEKS } else { 0 })
         | if options & DELETE_ON_CLOSE != 0 { DELETE_LATER } else { 0 });
     poke(o + ROOT, found.root);
@@ -468,8 +463,6 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
     copy(kept, spot.path, size(spot.path));
     poke(o + PATH, kept);
     poke(o + DRIVE, spot.drive);
-    poke(o + VOLUME, found.stat.volume);
-    poke(o + ID, found.stat.id);
     let full = keep_wide(spot.full);
     poke(o + FULL, full.at);
     poke(o + FULL + 8, full.count);
@@ -480,6 +473,7 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
 pub fn closed<S: Sys>(s: &S, o: u64) {
     if peek(o + DEVICE) == crate::path::PIPE_DEVICE { crate::named_pipe::closed(s, o); return; }
     if peek(o + DEVICE) == crate::path::SOCKET_DEVICE { crate::winsock::closed(s, o); return; }
+    if peek(o + DEVICE) == 0 { opens::left(s, o); }
     if peek(o + DEVICE) == 0 && peek(o + STATE) & STANDARD_STREAM == 0 { s.close(peek(o + FD)); }
     if peek(o + STATE) & DELETE_LATER != 0 { remove(s, peek(o + DRIVE), peek(o + PATH), peek(o + STATE) & IS_FOLDER != 0); }
     for field in [PATH, FULL, PATTERN, LIST].iter() { if peek(o + *field) != 0 { give_back(peek(o + *field)); } }
@@ -699,6 +693,7 @@ pub fn read<S: Sys>(s: &S, o: u64, to: u64, count: u64, offset: Option<u64>) -> 
     }
     let at = match offset { Some(x) => if x == HERE { position(s, o) } else { x }, None => position(s, o) };
     if negative(at) { return Err(INVALID_PARAMETER); }
+    if opens::held(s, o, at, count, false) { return Err(FILE_LOCK_CONFLICT); }
     if count < APART {
         let n = s.read(peek(o + FD), to, count, Some(at)).map_err(from_host)?;
         set_position(s, o, at + n);
@@ -742,6 +737,7 @@ pub fn write<S: Sys>(s: &S, o: u64, from: u64, count: u64, offset: Option<u64>) 
     let added = at == END || access & WRITE_DATA == 0;
     let at = if added { s.stat_open(peek(o + FD)).map_err(from_host)?.size } else { at };
     if negative(at) { return Err(INVALID_PARAMETER); }
+    if opens::held(s, o, at, count, true) { return Err(FILE_LOCK_CONFLICT); }
     // As with `read`. What is added to the end stays with the lock: two threads that add would choose the same place.
     if count >= WRITE_APART && !added {
         let along = at == position(s, o) && peek(o + STATE) & (STANDARD_STREAM | HOST_POSITION) == 0;

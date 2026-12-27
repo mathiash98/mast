@@ -909,6 +909,7 @@ impl Children for Mac {
         host::close(guard);
         answer
     }
+    fn taped(&self) -> bool { host::mast_taped() != 0 }
     fn shares_images(&self) -> bool {
         // A tape has what each process reads itself.
         if host::mast_taped() != 0 { return false; }

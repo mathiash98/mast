@@ -392,6 +392,7 @@ impl Children for Fake {
     fn share(&self, _name: u64, _size: u64) -> Result<(u64, bool, u64), u64> { Err(2) }
     fn open_shared(&self, _name: u64) -> Result<(u64, u64), u64> { Err(2) }
     fn shares_images(&self) -> bool { false }
+    fn taped(&self) -> bool { false }
     fn unshare(&self, _name: u64, _file: u64) {}
     fn anonymous(&self, _size: u64) -> Done { Err(2) }
     fn map_shared(&self, _file: u64, _size: u64) -> Done { Err(12) }
