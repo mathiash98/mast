@@ -456,7 +456,8 @@ fn put_exits(r: u64, at: u64, exits: u64, table: u64) {
     let mut k = 0u64;
     while k < CHECK_KINDS {
         set(exits.wrapping_add(translate::CHECKS + (k << 3)), c.here());
-        translate::put_check(&mut c, k);
+        // Past the load of the address.
+        translate::put_check(&mut c, k, get(exits.wrapping_add(8)).wrapping_add(4));
         k = k.wrapping_add(1);
     }
     let start = c.here();
@@ -754,8 +755,11 @@ fn exit_of(base: u64, at: u64, w: u64) -> u64 {
 }
 /// How many bytes such an exit has: the guest's address follows most `bl`, and for EXIT_STOP the stop too, and for
 /// EXIT_RETURN what the call before it goes to.
+fn is_short_check(exit: u64) -> bool { let kind = exit & 0xFF; kind > LAST_EXIT + translate::SHORT_CHECK && kind <= LAST_EXIT + CHECK_KINDS }
 fn exit_size(exit: u64) -> u64 {
     let kind = exit & 0xFF;
+    // A jump back and a word, neither of them the guest's address.
+    if is_short_check(exit) { return 12; }
     if exit >> 8 == 0 || kind > LAST_EXIT || is_call(kind) || kind == EXIT_INDIRECT || kind == EXIT_AGAIN { 4 } else if kind == EXIT_STOP || kind == EXIT_RETURN { 20 } else { 12 }
 }
 fn is_call(kind: u64) -> bool { kind == EXIT_CALL || kind == EXIT_CALL_ONWARD }
@@ -2051,7 +2055,7 @@ fn write_out(bench: u64, blocks: u64, count: u64, moves: u64, moved: u64, low: u
         let mut f = 0u64;
         while f < fixed {
             let w = word_at(fixups.wrapping_add(f << 2));
-            let count_of = exit_size(w >> 16) >> 3;
+            let count_of = if is_short_check(w >> 16) { 0 } else { exit_size(w >> 16) >> 3 };
             let mut q = 0u64;
             while q < count_of {
                 let site = (w & 0xFFFF).wrapping_add(4).wrapping_add(q << 3);

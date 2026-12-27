@@ -409,8 +409,10 @@ fn offset(insn: &Insn, value: u64) -> u64 {
     if insn.low { ((value & 0xFFFFFFFF) ^ 0x80000000).wrapping_add(BIAS - 0x80000000) } else { value.wrapping_add(BIAS) }
 }
 
-/// The kinds of checks: to read, and to write. T finds them that far from its exits.
-pub const CHECK_KINDS: u64 = 2;
+/// The kinds of checks: to read, and to write, and the same two for a stub of three words, see `short_stub`. T finds them that far
+/// from its exits.
+pub const CHECK_KINDS: u64 = 4;
+pub const SHORT_CHECK: u64 = 2;
 pub const CHECKS: u64 = 360;
 /// The routines for x87's numbers of 80 bits, and at their end those of pext and pdep, `x86_wide` in `host.s`, are kinds after those.
 pub const WIDE_KINDS: u64 = 17;
@@ -421,9 +423,14 @@ const SPARE: u64 = 0xF0;
 /// The code of a check for what `T::check_bytes` doesn't find plain: whether the table of pages allows it for the bytes
 /// from the address in T2 to the one that is T1 after it, which are on two pages at most, and neither is a guard page or the
 /// clocks', nor has translated code if they are written. T1 is 0 then. T2 changes, and nothing else.
-pub fn put_check(c: &mut Code, kind: u64) {
-    let need = if kind == 0 { READ } else { READ | WRITE };
+///
+/// For a short stub T1 comes from the word after the `bl` and the `b` behind it, which goes back to the block. If the table doesn't
+/// allow it, this goes on to `interpret` with the instruction's address in x9.
+pub fn put_check(c: &mut Code, kind: u64, interpret: u64) {
+    let short = kind >= SHORT_CHECK;
+    let need = if kind & 1 == 0 { READ } else { READ | WRITE };
     let (last, byte) = (HIGH_A, HIGH_B);
+    if short { c.put(memory(2, LOAD, T1, 30, 4)); c.put(extract(true, false, T1, T1, 0, 12)); }
     c.put(pair(false, HIGH_A, HIGH_B, STATE, SPARE));
     c.put(add_sub(true, false, false, last, T2, T1, LSL, 0));
     c.put(logic(true, ORR, false, byte, last, T2, LSL, 0));
@@ -453,9 +460,19 @@ pub fn put_check(c: &mut Code, kind: u64) {
     // ret
     c.put(0xD65F03C0);
     let no = c.here();
-    c.put(movz(true, false, T1, 1, 0));
+    if !short { c.put(movz(true, false, T1, 1, 0)); }
     c.put(pair(true, HIGH_A, HIGH_B, STATE, SPARE));
-    c.put(0xD65F03C0);
+    if short {
+        // The block's own address, and how far after it the instruction is.
+        c.put(memory(2, LOAD, T1, 30, 4));
+        c.put(extract(true, false, T2, T1, 12, 9));
+        c.put(extract(true, false, T1, T1, 21, 11));
+        c.put(add_sub(true, true, false, T1, 30, T1, LSL, 2));
+        c.put(memory(3, LOAD, T1, T1, 0));
+        c.put(add_sub(true, false, false, AT, T1, T2, LSL, 0));
+        let at = c.here();
+        c.put(branch(at, interpret, false));
+    } else { c.put(0xD65F03C0); }
     i = 0;
     while i < 5 { patch(sites[i as usize], branch_zero(sites[i as usize], no, byte, i != 1 && i != 3)); i = i.wrapping_add(1); }
 }
@@ -1006,11 +1023,33 @@ impl T {
         self.stack = float_stack::nothing();
     }
 
+    /// The stub of a check in three words instead of six, if x87 has nothing to bring up to date there: `bl` to the check, `b` back,
+    /// where that returns to if all is well, and a word with how many bytes, less one, in 12 bits, how far the instruction is after the
+    /// block's start, in 9, and how many words before this the block's address is, at `home`, in 11. False if that has no room.
+    fn short_stub(&mut self, i: u64, home: u64) -> bool {
+        let n = i as usize;
+        let want = self.wants[n];
+        if want == 0 || home == 0 || self.kinds[n] != EXIT_INTERPRET || self.owes[n] != 0 || self.stacks[n] != 0 || self.lasts[n] != 0 { return false; }
+        let moves = want & 0xFFF != T2;
+        let returns = self.c.here().wrapping_add(if moves { 8 } else { 4 });
+        let (after, back) = (self.rips[n].wrapping_sub(self.rips[0]), returns.wrapping_sub(home) >> 2);
+        let data = ((want >> 12) & 0xFFF) | (after << 12) | (back << 21);
+        // `jit::cut` looks for the one instruction by its bits.
+        if after >> 9 != 0 || back >> 11 != 0 || data == RETURN_KEPT { return false; }
+        if moves { self.put(mov(!self.apart(), T2, want & 0xFFF)); }
+        let at = self.c.here();
+        let to = unsafe { core::operations::load(self.exits.wrapping_add(CHECKS).wrapping_add((SHORT_CHECK + ((want >> 24) & 1)) << 3) as usize as *const u64) };
+        self.put(branch(at, to, true));
+        self.put(branch(at + 4, self.backs[n], false));
+        self.c.put(data);
+        true
+    }
     /// The stubs, after the block. Those of one instruction are alike, and are put once.
     pub fn finish(&mut self) {
         self.at_held = 0;
         let mut i = 0u64;
         let mut here = 0u64;
+        let mut home = 0u64;
         while i < self.stubs {
             let site = self.sites[i as usize];
             let j = i.wrapping_sub(1);
@@ -1038,6 +1077,9 @@ impl T {
                 if word & 0x7E000000 == 0x36000000 && here.wrapping_sub(site) >= 0x8000 { self.fail = true; }
                 unsafe { core::operations::store(site as usize as *mut u32, retarget(word, site, if word >> 24 == 0x58 { here.wrapping_add(4) } else { here }) as u32) }
             }
+            // The first is the look whether the thread is to stop, and has the block's address after its `bl`.
+            if i == 0 && self.kinds[0] == EXIT_SAFEPOINT && owes == 0 { home = here.wrapping_add(4); }
+            if !again && self.short_stub(i, home) { i = i.wrapping_add(1); continue; }
             if !again && self.wants[i as usize] != 0 {
                 // What wasn't plain: the bytes from the register that `want`'s first bits name, as many and 1 as the next 12 say.
                 let want = self.wants[i as usize];
