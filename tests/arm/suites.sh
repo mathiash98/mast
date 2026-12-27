@@ -18,8 +18,8 @@ kind=${KIND:-aarch64}
 names=$(mktemp -d)
 trap 'rm -rf "${names:?}"' EXIT
 # ARM64EC programs have x86-64's CONTEXT, but not its instructions.
-theirs=$(printf 'tests/threads/%s.c ' breaks compat jumped meet order slots traps)
-[ "$kind" = arm64ec ] || theirs+=$(printf 'tests/threads/%s.c ' before moved sorts tables top)
+theirs=$(printf 'tests/threads/%s.c ' breaks compat jumped meet moved order slots traps)
+[ "$kind" = arm64ec ] || theirs+=$(printf 'tests/threads/%s.c ' before sorts tables top)
 make() { # NAME TOOL ARGUMENTS...
   local name=$1 tool=$2; shift 2
   { echo '#!/bin/bash'

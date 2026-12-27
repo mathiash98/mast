@@ -646,7 +646,10 @@ arm64 build, together with x86-64 ones in the same process. To the program it is
 - The bitmap of ARM64EC code in the PEB, which Microsoft doesn't describe.
 - The helpers that read and write the x86-64 processor's state: they answer `STATUS_NOT_SUPPORTED`.
 - Recording such a program with a tape.
-- Thread-local data in an ARM64EC function that the Mac's code calls by an address it found in a structure, as with ARM64 programs.
+- Objects that the Mac's code gives to an ARM64EC function which it calls itself, such as the job in a notice of the Background Intelligent
+  Transfer Service or the result in a callback of Media Foundation. The function runs right away, before Mast can put the object into the
+  form that programs know, and the program crashes when it uses it. Such a function can't use thread-local data either. The suites
+  `services`, `gdiplus` and `media` fail in parts for this kind of program.
 
 Code: `runtime/src/ec.rt`, `host/ec.c`, `host/ec.s`, `host/ec.h`. Tests: `tests/arm/ec`, and `KIND=arm64ec tests/arm/suites.sh` for the suites of x86-64 programs.
 
