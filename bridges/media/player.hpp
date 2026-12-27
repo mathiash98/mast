@@ -116,6 +116,7 @@ public:
     void step(int count);                               // pictures forward, and then a pause
     void rate(double speed);
     double rate() const;
+    void part(media::Time from, media::Time to);        // where its beginning and its end are; 0: the file's
     media::Time now() const;
     bool playing() const;
     bool ended() const;

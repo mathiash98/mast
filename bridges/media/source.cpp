@@ -51,9 +51,12 @@ class Source final : public Generator<IMFMediaSource, IMFGetService, IMFRateSupp
     std::vector<Ref<IMFStreamDescriptor>> descriptors;
     Worker worker;
     float speed = 1;
+    // Held over a read with its sample, and over a seek with its events: so nothing old comes after a seek, nor is anything lost by it.
+    std::recursive_mutex reading;
     // One sample for each wish, in the order of the wishes.
     void serve(Ref<Stream> s) {
         Ref<IUnknown> token;
+        std::lock_guard whole(reading);
         {
             std::lock_guard hold(lock);
             if (state != playing || !s->chosen || s->wanted.empty() || s->ended) return;
@@ -137,6 +140,7 @@ public:
         struct Told { Ref<Stream> stream; bool fresh; };
         std::vector<Told> told;
         bool was_running, resumed;
+        std::lock_guard whole(reading);
         {
             std::lock_guard hold(lock);
             if (state == gone) return MF_E_SHUTDOWN;

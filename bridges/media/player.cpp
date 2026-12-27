@@ -21,6 +21,7 @@ struct Player::State {
     bool quit = false, awake = false;
     bool going = false, starting = false, over = false;
     double speed = 1;
+    Time first = 0, last = 0;                           // the part to play
     Time at = 0, since = 0;                             // the time that was, and the system's then
     // Only the thread's.
     Time target = 0;
@@ -129,13 +130,13 @@ struct Player::State {
                 hold.lock();
             }
             bool running = going;
-            Time now = time();
+            Time now = time(), end = last;
             double rate = speed;
             hold.unlock();
             double wait = deliver(running, now, rate);
-            if (running && finished(now)) {
+            if (running && ((end && now >= end) || finished(now))) {
                 hold_clock();
-                { std::lock_guard inside(lock); over = true; if (feed->duration) at = feed->duration; }
+                { std::lock_guard inside(lock); over = true; if (end) at = end; else if (feed->duration) at = feed->duration; }
                 if (speaker) speaker->stop();
                 say(ENDED);
                 continue;
@@ -168,15 +169,17 @@ void Player::play() {
     auto *s = state.get();
     s->wish([s] {
         bool again, already;
-        { std::lock_guard hold(s->lock); again = s->over; already = s->going || s->starting; }
-        if (again) s->go_to(0);
+        Time to;
+        { std::lock_guard hold(s->lock); to = s->first; again = s->over; already = s->going || s->starting; }
+        if (again) s->go_to(to);
         if (already) { s->say(STARTED); return; }
         std::lock_guard hold(s->lock);
         s->starting = true;
     });
 }
 void Player::pause() { auto *s = state.get(); s->wish([s] { s->hold_clock(); if (s->speaker) s->speaker->stop(); s->say(PAUSED); }); }
-void Player::stop() { auto *s = state.get(); s->wish([s] { s->go_to(0); s->say(STOPPED); }); }
+void Player::stop() { auto *s = state.get(); s->wish([s] { Time to; { std::lock_guard hold(s->lock); to = s->first; } s->go_to(to); s->say(STOPPED); }); }
+void Player::part(Time from, Time to) { std::lock_guard hold(state->lock); state->first = from; state->last = to; }
 void Player::seek(Time to) {
     auto *s = state.get();
     s->wish([s, to] {
