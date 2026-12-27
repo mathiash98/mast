@@ -55,7 +55,9 @@ const E_OWN: u64 = 264;
 /// The balloon tip that is shown, or was: a window, and whether it is there now.
 const E_TIP: u64 = 272;
 const E_TIP_SHOWN: u64 = 280;
-const E_SIZE: u64 = 288;
+const E_UNDO_AT: u64 = 288;
+const E_UNDO_IN: u64 = 296;
+const E_SIZE: u64 = 304;
 
 // E_FLAGS.
 const F_FOCUS: u64 = 1;
@@ -68,6 +70,8 @@ const F_WORDS: u64 = 16;
 const RUN_NONE: u64 = 0;
 const RUN_TYPE: u64 = 1;
 const RUN_DELETE: u64 = 2;
+/// A change that can't be undone, as the program said, nor what was before it.
+const RUN_LOST: u64 = 3;
 
 // Styles.
 const ES_CENTER: u64 = 0x1;
@@ -112,7 +116,7 @@ fn make(w: u64) -> u64 {
     poke(e + E_CAP, cap);
     poke(e + E_LIMIT, if multi(w) { 0xFFFFFFFF } else { 0x7FFFFFFE });
     poke(e + E_GOAL_X, 0xFFFFFFFFFFFFFFFF);
-    poke(e + E_LINES, keep(16 * 16));
+    poke(e + E_LINES, keep(LINE * 16));
     poke(e + E_LINE_ROOM, 16);
     poke(e + E_LINE_COUNT, 1);
     poke(e + E_TABS, 0);
@@ -198,19 +202,41 @@ fn reserve(e: u64, n: u64) {
     poke(e + E_TEXT, t);
     poke(e + E_CAP, cap);
 }
-/// The undo's copy of the text and selection, taken before a change that starts a new run.
-fn remember(e: u64, run: u64) {
-    if run != RUN_NONE && peek(e + E_RUN) == run { return; }
+/// Replaces the selection, and keeps for undo what was there, where, and how much came in its place: E_UNDO with E_UNDO_LEN, E_UNDO_AT and
+/// E_UNDO_IN. A change that goes on with a run of typing or deleting becomes one with it.
+fn replace(e: u64, t: Wide, run: u64) -> u64 {
+    if run == RUN_LOST {
+        poke(e + E_CAN_UNDO, 0);
+        poke(e + E_RUN, RUN_NONE);
+        return replace_raw(e, t);
+    }
+    let (a, b) = sel(e);
+    let (at, kept, inside) = (peek(e + E_UNDO_AT), peek(e + E_UNDO_LEN), peek(e + E_UNDO_IN));
+    let goes_on = run != RUN_NONE && peek(e + E_RUN) == run && peek(e + E_CAN_UNDO) != 0;
+    if goes_on && run == RUN_TYPE && a == b && a == at + inside {
+        let got = replace_raw(e, t);
+        poke(e + E_UNDO_IN, inside + got);
+        return got;
+    }
+    // Deleted before the last place, or after it.
+    let (before, after) = (goes_on && run == RUN_DELETE && inside == 0 && b == at, goes_on && run == RUN_DELETE && inside == 0 && a == at);
+    let old = if before || after { kept } else { 0 };
+    let u = keep(2 * (b - a + old) + 2);
+    copy(u + if after { 2 * old } else { 0 }, peek(e + E_TEXT) + 2 * a, 2 * (b - a));
+    if old != 0 { copy(u + if after { 0 } else { 2 * (b - a) }, peek(e + E_UNDO), 2 * old); }
     if peek(e + E_UNDO) != 0 { give_back(peek(e + E_UNDO)); }
-    let n = len(e);
-    let u = keep(2 * n + 2);
-    copy(u, peek(e + E_TEXT), 2 * n);
     poke(e + E_UNDO, u);
-    poke(e + E_UNDO_LEN, n);
-    poke(e + E_UNDO_ANCHOR, peek(e + E_ANCHOR));
-    poke(e + E_UNDO_CARET, peek(e + E_CARET));
+    poke(e + E_UNDO_LEN, b - a + old);
+    poke(e + E_UNDO_AT, a);
+    if !before && !after {
+        poke(e + E_UNDO_ANCHOR, peek(e + E_ANCHOR));
+        poke(e + E_UNDO_CARET, peek(e + E_CARET));
+    }
     poke(e + E_CAN_UNDO, 1);
     poke(e + E_RUN, run);
+    let got = replace_raw(e, t);
+    poke(e + E_UNDO_IN, got);
+    got
 }
 /// Replaces the selection with text, keeping to the limit; the caret after it. How many characters went in.
 fn replace_raw(e: u64, t: Wide) -> u64 {
@@ -253,22 +279,26 @@ fn filtered<S: Sys>(s: &S, w: u64, t: Wide) -> Wide {
 
 // Lines.
 
-fn line_start(e: u64, i: u64) -> u64 { peek(peek(e + E_LINES) + 16 * i) }
-fn line_len(e: u64, i: u64) -> u64 { peek(peek(e + E_LINES) + 16 * i + 8) }
+/// A line: where it starts, how long it is, and its width once `widest` has measured it, else NONE.
+const LINE: u64 = 24;
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF;
+fn line_start(e: u64, i: u64) -> u64 { peek(peek(e + E_LINES) + LINE * i) }
+fn line_len(e: u64, i: u64) -> u64 { peek(peek(e + E_LINES) + LINE * i + 8) }
 fn lines(e: u64) -> u64 { peek(e + E_LINE_COUNT) }
 fn push_line(e: u64, start: u64, length: u64) {
     let n = lines(e);
     if n + 1 > peek(e + E_LINE_ROOM) {
         let room = 2 * (n + 1);
-        let l = keep(16 * room);
-        copy(l, peek(e + E_LINES), 16 * n);
+        let l = keep(LINE * room);
+        copy(l, peek(e + E_LINES), LINE * n);
         give_back(peek(e + E_LINES));
         poke(e + E_LINES, l);
         poke(e + E_LINE_ROOM, room);
     }
-    let at = peek(e + E_LINES) + 16 * n;
+    let at = peek(e + E_LINES) + LINE * n;
     poke(at, start);
     poke(at + 8, length);
+    poke(at + 16, NONE);
     poke(e + E_LINE_COUNT, n + 1);
 }
 /// The line a character is on.
@@ -353,14 +383,20 @@ fn positions<S: Sys>(s: &S, w: u64, e: u64, dc: u64, from: u64, count: u64) -> u
     p
 }
 /// The lines made again: at line breaks, and for a wrapping control at its width.
-fn layout<S: Sys>(s: &S, w: u64, e: u64) {
-    poke(e + E_LINE_COUNT, 0);
+fn layout<S: Sys>(s: &S, w: u64, e: u64) { layout_from(s, w, e, 0); }
+/// The same when the text is another only from a character on: the lines of the paragraphs before that stay, or a program that adds a
+/// line at a time to a log waits longer for each.
+fn layout_from<S: Sys>(s: &S, w: u64, e: u64, from: u64) {
     let n = len(e);
-    if !multi(w) { push_line(e, 0, n); return; }
+    if !multi(w) { poke(e + E_LINE_COUNT, 0); push_line(e, 0, n); return; }
+    let mut keep_n = if from == 0 { 0 } else { line_of(e, from) };
+    // Back to where its paragraph starts, after a line feed.
+    while keep_n > 0 && ch(e, line_start(e, keep_n) - 1) != 10 { keep_n -= 1; }
+    let mut start = if keep_n == 0 { 0 } else { line_start(e, keep_n) };
+    poke(e + E_LINE_COUNT, keep_n);
     let width = format_rect(s, w, e).width();
     let wrap = wraps(w) && width > 0;
     let (dc, old) = if wrap { measure_dc(s, w) } else { (0, 0) };
-    let mut start = 0u64;
     loop {
         // The paragraph: to CR LF, or LF.
         let mut end = start;
@@ -512,10 +548,14 @@ fn widest<S: Sys>(s: &S, w: u64, e: u64) -> i64 {
     let mut most = 0i64;
     let mut i = 0u64;
     while i < lines(e) && i < 5000 {
-        let p = positions(s, w, e, dc, line_start(e, i), line_len(e, i));
-        let v = peek(p + 8 * line_len(e, i)) as i64;
+        let at = peek(e + E_LINES) + LINE * i + 16;
+        if peek(at) == NONE {
+            let p = positions(s, w, e, dc, line_start(e, i), line_len(e, i));
+            poke(at, peek(p + 8 * line_len(e, i)));
+            give_back(p);
+        }
+        let v = peek(at) as i64;
         if v > most { most = v; }
-        give_back(p);
         i += 1;
     }
     end_measure(s, dc, old);
@@ -524,11 +564,11 @@ fn widest<S: Sys>(s: &S, w: u64, e: u64) -> i64 {
 
 // Changes.
 
-/// After the text changed: the lines made again, the caret shown, EN_UPDATE before the drawing and EN_CHANGE
+/// After the text changed from the character `from` on: the lines made again, the caret shown, EN_UPDATE before the drawing and EN_CHANGE
 /// after.
-fn changed<S: Sys>(s: &S, w: u64, e: u64, notify: bool) -> Result<(), Fault> {
+fn changed<S: Sys>(s: &S, w: u64, e: u64, from: u64, notify: bool) -> Result<(), Fault> {
     no_balloon(s, e);
-    layout(s, w, e);
+    layout_from(s, w, e, from);
     poke(e + E_MODIFIED, 1);
     if notify { controls::notify(s, w, EN_UPDATE)?; }
     if record(s, handle(w)) == 0 { return Ok(()); }
@@ -548,9 +588,8 @@ fn insert<S: Sys>(s: &S, w: u64, e: u64, t: Wide, run: u64) -> Result<bool, Faul
     let t = filtered(s, w, t);
     let (a, b) = sel(e);
     if t.count == 0 && a == b { return Ok(false); }
-    remember(e, run);
     let room = peek(e + E_LIMIT);
-    let got = replace_raw(e, t);
+    let got = replace(e, t, run);
     if got < t.count || (len(e) >= room && t.count > 0 && got == 0) { controls::notify(s, w, EN_MAXTEXT)?; if got == 0 && a == b { return Ok(false); } }
     // A single line without ES_AUTOHSCROLL takes only what fits.
     if !multi(w) && style(w) & ES_AUTOHSCROLL == 0 {
@@ -565,21 +604,20 @@ fn insert<S: Sys>(s: &S, w: u64, e: u64, t: Wide, run: u64) -> Result<bool, Faul
             let at = peek(e + E_CARET) - got;
             poke(e + E_ANCHOR, at);
             let _ = replace_raw(e, Wide { at: 0, count: 0 });
-            let _ = at;
+            if run != RUN_LOST { poke(e + E_UNDO_IN, peek(e + E_UNDO_IN) - got); }
             controls::notify(s, w, EN_MAXTEXT)?;
             redraw(s, w);
             return Ok(false);
         }
     }
-    changed(s, w, e, true)?;
+    changed(s, w, e, a, true)?;
     Ok(true)
 }
 fn delete_selection<S: Sys>(s: &S, w: u64, e: u64, run: u64) -> Result<(), Fault> {
     let (a, b) = sel(e);
     if a == b || style(w) & ES_READONLY != 0 { return Ok(()); }
-    remember(e, run);
-    let _ = replace_raw(e, Wide { at: 0, count: 0 });
-    changed(s, w, e, true)
+    let _ = replace(e, Wide { at: 0, count: 0 }, run);
+    changed(s, w, e, a, true)
 }
 fn set_selection<S: Sys>(s: &S, w: u64, e: u64, anchor: u64, caret: u64) {
     let n = len(e);
@@ -652,25 +690,25 @@ fn paste<S: Sys>(s: &S, w: u64, e: u64) -> Result<(), Fault> {
 }
 fn undo<S: Sys>(s: &S, w: u64, e: u64) -> Result<bool, Fault> {
     if peek(e + E_CAN_UNDO) == 0 || style(w) & ES_READONLY != 0 { return Ok(false); }
-    // The copy and the text change places, so a second undo is a redo.
+    // What was replaced and what came for it change places, so a second undo is a redo.
     let (ut, un, ua, uc) = (peek(e + E_UNDO), peek(e + E_UNDO_LEN), peek(e + E_UNDO_ANCHOR), peek(e + E_UNDO_CARET));
-    let n = len(e);
-    let mine = keep(2 * n + 2);
-    copy(mine, peek(e + E_TEXT), 2 * n);
-    poke(e + E_UNDO, mine);
-    poke(e + E_UNDO_LEN, n);
-    poke(e + E_UNDO_ANCHOR, peek(e + E_ANCHOR));
-    poke(e + E_UNDO_CARET, peek(e + E_CARET));
-    poke(e + E_LEN, 0);
-    reserve(e, un);
-    copy(peek(e + E_TEXT), ut, 2 * un);
-    poke(e + E_LEN, un);
-    poke16(peek(e + E_TEXT) + 2 * un, 0);
+    let (at, inside) = (peek(e + E_UNDO_AT), peek(e + E_UNDO_IN));
+    let (anchor, caret) = (peek(e + E_ANCHOR), peek(e + E_CARET));
+    poke(e + E_ANCHOR, at);
+    poke(e + E_CARET, at + inside);
+    // The text is one that the control had already, whatever its limit is now.
+    let limit = peek(e + E_LIMIT);
+    poke(e + E_LIMIT, 0x7FFFFFFE);
+    // Without the old text, which `replace` would give back.
+    poke(e + E_UNDO, 0);
+    let _ = replace(e, Wide { at: ut, count: un }, RUN_NONE);
+    poke(e + E_LIMIT, limit);
     give_back(ut);
+    poke(e + E_UNDO_ANCHOR, anchor);
+    poke(e + E_UNDO_CARET, caret);
     poke(e + E_ANCHOR, ua);
     poke(e + E_CARET, uc);
-    poke(e + E_RUN, RUN_NONE);
-    changed(s, w, e, true)?;
+    changed(s, w, e, at, true)?;
     Ok(true)
 }
 
@@ -1113,9 +1151,7 @@ pub fn proc<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
             let saved_ro = style(w);
             poke(w + W_STYLE, saved_ro & !ES_READONLY);
             if wp & 0xFFFFFFFF != 0 { poke(e + E_RUN, RUN_NONE); }
-            let can = peek(e + E_CAN_UNDO);
-            let _ = insert(s, w, e, t, RUN_NONE)?;
-            if wp & 0xFFFFFFFF == 0 { poke(e + E_CAN_UNDO, can); }
+            let _ = insert(s, w, e, t, if wp & 0xFFFFFFFF == 0 { RUN_LOST } else { RUN_NONE })?;
             poke(e + E_RUN, RUN_NONE);
             poke(w + W_STYLE, (style(w) & !ES_READONLY) | (saved_ro & ES_READONLY));
             Ok(0)
