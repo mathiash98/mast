@@ -36,7 +36,7 @@ Most have one of three reasons:
 | --- | --- | --- | --- |
 | `IFileDialogEvents` | Called while the user is in the dialog | Called once the panel is done, before `Show` returns; a program's button closes the panel for the time of its event | The dialog is the Mac's own panel |
 | `SHBrowseForFolder` with a function | The function hears of each choice in the dialog, and can hold back OK | It hears of the choice once the panel is done, and its window is never shown | The dialog is the Mac's own panel |
-| Folders of the shell | Views, menus and the shell's own folders, as the bin | Those of files, and a desktop with the drives and what is in the Desktop folder | There is no Explorer |
+| Folders of the shell | Views, menus and the shell's own folders, as the bin | Those of files, and a desktop with the drives and what is in the Desktop folder. `explorer.exe` shows folders and files in Finder | There is no Explorer |
 
 ## Rich text
 

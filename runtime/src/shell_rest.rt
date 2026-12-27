@@ -467,7 +467,9 @@ pub fn ShellExec_RunDLLA<S: Sys>(s: &S, h: u64, _module: u64, line: u64, show: u
 fn associated<S: Sys>(s: &S, path: Wide, index: u64, id: u64) -> Answer {
     let p = guest_wide(s, path)?;
     let i = if index != 0 { s.r16(index)? } else { 0 };
+    // 1 is no icon, but says that such a file has none.
     let mut icon = shellapi::ExtractIconW(s, 0, p, if i == 0xFFFF { 0 } else { i })?;
+    if icon == 1 { icon = 0; }
     free_guest(s, p);
     if id != 0 { s.w16(id, 1)?; }
     // IDI_APPLICATION 32512.

@@ -41,10 +41,11 @@ SHGetFileInfoW u64(wstr,u32,ptr,u32,u32) partial
 SHGetFileInfoA u64(str,u32,ptr,u32,u32) partial
 SHFileOperationW i32(ptr) partial
 SHFileOperationA i32(ptr) partial
-ExtractIconW handle(handle,wstr,u32) partial
-ExtractIconA handle(handle,str,u32) partial
-ExtractIconExW u32(wstr,i32,ptr,ptr,u32) partial
-ExtractIconExA u32(str,i32,ptr,ptr,u32) partial
+SHFreeNameMappings void(ptr) implemented
+ExtractIconW handle(handle,wstr,u32) implemented
+ExtractIconA handle(handle,str,u32) implemented
+ExtractIconExW u32(wstr,i32,ptr,ptr,u32) implemented
+ExtractIconExA u32(str,i32,ptr,ptr,u32) implemented
 SHQueryRecycleBinW i32(wstr,ptr) partial
 SHEmptyRecycleBinW i32(handle,wstr,u32) partial
 module shell shlobj_core
@@ -57,6 +58,10 @@ SHGetSpecialFolderPathA bool(handle,ptr,i32,bool) implemented
 SHCreateDirectoryExW i32(handle,wstr,ptr) implemented
 SHCreateDirectory i32(handle,wstr) @165 implemented
 SHCreateDirectoryExA i32(handle,str,ptr) implemented
+module shellapi shlobj_core
+SHDefExtractIconW i32(wstr,i32,u32,ptr,ptr,u32) @6 partial
+SHDefExtractIconA i32(str,i32,u32,ptr,ptr,u32) partial
+
 module taskbar shobjidl_core
 MastTaskbar_QueryInterface i32(ptr,ptr,ptr) implemented -
 MastTaskbar_AddRef u32(ptr) implemented -
@@ -240,8 +245,138 @@ MastLinkFile_Load i32(ptr,u64,u64) implemented -
 MastLinkFile_Save i32(ptr,u64,u64) implemented -
 MastLinkFile_SaveCompleted i32(ptr,u64) implemented -
 MastLinkFile_GetCurFile i32(ptr,u64) implemented -
+MastLinkStore_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkStore_AddRef u32(ptr) implemented -
+MastLinkStore_Release u32(ptr) implemented -
+MastLinkStore_GetCount i32(ptr,ptr) implemented -
+MastLinkStore_GetAt i32(ptr,u32,ptr) implemented -
+MastLinkStore_GetValue i32(ptr,ptr,ptr) implemented -
+MastLinkStore_SetValue i32(ptr,ptr,ptr) implemented -
+MastLinkStore_Commit i32(ptr) implemented -
+MastLinkStream_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkStream_AddRef u32(ptr) implemented -
+MastLinkStream_Release u32(ptr) implemented -
+MastLinkStream_GetClassID i32(ptr,ptr) implemented -
+MastLinkStream_IsDirty i32(ptr) implemented -
+MastLinkStream_Load i32(ptr,ptr) implemented -
+MastLinkStream_Save i32(ptr,ptr,bool) implemented -
+MastLinkStream_GetSizeMax i32(ptr,ptr) implemented -
+MastLinkData_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkData_AddRef u32(ptr) implemented -
+MastLinkData_Release u32(ptr) implemented -
+MastLinkData_AddDataBlock i32(ptr,ptr) implemented -
+MastLinkData_CopyDataBlock i32(ptr,u32,ptr) implemented -
+MastLinkData_RemoveDataBlock i32(ptr,u32) implemented -
+MastLinkData_GetFlags i32(ptr,ptr) implemented -
+MastLinkData_SetFlags i32(ptr,u32) implemented -
 module com shobjidl_core
-data MastComTables 6408
+# IShellItem2 and IShellItemImageFactory.
+MastShellItem_GetPropertyStore i32(ptr,u32,ptr,ptr) partial -
+MastShellItem_GetPropertyStoreWithCreateObject i32(ptr,u32,ptr,ptr,ptr) partial -
+MastShellItem_GetPropertyStoreForKeys i32(ptr,ptr,u32,u32,ptr,ptr) partial -
+MastShellItem_GetPropertyDescriptionList i32(ptr,ptr,ptr,ptr) partial -
+MastShellItem_Update i32(ptr,ptr) implemented -
+MastShellItem_GetProperty i32(ptr,ptr,ptr) partial -
+MastShellItem_GetCLSID i32(ptr,ptr,ptr) partial -
+MastShellItem_GetFileTime i32(ptr,ptr,ptr) implemented -
+MastShellItem_GetInt32 i32(ptr,ptr,ptr) implemented -
+MastShellItem_GetString i32(ptr,ptr,ptr) implemented -
+MastShellItem_GetUInt32 i32(ptr,ptr,ptr) implemented -
+MastShellItem_GetUInt64 i32(ptr,ptr,ptr) implemented -
+MastShellItem_GetBool i32(ptr,ptr,ptr) partial -
+MastItemImage_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastItemImage_AddRef u32(ptr) implemented -
+MastItemImage_Release u32(ptr) implemented -
+MastItemImage_GetImage i32(ptr,u64,u32,ptr) partial -
+data MastComTables 7040
+module shellobjects
+# The methods of the objects there; those of IUnknown are the same for all.
+same ole32.dll MastObject_QueryInterface MastObject_AddRef MastObject_Release
+MastFolders_FolderIdFromCsidl i32(ptr,u32,ptr) implemented -
+MastFolders_FolderIdToCsidl i32(ptr,ptr,ptr) implemented -
+MastFolders_GetFolderIds i32(ptr,ptr,ptr) implemented -
+MastFolders_GetFolder i32(ptr,ptr,ptr) implemented -
+MastFolders_GetFolderByName i32(ptr,ptr,ptr) implemented -
+MastFolders_RegisterFolder i32(ptr,ptr,ptr) partial -
+MastFolders_UnregisterFolder i32(ptr,ptr) partial -
+MastFolders_FindFolderFromPath i32(ptr,ptr,u32,ptr) implemented -
+MastFolders_FindFolderFromIDList i32(ptr,ptr,ptr) implemented -
+MastFolders_Redirect i32(ptr,ptr,handle,u32,ptr,u32,ptr,ptr) partial -
+MastKnown_GetId i32(ptr,ptr) implemented -
+MastKnown_GetCategory i32(ptr,ptr) implemented -
+MastKnown_GetShellItem i32(ptr,u32,ptr,ptr) implemented -
+MastKnown_GetPath i32(ptr,u32,ptr) implemented -
+MastKnown_SetPath i32(ptr,u32,ptr) partial -
+MastKnown_GetIDList i32(ptr,u32,ptr) implemented -
+MastKnown_GetFolderType i32(ptr,ptr) partial -
+MastKnown_GetRedirectionCapabilities i32(ptr,ptr) implemented -
+MastKnown_GetFolderDefinition i32(ptr,ptr) partial -
+MastOperation_Advise i32(ptr,ptr,ptr) implemented -
+MastOperation_Unadvise i32(ptr,u32) implemented -
+MastOperation_SetOperationFlags i32(ptr,u32) implemented -
+MastOperation_SetProgressMessage i32(ptr,ptr) partial -
+MastOperation_SetProgressDialog i32(ptr,ptr) partial -
+MastOperation_SetProperties i32(ptr,ptr) partial -
+MastOperation_SetOwnerWindow i32(ptr,handle) partial -
+MastOperation_ApplyPropertiesToItem i32(ptr,ptr) partial -
+MastOperation_ApplyPropertiesToItems i32(ptr,ptr) partial -
+MastOperation_RenameItem i32(ptr,ptr,ptr,ptr) implemented -
+MastOperation_RenameItems i32(ptr,ptr,ptr) implemented -
+MastOperation_MoveItem i32(ptr,ptr,ptr,ptr,ptr) implemented -
+MastOperation_MoveItems i32(ptr,ptr,ptr) implemented -
+MastOperation_CopyItem i32(ptr,ptr,ptr,ptr,ptr) implemented -
+MastOperation_CopyItems i32(ptr,ptr,ptr) implemented -
+MastOperation_DeleteItem i32(ptr,ptr,ptr) implemented -
+MastOperation_DeleteItems i32(ptr,ptr) implemented -
+MastOperation_NewItem i32(ptr,ptr,u32,ptr,ptr,ptr) implemented -
+MastOperation_PerformOperations i32(ptr) partial -
+MastOperation_GetAnyOperationsAborted i32(ptr,ptr) implemented -
+MastCollection_GetCount i32(ptr,ptr) implemented -
+MastCollection_GetAt i32(ptr,u32,ptr,ptr) implemented -
+MastCollection_AddObject i32(ptr,ptr) implemented -
+MastCollection_AddFromArray i32(ptr,ptr) implemented -
+MastCollection_RemoveObjectAt i32(ptr,u32) implemented -
+MastCollection_Clear i32(ptr) implemented -
+MastJumps_SetAppID i32(ptr,ptr) partial -
+MastJumps_BeginList i32(ptr,ptr,ptr,ptr) partial -
+MastJumps_AppendCategory i32(ptr,ptr,ptr) partial -
+MastJumps_AppendKnownCategory i32(ptr,u32) partial -
+MastJumps_AddUserTasks i32(ptr,ptr) partial -
+MastJumps_CommitList i32(ptr) partial -
+MastJumps_GetRemovedDestinations i32(ptr,ptr,ptr) partial -
+MastJumps_DeleteList i32(ptr,ptr) partial -
+MastJumps_AbortList i32(ptr) partial -
+MastJumps_RemoveDestination i32(ptr,ptr) partial -
+MastJumps_RemoveAllDestinations i32(ptr) partial -
+MastJumps_GetList i32(ptr,u32,u32,ptr,ptr) partial -
+MastDropPicture_DragEnter i32(ptr,handle,ptr,ptr,u32) partial -
+MastDropPicture_DragLeave i32(ptr) partial -
+MastDropPicture_DragOver i32(ptr,ptr,u32) partial -
+MastDropPicture_Drop i32(ptr,ptr,ptr,u32) partial -
+MastDropPicture_Show i32(ptr,bool) partial -
+MastDragPicture_InitializeFromBitmap i32(ptr,ptr,ptr) partial -
+MastDragPicture_InitializeFromWindow i32(ptr,handle,ptr,ptr) partial -
+MastDragPicture_SetFlags i32(ptr,u32) partial -
+MastProgress_StartProgressDialog i32(ptr,handle,ptr,u32,ptr) partial -
+MastProgress_StopProgressDialog i32(ptr) partial -
+MastProgress_SetTitle i32(ptr,ptr) partial -
+MastProgress_SetAnimation i32(ptr,handle,u32) partial -
+MastProgress_HasUserCancelled bool(ptr) partial -
+MastProgress_SetProgress i32(ptr,u32,u32) partial -
+MastProgress_SetProgress64 i32(ptr,u64,u64) partial -
+MastProgress_SetLine i32(ptr,u32,ptr,bool,ptr) partial -
+MastProgress_SetCancelMsg i32(ptr,ptr,ptr) partial -
+MastProgress_Timer i32(ptr,u32,ptr) partial -
+MastDefaults_QueryCurrentDefault i32(ptr,ptr,u32,u32,ptr) partial -
+MastDefaults_QueryAppIsDefault i32(ptr,ptr,u32,u32,ptr,ptr) partial -
+MastDefaults_QueryAppIsDefaultAll i32(ptr,u32,ptr,ptr) partial -
+MastDefaults_SetAppAsDefault i32(ptr,ptr,ptr,u32) partial -
+MastDefaults_SetAppAsDefaultAll i32(ptr,ptr) partial -
+MastDefaults_ClearUserAssociations i32(ptr) partial -
+MastDesktops_IsWindowOnCurrentVirtualDesktop i32(ptr,handle,ptr) partial -
+MastDesktops_GetWindowDesktopId i32(ptr,handle,ptr) partial -
+MastDesktops_MoveWindowToDesktop i32(ptr,handle,ptr) partial -
+data MastShellTables 6144
 # shell32 exports shlwapi's string functions too, and programs link them from either.
 StrChrW = shlwapi.StrChrW
 StrChrIW = shlwapi.StrChrIW
@@ -286,8 +421,6 @@ SHQueryUserNotificationState i32(ptr) implemented
 module shell_more shlobj_core
 SHChangeNotifyRegister u32(handle,i32,i32,u32,i32,ptr) @2 partial
 SHChangeNotifyDeregister bool(u32) @4 partial
-SHDefExtractIconW i32(wstr,i32,u32,ptr,ptr,u32) @6 partial
-SHDefExtractIconA i32(str,i32,u32,ptr,ptr,u32) partial
 SHGetKnownFolderIDList i32(ptr,u32,handle,ptr) implemented
 SHOpenWithDialog i32(handle,ptr) partial
 SHCreateAssociationRegistration i32(ptr,ptr) stub 0x80040154 - https://learn.microsoft.com/en-us/windows/win32/api/shobjidl/nf-shobjidl-shcreateassociationregistration
@@ -471,7 +604,6 @@ StrNCmpW = shlwapi.StrCmpNW
 StrNCmpIA = shlwapi.StrCmpNIA
 StrNCmpIW = shlwapi.StrCmpNIW
 StrCpyNW = shlwapi.StrCpyNW
-SHFreeNameMappings void(handle) stub 0 -
 SHInvokePrinterCommandW bool(handle,u32,wstr,wstr,bool) stub 0 -
 SHInvokePrinterCommandA bool(handle,u32,str,str,bool) stub 0 -
 SHIsFileAvailableOffline i32(wstr,ptr) stub 0x80004005 -

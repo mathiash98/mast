@@ -54,12 +54,16 @@ const MALLOC: u64 = 4;
 pub const LINK_W: u64 = 5;
 pub const LINK_A: u64 = 6;
 pub const LINK_PERSIST: u64 = 7;
+pub const LINK_STORE: u64 = 18;
+pub const LINK_STREAM: u64 = 19;
+/// After the object of SHGetMalloc, which has the place of a class.
+pub const LINK_DATA: u64 = 21;
 /// OLE drag and drop's data object and its formats' enumerator, see `dragdrop`, 8 and 9.
 pub const PART: u64 = 0x140;
 /// The dialogs' IFileDialogCustomize, 10.
 const CUSTOMIZE: u64 = 10;
 /// ITaskbarList, see `taskbar`, is 11.
-/// Folders, see `folders`, are 14 to 16.
+/// Folders, see `folders`, are 14 to 16, and an item's pictures 17.
 const MALLOC_OBJECT: u64 = 20 * PART;
 pub const TABLES_SIZE: u64 = 20 * PART + 8;
 
@@ -91,10 +95,21 @@ const SAVE_METHODS: [&[u8]; 5] = [
     b"MastFileDialog_SetSaveAsItem", b"MastFileDialog_SetProperties", b"MastFileDialog_SetCollectedProperties",
     b"MastFileDialog_GetProperties", b"MastFileDialog_ApplyProperties",
 ];
-const ITEM_METHODS: [&[u8]; 8] = [
+const ITEM_METHODS: [&[u8]; 21] = [
     b"MastShellItem_QueryInterface", b"MastShellItem_AddRef", b"MastShellItem_Release", b"MastShellItem_BindToHandler",
     b"MastShellItem_GetParent", b"MastShellItem_GetDisplayName", b"MastShellItem_GetAttributes", b"MastShellItem_Compare",
+    b"MastShellItem_GetPropertyStore", b"MastShellItem_GetPropertyStoreWithCreateObject", b"MastShellItem_GetPropertyStoreForKeys",
+    b"MastShellItem_GetPropertyDescriptionList", b"MastShellItem_Update", b"MastShellItem_GetProperty", b"MastShellItem_GetCLSID",
+    b"MastShellItem_GetFileTime", b"MastShellItem_GetInt32", b"MastShellItem_GetString", b"MastShellItem_GetUInt32", b"MastShellItem_GetUInt64",
+    b"MastShellItem_GetBool",
 ];
+/// An item's IShellItemImageFactory, whose vtable is the item's at ITEM_PICTURE.
+const ITEM_IMAGE: u64 = 17;
+const ITEM_PICTURE: u64 = 32;
+const IMAGE_METHODS: [&[u8]; 4] = [b"MastItemImage_QueryInterface", b"MastItemImage_AddRef", b"MastItemImage_Release", b"MastItemImage_GetImage"];
+/// Their identifiers and the order of IShellItem2's methods are from Microsoft's metadata.
+const ISHELLITEM2: (u64, u64) = (0x4307919F7E9FB0D3, 0x930C3160189B2EAB);
+const IIMAGEFACTORY: (u64, u64) = (0x442FBA16BCC18B79, 0x3B460CC3598AC480);
 const ITEMS_METHODS: [&[u8]; 10] = [
     b"MastShellItems_QueryInterface", b"MastShellItems_AddRef", b"MastShellItems_Release", b"MastShellItems_BindToHandler",
     b"MastShellItems_GetPropertyStore", b"MastShellItems_GetPropertyDescriptionList", b"MastShellItems_GetAttributes",
@@ -136,6 +151,7 @@ pub fn prepare<S: Sys>(s: &S, m: u64) {
     let after = fill_table(s, m, block + PART * SAVE_DIALOG, &DIALOG_METHODS);
     fill_table(s, m, after, &SAVE_METHODS);
     fill_table(s, m, block + PART * ITEM, &ITEM_METHODS);
+    fill_table(s, m, block + PART * ITEM_IMAGE, &IMAGE_METHODS);
     fill_table(s, m, block + PART * ITEMS, &ITEMS_METHODS);
     fill_table(s, m, block + PART * MALLOC, &MALLOC_METHODS);
     crate::shelllink::prepare(s, m, block);
@@ -202,15 +218,16 @@ pub fn task_text<S: Sys>(s: &S, w: Wide) -> u64 {
 pub fn kept(at: u64, count: u64) -> Wide { Wide { at, count } }
 pub fn drop_kept(at: u64) { if at != 0 { give_back(at); } }
 
-// Shell items: vtable 0, references 8, the path kept 16 and its units 24.
+// Shell items: vtable 0, references 8, the path kept 16 and its units 24, and another vtable 32.
 
-const ITEM_SIZE: u64 = 32;
+const ITEM_SIZE: u64 = 40;
 pub fn new_item<S: Sys>(s: &S, path: Wide) -> u64 {
     let o = new_object(s, ITEM, ITEM_SIZE);
     if o == 0 { return 0; }
     let k = keep_wide(path);
     let _ = s.w64(o + 16, k.at);
     let _ = s.w64(o + 24, k.count);
+    let _ = s.w64(o + ITEM_PICTURE, tables(s) + PART * ITEM_IMAGE);
     o
 }
 fn item_path<S: Sys>(s: &S, o: u64) -> Result<Wide, Fault> { Ok(kept(s.r64(o + 16)?, s.r64(o + 24)?)) }
@@ -247,7 +264,8 @@ fn attributes_of<S: Sys>(s: &S, w: Wide) -> Result<u64, Fault> {
 
 pub fn MastShellItem_QueryInterface<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
     if to == 0 { return Ok(E_POINTER); }
-    if is_iid(s, iid, IUNKNOWN)? || is_iid(s, iid, ISHELLITEM)? { add_ref(s, o)?; s.w64(to, o)?; return Ok(S_OK); }
+    if is_iid(s, iid, IUNKNOWN)? || is_iid(s, iid, ISHELLITEM)? || is_iid(s, iid, ISHELLITEM2)? { add_ref(s, o)?; s.w64(to, o)?; return Ok(S_OK); }
+    if is_iid(s, iid, IIMAGEFACTORY)? { add_ref(s, o)?; s.w64(to, o + ITEM_PICTURE)?; return Ok(S_OK); }
     s.w64(to, 0)?;
     Ok(E_NOINTERFACE)
 }
@@ -365,6 +383,86 @@ pub fn MastShellItem_Compare<S: Sys>(s: &S, o: u64, other: u64, _hint: u64, to: 
 }
 
 // Arrays of shell items: vtable 0, references 8, how many 16, the list of items 24 (host memory).
+
+// IShellItem2: what the file system says of the item, see `propsys::of_file`.
+
+pub fn MastShellItem_GetPropertyStore<S: Sys>(s: &S, o: u64, _flags: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let p = item_path(s, o)?;
+    crate::shell_com::store_of(s, p, iid, to)
+}
+pub fn MastShellItem_GetPropertyStoreWithCreateObject<S: Sys>(s: &S, o: u64, flags: u64, _create: u64, iid: u64, to: u64) -> Answer { MastShellItem_GetPropertyStore(s, o, flags, iid, to) }
+pub fn MastShellItem_GetPropertyStoreForKeys<S: Sys>(s: &S, o: u64, _keys: u64, _count: u64, flags: u64, iid: u64, to: u64) -> Answer { MastShellItem_GetPropertyStore(s, o, flags, iid, to) }
+pub fn MastShellItem_GetPropertyDescriptionList<S: Sys>(s: &S, _o: u64, _key: u64, _iid: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } s.w64(to, 0)?; Ok(E_NOTIMPL) }
+/// Every question is asked anew.
+pub fn MastShellItem_Update<S: Sys>(_s: &S, _o: u64, _bind: u64) -> Answer { Ok(S_OK) }
+/// HRESULT_FROM_WIN32(ERROR_NOT_FOUND), and DISP_E_TYPEMISMATCH.
+const NO_PROPERTY: u64 = 0x80070490;
+const NOT_THAT: u64 = 0x80020005;
+pub fn MastShellItem_GetProperty<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer {
+    if key == 0 || to == 0 { return Ok(E_POINTER); }
+    let store = crate::propsys::of_file(s, item_path(s, o)?)?;
+    if store == 0 { return Ok(E_OUTOFMEMORY); }
+    let r = crate::propsys::MastStore_GetValue(s, store, key, to)?;
+    crate::comobj::release(s, store)?;
+    Ok(if r == S_OK && s.r16(to)? == 0 { NO_PROPERTY } else { r })
+}
+/// A property's type and value, a number, or a text of the program's memory that the caller frees.
+fn property<S: Sys>(s: &S, o: u64, key: u64) -> Result<(u64, u64, u64), Fault> {
+    let v = crate::process::guest_keep(s, 24);
+    if v == 0 { return Ok((E_OUTOFMEMORY, 0, 0)); }
+    let r = MastShellItem_GetProperty(s, o, key, v)?;
+    let kind = s.r16(v)?;
+    let value = if kind == 31 { s.rp(v + 8)? } else { s.r64(v + 8)? };
+    crate::k_memory::free_guest(s, v);
+    Ok((r, kind, value))
+}
+/// One of the types that a number may have, VT_UI4 19 and VT_UI8 21, or VT_FILETIME 64.
+fn number_property<S: Sys>(s: &S, o: u64, key: u64, to: u64, time: bool, wide: bool) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let (r, kind, value) = property(s, o, key)?;
+    if kind == 31 { guest_free(s, value); }
+    if r != S_OK { return Ok(r); }
+    if (kind == 64) != time || kind == 31 || (!wide && value >> 32 != 0) { return Ok(NOT_THAT); }
+    if wide { s.w64(to, value)?; } else { s.w32(to, value)?; }
+    Ok(S_OK)
+}
+pub fn MastShellItem_GetCLSID<S: Sys>(s: &S, _o: u64, _key: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } s.clear(to, 16)?; Ok(NO_PROPERTY) }
+pub fn MastShellItem_GetFileTime<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer { number_property(s, o, key, to, true, true) }
+pub fn MastShellItem_GetInt32<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer { number_property(s, o, key, to, false, false) }
+pub fn MastShellItem_GetString<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let (r, kind, value) = property(s, o, key)?;
+    if r != S_OK { return Ok(r); }
+    if kind != 31 { return Ok(NOT_THAT); }
+    s.w64(to, value)?;
+    Ok(S_OK)
+}
+pub fn MastShellItem_GetUInt32<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer { number_property(s, o, key, to, false, false) }
+pub fn MastShellItem_GetUInt64<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer { number_property(s, o, key, to, false, true) }
+pub fn MastShellItem_GetBool<S: Sys>(s: &S, o: u64, key: u64, to: u64) -> Answer { let (r, kind, value) = property(s, o, key)?; if kind == 31 { guest_free(s, value); } if to != 0 { s.w32(to, 0)?; } Ok(if r != S_OK { r } else { NOT_THAT }) }
+
+pub fn MastItemImage_QueryInterface<S: Sys>(s: &S, p: u64, iid: u64, to: u64) -> Answer { MastShellItem_QueryInterface(s, p - ITEM_PICTURE, iid, to) }
+pub fn MastItemImage_AddRef<S: Sys>(s: &S, p: u64) -> Answer { add_ref(s, p - ITEM_PICTURE) }
+pub fn MastItemImage_Release<S: Sys>(s: &S, p: u64) -> Answer { MastShellItem_Release(s, p - ITEM_PICTURE) }
+/// A SIZE by value. Partial: the picture is the item's icon, never one of what is in the file, so SIIGBF_THUMBNAILONLY 8 fails with
+/// WTS_E_FAILEDEXTRACTION. Icons are squares, as large as fits.
+pub fn MastItemImage_GetImage<S: Sys>(s: &S, p: u64, size: u64, flags: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let side = least(size & 0xFFFFFFFF, size >> 32);
+    if side == 0 || side > 1024 || size & 0x8000000080000000 != 0 { return Ok(E_INVALIDARG); }
+    if flags & 8 != 0 { return Ok(0x8004B200); }
+    let path = item_path(s, p - ITEM_PICTURE)?;
+    let icon = crate::shellapi::icon_at(s, path, side as i64)?;
+    let Some((pixels, w, h)) = crate::icons::pixels_of(s, icon) else { return Ok(E_FAIL); };
+    let bitmap = crate::gdi::bitmap_from_pixels(s, pixels, w, h);
+    crate::icons::DestroyIcon(s, icon)?;
+    s.w64(to, bitmap)?;
+    Ok(S_OK)
+}
 
 const ITEMS_SIZE: u64 = 32;
 pub fn new_items<S: Sys>(s: &S, list: u64, n: u64) -> u64 {
@@ -983,6 +1081,7 @@ pub fn create<S: Sys>(s: &S, class: u64, outer: u64, iid: u64, to: u64) -> Answe
         if outer != 0 { return Ok(0x80040110); }
         return crate::taskbar::create(s, iid, to);
     }
+    if let Some(what) = crate::shellobjects::made_for((s.r64(class)?, s.r64(class + 8)?)) { return crate::shellobjects::create(s, what, outer, iid, to); }
     let save = is_iid(s, class, CLSID_FILESAVEDIALOG)?;
     if !save && !is_iid(s, class, CLSID_FILEOPENDIALOG)? { return Ok(CLASS_NOT_REGISTERED); }
     // CLASS_E_NOAGGREGATION.
@@ -1007,7 +1106,7 @@ pub fn SHCreateItemFromParsingName<S: Sys>(s: &S, name: u64, _bind: u64, iid: u6
     s.w64(to, 0)?;
     if name == 0 || iid == 0 { return Ok(E_INVALIDARG); }
     let w = s.wide(name)?;
-    let full = crate::path::full(s, w);
+    let full = match crate::shell::named(s, w) { Some(p) => p, None => crate::path::full(s, w) };
     if attributes_of(s, full)? == 0xFFFFFFFF { return Ok(NOT_FOUND); }
     item_as(s, new_item(s, full), iid, to)
 }

@@ -274,7 +274,7 @@ pub fn SHParseDisplayName<S: Sys>(s: &S, name: u64, _bind: u64, to: u64, want: u
     s.w64(to, 0)?;
     if got != 0 { s.w32(got, 0)?; }
     let w = s.wide(name)?;
-    let full = crate::path::full(s, w);
+    let full = match crate::shell::named(s, w) { Some(p) => p, None => crate::path::full(s, w) };
     let g = guest_text(s, full);
     let attributes = crate::k_files::GetFileAttributesW(s, g)?;
     guest_free(s, g);
@@ -338,9 +338,16 @@ fn url_of<S: Sys>(s: &S, path: Wide) -> Wide {
 fn open<S: Sys>(s: &S, verb: Wide, file: Wide, parameters: Wide, folder: Wide, show: u64, deep: u64) -> Result<(u64, u64), Fault> {
     let usual = verb.count == 0 || lower_is(verb, b"open") || lower_is(verb, b"runas") || lower_is(verb, b"explore") || lower_is(verb, b"edit");
     if file.count == 0 { return Ok((SE_ERR_FNF, 0)); }
+    let file = match crate::shell::named(s, file) { Some(p) => p, None => file };
+    // This PC, by its name or its class: its drives are the folder that C: is.
+    if lower_is(file, b"shell:mycomputerfolder") || lower_is(file, b"::{20d04fe0-3aea-1069-a2d8-08002b30309d}") || lower_is(file, b"shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}") {
+        return open(s, NO_WORDS, ascii(s, b"C:\\"), parameters, folder, show, deep);
+    }
+    // A page of Windows' settings: what they are about here are the Mac's.
+    let file = if file.count >= 12 && lower_is(file.first(12), b"ms-settings:") { ascii(s, b"x-apple.systempreferences:") } else { file };
     // A URL: a scheme, then a colon.
     let colon = file.find(58);
-    if colon > 1 && colon < file.count && (file.from(colon).starts(b"://") || lower_is(file.first(colon), b"mailto") || crate::assoc::link_command(s, file) != None) {
+    if colon > 1 && colon < file.count && (file.from(colon).starts(b"://") || lower_is(file.first(colon), b"mailto") || lower_is(file, b"x-apple.systempreferences:") || crate::assoc::link_command(s, file) != None) {
         if let Some(c) = crate::assoc::link_command(s, file) { return start_command(s, c, file, parameters, folder, show); }
         let (at, n, _) = text::narrow(s, text::UTF8, file, 63);
         let c = scratch(s, n + 1);
@@ -625,6 +632,32 @@ pub fn shell_icon<S: Sys>(s: &S, kind: u64, size: i64) -> u64 {
     }
     crate::icons::icon_from_pixels(s, p, size, size)
 }
+fn is_program(ext: Wide) -> bool { lower_is(ext, b"exe") || lower_is(ext, b"com") || lower_is(ext, b"scr") }
+/// What a person calls a file's kind.
+pub fn type_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Wide {
+    let ext = extension(path);
+    let mut b = Buffer::new(s);
+    if folder { b.ascii(b"File folder"); }
+    else if is_program(ext) { b.ascii(b"Application"); }
+    else if kind_of(s, path, ext).count != 0 { b.wide(kind_of(s, path, ext)); }
+    else if ext.count == 0 { b.ascii(b"File"); }
+    else { let mut i = 0u64; while i < ext.count { b.unit(text::upper(ext.get(i))); i += 1; } b.ascii(b" File"); }
+    b.done()
+}
+/// A new icon: a program's own, if one is named that has any, or one of the shell's.
+fn icon_of<S: Sys>(s: &S, program: Wide, index: u64, size: i64) -> Answer {
+    let mut icon = 0u64;
+    if program.count != 0 {
+        if let Ok((h, _)) = crate::icons::from_icon_file(s, program, 0, size as u64) { icon = h; }
+    }
+    Ok(if icon != 0 { icon } else { shell_icon(s, index, size) })
+}
+/// The icon of a file or folder that is there, at a size.
+pub fn icon_at<S: Sys>(s: &S, path: Wide, size: i64) -> Answer {
+    let folder = attributes_of(s, path)? & 0x10 != 0;
+    let program = !folder && is_program(extension(path));
+    icon_of(s, if program { path } else { Wide { at: 0, count: 0 } }, if folder { ICON_FOLDER } else if program { ICON_PROGRAM } else { ICON_DOCUMENT }, size)
+}
 /// Partial: the icons are a program's own and the shell's four, not the Mac's for a type; the system's image list has the four alone.
 /// There are no overlays or links.
 ///
@@ -642,7 +675,7 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
     };
     let folder = attributes & 0x10 != 0;
     let ext = extension(path);
-    let program = !folder && (lower_is(ext, b"exe") || lower_is(ext, b"com") || lower_is(ext, b"scr"));
+    let program = !folder && is_program(ext);
     // SHGFI_EXETYPE: "PE" and Windows 6.0 for a program with windows.
     if flags & 0x2000 != 0 { return Ok(if program { 0x06004550 } else { 0 }); }
     let index = if folder { if flags & 2 != 0 { ICON_OPEN_FOLDER } else { ICON_FOLDER } } else if program { ICON_PROGRAM } else { ICON_DOCUMENT };
@@ -655,17 +688,8 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
             result = if small { a } else { b };
         }
         if flags & 0x100 != 0 {
-            // A program that is there has its own.
-            let mut icon = 0u64;
-            if program && flags & 0x10 == 0 {
-                let g = guest_text(s, crate::path::full(s, path));
-                let p = crate::process::guest_keep(s, 8);
-                let _ = PrivateExtractIconsW(s, g, 0, if small { 16 } else { 32 }, if small { 16 } else { 32 }, p, 0, 1, 0)?;
-                icon = s.r64(p)?;
-                crate::k_memory::free_guest(s, p);
-                guest_free(s, g);
-            }
-            s.w64(info, if icon != 0 { icon } else { shell_icon(s, index, if small { 16 } else { 32 }) })?;
+            let icon = icon_of(s, if program && flags & 0x10 == 0 { path } else { Wide { at: 0, count: 0 } }, index, if small { 16 } else { 32 })?;
+            s.w64(info, icon)?;
             s.w32(info + 8, index)?;
         }
         if flags & 0x200 != 0 {
@@ -673,13 +697,7 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
             write_text(s, info + 16, 260, if name.count == 0 { path } else { name }, narrow)?;
         }
         if flags & 0x400 != 0 {
-            let mut b = Buffer::new(s);
-            if folder { b.ascii(b"File folder"); }
-            else if program { b.ascii(b"Application"); }
-            else if kind_of(s, path, ext).count != 0 { b.wide(kind_of(s, path, ext)); }
-            else if ext.count == 0 { b.ascii(b"File"); }
-            else { let mut i = 0u64; while i < ext.count { b.unit(text::upper(ext.get(i))); i += 1; } b.ascii(b" File"); }
-            write_text(s, info + if narrow { 276 } else { 536 }, 80, b.done(), narrow)?;
+            write_text(s, info + if narrow { 276 } else { 536 }, 80, type_name(s, path, folder), narrow)?;
         }
         if flags & 0x800 != 0 {
             // SFGAO_FILESYSTEM, and for a folder SFGAO_FOLDER and SFGAO_FILESYSANCESTOR; copy, move, rename, delete.
@@ -703,7 +721,7 @@ pub fn Shell_GetImageLists<S: Sys>(s: &S, large: u64, small: u64) -> Answer {
 }
 
 // Copying, moving, renaming and deleting, as the shell does. Partial: there is no progress window and no question
-// when a name is taken, which it replaces; hNameMappings stays empty.
+// when a name is taken, which it replaces unless FOF_RENAMEONCOLLISION is there, or before it makes a folder.
 // SHFILEOPSTRUCT, hwnd 0, wFunc 8, pFrom 16, pTo 24,
 // fFlags 32, fAnyOperationsAborted 36, hNameMappings 40, lpszProgressTitle 48.
 
@@ -712,8 +730,23 @@ const FO_COPY: u64 = 2;
 const FO_DELETE: u64 = 3;
 const FO_RENAME: u64 = 4;
 const FOF_MULTIDESTFILES: u64 = 0x1;
+const FOF_RENAMEONCOLLISION: u64 = 0x8;
+const FOF_WANTMAPPINGHANDLE: u64 = 0x20;
 const FOF_ALLOWUNDO: u64 = 0x40;
 const FOF_FILESONLY: u64 = 0x80;
+const FOF_NORECURSION: u64 = 0x1000;
+const FOF_WANTNUKEWARNING: u64 = 0x4000;
+// What the function says where winerror's numbers have nothing, from its page.
+const DE_SAMEFILE: u64 = 0x71;
+const DE_MANYSRC1DEST: u64 = 0x72;
+const DE_DIFFDIR: u64 = 0x73;
+const DE_ROOTDIR: u64 = 0x74;
+const DE_DESTSUBTREE: u64 = 0x76;
+const DE_INVALIDFILES: u64 = 0x7C;
+const DE_FLDDESTISFILE: u64 = 0x7E;
+const DE_FILEDESTISFLD: u64 = 0x80;
+const NOTHING: u64 = 0xFFFFFFFF;
+const ERROR_CANT_RESOLVE_FILENAME: u64 = 1921;
 
 fn attributes_of<S: Sys>(s: &S, w: Wide) -> Result<u64, Fault> {
     let g = guest_text(s, w);
@@ -751,23 +784,25 @@ pub fn names<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Result<(u64, u64), F
     guest_free(s, find);
     Ok((list.at, n))
 }
-/// Deletes a file, or a folder with all in it. A link goes itself, and nothing of what it leads to.
-pub fn remove_all<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
+/// Deletes a file, or a folder with all in it; without `deep` the folders in that one stay, and it with them. A link goes itself, and
+/// nothing of what it leads to.
+pub fn remove_all<S: Sys>(s: &S, path: Wide, deep: bool) -> Result<bool, Fault> {
     let a = attributes_of(s, path)?;
-    if a == 0xFFFFFFFF { return Ok(false); }
+    if a == NOTHING { return Ok(false); }
     let g = guest_text(s, path);
     if a & 0x10 != 0 {
         let (list, n) = if a & 0x400 != 0 { (0, 0) } else { names(s, path, ascii(s, b"*"))? };
+        let mut kept = false;
         let mut i = 0u64;
         while i < n {
             let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
             let mark = s.t(crate::own::SCRATCH);
-            let _ = remove_all(s, join(s, path, name))?;
+            if !deep && peek(list + 24 * i + 16) & 0x10 != 0 { kept = true; } else { let _ = remove_all(s, join(s, path, name), deep)?; }
             s.set_t(crate::own::SCRATCH, mark);
             give_back(name.at);
             i += 1;
         }
-        let ok = crate::k_files::RemoveDirectoryW(s, g)? != 0;
+        let ok = kept || crate::k_files::RemoveDirectoryW(s, g)? != 0;
         guest_free(s, g);
         return Ok(ok);
     }
@@ -784,34 +819,81 @@ pub fn empty_folder<S: Sys>(s: &S, path: Wide, only_files: bool) -> Result<bool,
     while i < n {
         let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
         let w = join(s, path, name);
-        if !(only_files && attributes_of(s, w)? & 0x10 != 0) && !remove_all(s, w)? { all = false; }
+        if !(only_files && attributes_of(s, w)? & 0x10 != 0) && !remove_all(s, w, true)? { all = false; }
         give_back(name.at);
         i += 1;
     }
     Ok(all)
 }
-/// Copies a file, or a folder with all in it. What a link leads to is copied, unless the copy would never end.
-fn copy_all<S: Sys>(s: &S, from: Wide, to: Wide) -> Result<bool, Fault> {
+/// Why the last thing didn't work, never 0.
+pub fn reason<S: Sys>(s: &S) -> Answer { let e = crate::k_base::GetLastError(s)?; Ok(if e == 0 { 5 } else { e }) }
+/// Copies or moves a file or a folder to a name, 0 or an error. A folder that is there by that name keeps what it has and gets what
+/// the other one has. Without `deep` the folders in a folder are left out. A link is moved itself; what it leads to is only ever copied,
+/// unless that would never end.
+fn transfer<S: Sys>(s: &S, from: Wide, to: Wide, moves: bool, deep: bool) -> Answer {
     let a = attributes_of(s, from)?;
-    if a == 0xFFFFFFFF || (a & 0x410 == 0x410 && crate::k_files::turns_back(s, from)) { return Ok(false); }
-    let (gf, gt) = (guest_text(s, from), guest_text(s, to));
-    if a & 0x10 != 0 {
-        let _ = crate::k_files::CreateDirectoryW(s, gt, 0)?;
-        guest_free(s, gf); guest_free(s, gt);
-        let (list, n) = names(s, from, ascii(s, b"*"))?;
-        let mut all = true;
-        let mut i = 0u64;
-        while i < n {
-            let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
-            if !copy_all(s, join(s, from, name), join(s, to, name))? { all = false; }
-            give_back(name.at);
-            i += 1;
-        }
-        return Ok(all);
+    if a == NOTHING { return reason(s); }
+    let there = attributes_of(s, to)?;
+    if a & 0x10 == 0 {
+        if there != NOTHING && there & 0x10 != 0 { return Ok(DE_FILEDESTISFLD); }
+        // MOVEFILE_COPY_ALLOWED and REPLACE_EXISTING.
+        let ok = if moves { crate::k_files::moved(s, from, to, 3)? } else { crate::k_files::copied(s, from, to, false)? };
+        return if ok != 0 { Ok(0) } else { reason(s) };
     }
-    let ok = crate::k_files::CopyFileW(s, gf, gt, 0)? != 0;
-    guest_free(s, gf); guest_free(s, gt);
-    Ok(ok)
+    if there != NOTHING && there & 0x10 == 0 { return Ok(DE_FLDDESTISFILE); }
+    if there == NOTHING && moves && deep {
+        if crate::k_files::moved(s, from, to, 0)? != 0 { return Ok(0); }
+        // ERROR_NOT_SAME_DEVICE: to another drive it goes piece by piece.
+        let e = reason(s)?;
+        if e != 17 { return Ok(e); }
+    }
+    // What a link leads to stays there, also if the link can't be moved as one.
+    let link = a & 0x400 != 0;
+    if link && crate::k_files::turns_back(s, from) { return Ok(ERROR_CANT_RESOLVE_FILENAME); }
+    // What is in it is listed before anything new may be there.
+    let (list, n) = names(s, from, ascii(s, b"*"))?;
+    let mut failed = if there == NOTHING && crate::k_files::create_folder(s, to)? == 0 { reason(s)? } else { 0 };
+    let made = failed == 0;
+    let mut all = true;
+    let mut i = 0u64;
+    while i < n {
+        let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
+        if !deep && peek(list + 24 * i + 16) & 0x10 != 0 { all = false; }
+        else if made {
+            let r = transfer(s, join(s, from, name), join(s, to, name), moves && !link, deep)?;
+            if failed == 0 { failed = r; }
+        }
+        give_back(name.at);
+        i += 1;
+    }
+    if moves && all && failed == 0 && crate::k_files::remove_folder(s, from)? == 0 { return reason(s); }
+    Ok(failed)
+}
+/// A path as the comparisons here need it: whole, without `\\?\`, and without a backslash at its end unless it is a drive's.
+pub fn plain<S: Sys>(s: &S, w: Wide) -> Wide {
+    let mut w = crate::path::full(s, if w.starts(b"\\\\?\\") && w.get(5) == 58 { w.from(4) } else { w });
+    while w.count > 3 && w.get(w.count - 1) == 92 { w = w.first(w.count - 1); }
+    w
+}
+/// Whether a path is somewhere in a folder.
+fn within(path: Wide, folder: Wide) -> bool {
+    path.count > folder.count && same_path(path.first(folder.count), folder) && (path.get(folder.count) == 92 || folder.get(folder.count - 1) == 92)
+}
+/// The first name like a path's that is free: `name (2).ext`, as PathMakeUniqueName's page has them.
+pub fn free_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Result<Wide, Fault> {
+    let start = path.after_last(92);
+    let dot = path.from(start).after_last(46);
+    let stem = if folder || dot < 2 { path.count } else { start + dot - 1 };
+    let mut n = 2u64;
+    loop {
+        let mut b = Buffer::new(s);
+        b.wide(path.first(stem));
+        b.ascii(b" ("); b.number(n, true); b.unit(41);
+        b.wide(path.from(stem));
+        let w = b.done();
+        if attributes_of(s, w)? == NOTHING { return Ok(w); }
+        n += 1;
+    }
 }
 fn list_of_texts<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<(u64, u64), Fault> {
     let mut list = Buffer::new(s);
@@ -821,77 +903,134 @@ fn list_of_texts<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<(u64, u64), Fau
     loop {
         let w = read_text(s, p, narrow)?;
         if w.count == 0 { break; }
-        let k = keep_wide(w);
+        let mut b = Buffer::new(s);
+        b.wide(w);
+        let k = b.done();
         list.u64(k.at); list.u64(k.count);
         n += 1;
         p += if narrow { s.length(p, 1)? + 1 } else { 2 * (w.count + 1) };
     }
     Ok((list.at, n))
 }
+/// One thing to a place, as FO_COPY, FO_MOVE or FO_RENAME: 0 or an error. What got another name, since its own was taken, goes to `renamed`:
+/// the path that it would have had and the one that it has.
+pub fn place_one<S: Sys>(s: &S, what: u64, flags: u64, item: Wide, folder: bool, target: Wide, renamed: &mut Buffer<S>) -> Answer {
+    let mut target = target;
+    let same = same_path(item, target);
+    if what == FO_RENAME && !same_path(item.first(item.after_last(92)), target.first(target.after_last(92))) { return Ok(DE_DIFFDIR); }
+    if same && what != FO_COPY {
+        // Its own name in other letters.
+        if crate::own::same(item.at, target.at, 2 * item.count) { return Ok(DE_SAMEFILE); }
+        return if crate::k_files::moved(s, item, target, 0)? != 0 { Ok(0) } else { reason(s) };
+    }
+    if folder && within(target, item) { return Ok(DE_DESTSUBTREE); }
+    if flags & FOF_RENAMEONCOLLISION != 0 && attributes_of(s, target)? != NOTHING {
+        let free = free_name(s, target, folder)?;
+        renamed.u64(target.at); renamed.u64(target.count); renamed.u64(free.at); renamed.u64(free.count);
+        target = free;
+    } else if same { return Ok(DE_SAMEFILE); }
+    if what == FO_RENAME { return if crate::k_files::moved(s, item, target, 0)? != 0 { Ok(0) } else { reason(s) }; }
+    let parent = target.first(most(target.after_last(92), 1) - 1);
+    if !crate::k_files::folder_exists(s, parent) { let _ = crate::shell::make_all(s, parent); }
+    transfer(s, item, target, what == FO_MOVE, flags & FOF_NORECURSION == 0)
+}
+/// The object of FOF_WANTMAPPINGHANDLE, in one block: how many and where they are, then SHNAMEMAPPINGs, pszOldPath, pszNewPath,
+/// cchOldPath and cchNewPath, then the texts, which are wide in both forms of the function.
+fn mappings<S: Sys>(s: &S, list: u64, n: u64) -> Answer {
+    if n == 0 { return Ok(0); }
+    let word = if s.narrow() { 4 } else { 8 };
+    let one = 2 * word + 8;
+    let mut size = 2 * word + one * n;
+    let mut i = 0u64;
+    while i < 2 * n { size += 2 * (peek(list + 16 * i + 8) + 1); i += 1; }
+    let block = guest_alloc(s, size);
+    if block == 0 { return Ok(0); }
+    s.w32(block, n)?;
+    s.wp(block + word, block + 2 * word)?;
+    let mut text_at = block + 2 * word + one * n;
+    let mut i = 0u64;
+    while i < 2 * n {
+        let w = Wide { at: peek(list + 16 * i), count: peek(list + 16 * i + 8) };
+        let row = block + 2 * word + one * (i / 2);
+        s.wp(row + word * (i % 2), text_at)?;
+        s.w32(row + 2 * word + 4 * (i % 2), w.count)?;
+        s.give_wide(text_at, w)?;
+        s.w16(text_at + 2 * w.count, 0)?;
+        text_at += 2 * (w.count + 1);
+        i += 1;
+    }
+    Ok(block)
+}
+pub fn SHFreeNameMappings<S: Sys>(s: &S, object: u64) -> Answer { guest_free(s, object); Ok(0) }
 fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
     if op == 0 { return Ok(E_INVALIDARG); }
     let what = s.r32(op + 8)?;
     let flags = s.r16(op + 32)?;
     s.w32(op + 36, 0)?;
+    if flags & FOF_WANTMAPPINGHANDLE != 0 { s.w64(op + 40, 0)?; }
+    if what < FO_MOVE || what > FO_RENAME { return Ok(87); }
     let (sources, n) = list_of_texts(s, s.r64(op + 16)?, narrow)?;
     let (targets, m) = list_of_texts(s, s.r64(op + 24)?, narrow)?;
-    if n == 0 { return Ok(0x7C); }
+    if n == 0 || (m == 0 && what != FO_DELETE) { return Ok(DE_INVALIDFILES); }
+    let each = flags & FOF_MULTIDESTFILES != 0;
+    // Else one file would go over the other.
+    if n > 1 && (what == FO_RENAME || (what != FO_DELETE && each && m < n)) { return Ok(DE_MANYSRC1DEST); }
+    let mut renamed = Buffer::new(s);
     let mut failed = 0u64;
     let mut i = 0u64;
     while i < n {
-        let source = crate::path::full(s, Wide { at: peek(sources + 16 * i), count: peek(sources + 16 * i + 8) });
+        let source = plain(s, Wide { at: peek(sources + 16 * i), count: peek(sources + 16 * i + 8) });
+        let at = source.after_last(92);
+        let last = source.from(at);
+        // A whole drive is nothing to move, and nothing to delete by accident.
+        if last.count == 0 && what != FO_COPY { if failed == 0 { failed = DE_ROOTDIR; } i += 1; continue; }
         // A pattern in the last name: each that fits it.
-        let last = source.from(source.after_last(92));
-        let folder = source.first(if source.after_last(92) > 0 { source.after_last(92) - 1 } else { 0 });
+        let folder = source.first(if at > 0 { at - 1 } else { 0 });
         let pattern = last.find(42) < last.count || last.find(63) < last.count;
-        let mut items = 0u64;
-        let mut k = 1u64;
-        if pattern {
-            let (found, count) = names(s, folder, last)?;
-            items = found;
-            k = count;
-        } else {
-            let kk = keep_wide(last);
-            let attrs = attributes_of(s, source)?;
-            items = scratch(s, 24);
-            poke(items, kk.at); poke(items + 8, kk.count); poke(items + 16, attrs);
-        }
+        let (items, k) = if pattern { names(s, folder, last)? } else {
+            let one = scratch(s, 24);
+            let name = keep_wide(last);
+            poke(one, name.at); poke(one + 8, name.count); poke(one + 16, attributes_of(s, source)?);
+            (one, 1)
+        };
+        let named = if what == FO_DELETE { Wide { at: 0, count: 0 } } else { let t = if each { 16 * i } else { 0 }; Wide { at: peek(targets + t), count: peek(targets + t + 8) } };
+        let target = if what == FO_DELETE { named } else { plain(s, named) };
         let mut j = 0u64;
         while j < k {
             let name = Wide { at: peek(items + 24 * j), count: peek(items + 24 * j + 8) };
-            let attrs = peek(items + 24 * j + 16) & 0xFFFFFFFF;
+            let attributes = peek(items + 24 * j + 16) & 0xFFFFFFFF;
+            let is_folder = attributes & 0x10 != 0;
             let item = join(s, folder, name);
-            if attrs == 0xFFFFFFFF { failed = 2; j += 1; continue; }
-            if flags & FOF_FILESONLY != 0 && attrs & 0x10 != 0 && k > 1 { j += 1; continue; }
-            let ok = if what == FO_DELETE {
-                let trashed = if flags & FOF_ALLOWUNDO != 0 && attrs & 0x400 == 0 { trash(s, item) } else { false };
-                if trashed { true } else { remove_all(s, item)? }
-            } else {
-                let target_raw = if m == 0 { Wide { at: 0, count: 0 } } else if flags & FOF_MULTIDESTFILES != 0 && i < m {
-                    Wide { at: peek(targets + 16 * i), count: peek(targets + 16 * i + 8) }
-                } else { Wide { at: peek(targets), count: peek(targets + 8) } };
-                if target_raw.count == 0 { failed = 0x7C; j += 1; continue; }
-                let target_full = crate::path::full(s, target_raw);
-                // Into a folder that is there, or as the name given.
-                let into = what != FO_RENAME && (k > 1 || (attributes_of(s, target_full)? != 0xFFFFFFFF && attributes_of(s, target_full)? & 0x10 != 0 && flags & FOF_MULTIDESTFILES == 0));
-                let target = if into { join(s, target_full, name) } else { target_full };
-                if into { let gt = guest_text(s, target_full); let _ = crate::k_files::CreateDirectoryW(s, gt, 0)?; guest_free(s, gt); }
-                if what == FO_COPY { copy_all(s, item, target)? } else {
-                    let gf = guest_text(s, item);
-                    let gt = guest_text(s, target);
-                    // MOVEFILE_COPY_ALLOWED, and REPLACE_EXISTING for a move.
-                    let ok = crate::k_files::MoveFileExW(s, gf, gt, if what == FO_MOVE { 3 } else { 0 })? != 0;
-                    guest_free(s, gf); guest_free(s, gt);
-                    ok
-                }
+            let r = if attributes == NOTHING { 2 }
+            // The folders that a pattern finds are none of the folder's own files.
+            else if pattern && is_folder && flags & (FOF_FILESONLY | FOF_NORECURSION) != 0 { 0 }
+            else if what == FO_DELETE { delete_one(s, item, flags)? } else {
+                // Into a folder that is there or is meant to be one, or as the name given.
+                let slash = named.get(named.count - 1) == 92 || named.get(named.count - 1) == 47;
+                let into = what != FO_RENAME && (pattern || (!each && (n > 1 || (slash && !is_folder) || crate::k_files::folder_exists(s, target))));
+                place_one(s, what, flags, item, is_folder, if into { join(s, target, name) } else { target }, &mut renamed)?
             };
-            if !ok && failed == 0 { failed = crate::k_base::GetLastError(s)?; if failed == 0 { failed = 5; } }
+            if failed == 0 { failed = r; }
             give_back(name.at);
             j += 1;
         }
         i += 1;
     }
+    if failed != 0 { s.w32(op + 36, 1)?; }
+    if flags & FOF_WANTMAPPINGHANDLE != 0 { let object = mappings(s, renamed.at, renamed.size / 32)?; s.w64(op + 40, object)?; }
     Ok(failed)
+}
+/// A link itself, not what it leads to.
+fn is_link<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> { let a = attributes_of(s, path)?; Ok(a != NOTHING && a & 0x400 != 0) }
+/// One thing deleted as FO_DELETE does it, 0 or an error: with FOF_ALLOWUNDO it goes to the Trash if that can be. If not it is gone, unless
+/// FOF_WANTNUKEWARNING wants somebody asked before, as nobody can say yes.
+pub fn delete_one<S: Sys>(s: &S, item: Wide, flags: u64) -> Answer {
+    if flags & FOF_ALLOWUNDO != 0 && !is_link(s, item)? {
+        if trash(s, item) { return Ok(0); }
+        // ERROR_CANCELLED.
+        if flags & FOF_WANTNUKEWARNING != 0 { return Ok(1223); }
+    }
+    if remove_all(s, item, flags & FOF_NORECURSION == 0)? { Ok(0) } else { reason(s) }
 }
 /// Into the Mac's Trash, as the Recycle Bin. Never a link, which is deleted: there is nothing in it.
 fn trash<S: Sys>(s: &S, item: Wide) -> bool {
@@ -906,47 +1045,84 @@ pub fn SHAddToRecentDocs<S: Sys>(_s: &S, _kind: u64, _what: u64) -> Answer { Ok(
 pub fn SHChangeNotify<S: Sys>(_s: &S, _event: u64, _flags: u64, _a: u64, _b: u64) -> Answer { Ok(0) }
 /// Programs run as the Mac's user, who is no administrator of Windows.
 pub fn IsUserAnAdmin<S: Sys>(s: &S) -> Answer { Ok(if crate::token::elevated(crate::token::own(s)) { 1 } else { 0 }) }
-/// The first icon of a program's file, as a new icon, or 0.
-fn first_icon<S: Sys>(s: &S, path: Wide) -> u64 {
-    let Some(mac) = crate::grants::mac_of(s, crate::path::full(s, path)) else { return 0; };
-    let file = match s.open_granted(mac, O_READ) { Ok(f) => f, Err(_) => return 0 };
-    let (data, size) = crate::image::icon_bytes(s, file);
-    s.close(file);
-    match crate::icons::pixels_from_image(s, data, size) { Some((px, w, h)) => crate::icons::icon_from_pixels(s, px, w, h), None => 0 }
-}
-/// Partial: the icons in a file, of which only the first is read; -1 asks how many there are, 1 or 0.
+/// The system's sizes of icons, SM_CXICON and SM_CXSMICON.
+const LARGE: u64 = 32;
+const SMALL: u64 = 16;
+/// The icons in a file: by their place from 0, by their identifier if the number is below 0, or -1 for how many there are. 1 for a file that can't have
+/// any, as the page says.
 fn extract<S: Sys>(s: &S, path: Wide, index: u64) -> u64 {
-    let icon = first_icon(s, path);
-    if index & 0xFFFFFFFF == 0xFFFFFFFF { if icon != 0 { let _ = crate::icons::DestroyIcon(s, icon); return 1; } return 0; }
-    if index & 0xFFFFFFFF != 0 { if icon != 0 { let _ = crate::icons::DestroyIcon(s, icon); } return 0; }
-    icon
+    let which = signed32(index) as i64;
+    let got = if which == -1 { crate::icons::count_in_file(s, path) } else { match crate::icons::from_icon_file(s, path, which, LARGE) { Ok((h, _)) => Ok(h), Err(e) => Err(e) } };
+    match got { Ok(v) => v, Err(e) => if e == crate::icons::NO_ICON_FILE { 1 } else { 0 } }
 }
 pub fn ExtractIconW<S: Sys>(s: &S, _instance: u64, file: u64, index: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; Ok(extract(s, w, index)) }
 pub fn ExtractIconA<S: Sys>(s: &S, _instance: u64, file: u64, index: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; Ok(extract(s, w, index)) }
-fn extract_ex<S: Sys>(s: &S, path: Wide, index: u64, large: u64, small: u64) -> Answer {
-    if index & 0xFFFFFFFF == 0xFFFFFFFF && large == 0 && small == 0 { return Ok(extract(s, path, index)); }
-    let mut n = 0u64;
-    if large != 0 { let i = extract(s, path, index); s.w64(large, i)?; if i != 0 { n = 1; } }
-    if small != 0 { let i = extract(s, path, index); s.w64(small, i)?; if i != 0 { n = 1; } }
-    Ok(n)
+/// Up to n icons from the first asked for on, each in up to two sizes: how many, or 0xFFFFFFFF for a file that isn't there. An identifier
+/// is one icon, and the next ones follow it in the file only by their place, so it is the only one.
+fn extract_ex<S: Sys>(s: &S, path: Wide, index: u64, large: u64, small: u64, sizes: (u64, u64), n: u64) -> Answer {
+    let which = signed32(index) as i64;
+    if large == 0 && small == 0 { return Ok(if which == -1 { match crate::icons::count_in_file(s, path) { Ok(v) => v, Err(_) => 0 } } else { 0 }); }
+    let n = n & 0xFFFFFFFF;
+    let mut i = 0u64;
+    while i < n {
+        if i != 0 && which < 0 { break; }
+        let mut any = false;
+        for (list, size) in [(large, sizes.0), (small, sizes.1)].iter() {
+            if *list == 0 { continue; }
+            match crate::icons::from_icon_file(s, path, which + i as i64, *size) {
+                Ok((h, _)) => { s.w64(*list + 8 * i, h)?; any = true; }
+                Err(e) => { if e == crate::icons::NO_FILE { crate::rtl::set_last_error(s, 2); return Ok(0xFFFFFFFF); } s.w64(*list + 8 * i, 0)?; }
+            }
+        }
+        if !any { break; }
+        i += 1;
+    }
+    Ok(i)
 }
-pub fn ExtractIconExW<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, _n: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; extract_ex(s, w, index, large, small) }
-/// PrivateExtractIcons: icons of a file in the size asked for. Partial: only the first of a file, in the size it has.
-/// With no room for handles it says how many there are.
-pub fn PrivateExtractIconsW<S: Sys>(s: &S, file: u64, index: u64, _cx: u64, _cy: u64, icons: u64, ids: u64, n: u64, _flags: u64) -> Answer {
+pub fn ExtractIconExW<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, n: u64) -> Answer { if file == 0 { return Ok(0); } let w = s.wide(file)?; extract_ex(s, w, index, large, small, (LARGE, SMALL), n) }
+pub fn ExtractIconExA<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, n: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; extract_ex(s, w, index, large, small, (LARGE, SMALL), n) }
+/// SHDefExtractIcon: the sizes are in the halves of a number, 0 for the usual ones. S_FALSE if the file has no such icon, E_FAIL if it isn't there. Without
+/// GIL_SIMULATEDOC, which would draw a page around it.
+pub fn SHDefExtractIconW<S: Sys>(s: &S, file: u64, index: u64, _flags: u64, large: u64, small: u64, size: u64) -> Answer {
+    if file == 0 { return Ok(E_INVALIDARG); }
+    let w = s.wide(file)?;
+    // -1 is an identifier here, and nobody asks for a number of icons.
+    let (a, b) = (size & 0xFFFF, size >> 16 & 0xFFFF);
+    let r = extract_ex(s, w, index, large, small, (if a == 0 { LARGE } else { least(a, 256) }, if b == 0 { SMALL } else { least(b, 256) }), 1)?;
+    Ok(if r == 0xFFFFFFFF { E_FAIL } else if r == 0 { 1 } else { S_OK })
+}
+pub fn SHDefExtractIconA<S: Sys>(s: &S, file: u64, index: u64, flags: u64, large: u64, small: u64, size: u64) -> Answer {
+    if file == 0 { return Ok(E_INVALIDARG); }
+    let w = crate::k_base::narrow_in(s, file)?;
+    let g = guest_text(s, w);
+    let r = SHDefExtractIconW(s, g, index, flags, large, small, size);
+    guest_free(s, g);
+    r
+}
+/// PrivateExtractIcons: icons of a file in the size asked for, or in two, which are in the halves of the number. With no room for handles it says how many there are.
+/// Partial: not from .bmp files, nor from programs of 16 bits.
+pub fn PrivateExtractIconsW<S: Sys>(s: &S, file: u64, index: u64, cx: u64, _cy: u64, icons: u64, ids: u64, n: u64, _flags: u64) -> Answer {
     if file == 0 { return Ok(0); }
     let w = s.wide(file)?;
-    if icons == 0 { return Ok(extract(s, w, 0xFFFFFFFF)); }
-    let word = s.word(icons);
-    for i in 0..n & 0xFFFFFFFF { crate::layout::set_handle(s, icons + word * i, 0)?; }
-    if n & 0xFFFFFFFF == 0 { return Ok(0); }
-    let icon = extract(s, w, index);
-    if icon == 0 { return Ok(0); }
-    crate::layout::set_handle(s, icons, icon)?;
-    s.want32(ids, 1)?;
-    Ok(1)
+    if icons == 0 { return Ok(match crate::icons::count_in_file(s, w) { Ok(v) => v, Err(_) => 0 }); }
+    let (word, n) = (s.word(icons), n & 0xFFFFFFFF);
+    let (first, second) = (cx & 0xFFFF, cx >> 16 & 0xFFFF);
+    let first = if first == 0 { LARGE } else { least(first, 1024) };
+    let which = signed32(index) as i64;
+    let sizes = if second != 0 { 2 } else { 1 };
+    let mut i = 0u64;
+    while i < n {
+        let next = if which < 0 { if i >= sizes { break; } which } else { which + (i / sizes) as i64 };
+        match crate::icons::from_icon_file(s, w, next, if i % sizes == 0 { first } else { least(second, 1024) }) {
+            Ok((h, id)) => { crate::layout::set_handle(s, icons + word * i, h)?; if ids != 0 { s.w32(ids + 4 * i, id)?; } }
+            Err(e) => { if e == crate::icons::NO_FILE { return Ok(0xFFFFFFFF); } break; }
+        }
+        i += 1;
+    }
+    let got = i;
+    while i < n { crate::layout::set_handle(s, icons + word * i, 0)?; if ids != 0 { s.w32(ids + 4 * i, 0)?; } i += 1; }
+    Ok(got)
 }
-pub fn ExtractIconExA<S: Sys>(s: &S, file: u64, index: u64, large: u64, small: u64, _n: u64) -> Answer { if file == 0 { return Ok(0); } let w = crate::k_base::narrow_in(s, file)?; extract_ex(s, w, index, large, small) }
 /// Partial: the Recycle Bin is the Mac's Trash, which Mast doesn't count or empty.
 pub fn SHQueryRecycleBinW<S: Sys>(s: &S, _root: u64, info: u64) -> Answer {
     if info == 0 { return Ok(E_INVALIDARG); }
@@ -958,13 +1134,70 @@ pub fn SHEmptyRecycleBinW<S: Sys>(_s: &S, _owner: u64, _root: u64, _flags: u64) 
 pub fn unused_codes() -> u64 { E_FAIL }
 
 /// SHOpenFolderAndSelectItems: the Finder shows the first item selected in its folder; with no items, the list
-/// itself is the item. Mast's item lists hold whole paths, so a child's list is enough by itself.
+const NO_WORDS: Wide = Wide { at: 0, count: 0 };
+/// SHOpenFolderAndSelectItems: the folder in the Finder with its items selected. An item is a list from the folder on, or a whole
+/// one. Without items the list is that of what is to be selected in its own folder.
 pub fn SHOpenFolderAndSelectItems<S: Sys>(s: &S, folder: u64, count: u64, items: u64, _flags: u64) -> Answer {
-    let first = if count & 0xFFFFFFFF != 0 && items != 0 { s.r64(items)? } else { 0 };
-    let (which, how) = match if first != 0 { path_of_list(s, first)? } else { None } {
-        Some(p) => (p, 2),
-        None => match path_of_list(s, folder)? { Some(p) => (p, 2), None => return Ok(0x80070057) },
-    };
-    let opened = match crate::grants::mac_of(s, which) { Some(mac) => s.ui(window::UI_OPEN, mac, how, 0, 0, 0, 0) != 0, None => false };
-    Ok(if opened { 0 } else { 0x80004005 })
+    if folder == 0 { return Ok(E_INVALIDARG); }
+    let count = count & 0xFFFFFFFF;
+    if count != 0 && items == 0 { return Ok(E_INVALIDARG); }
+    let mut i = 0u64;
+    let mut shown = false;
+    // The Finder shows one: the first that there is.
+    while i < count && !shown {
+        let whole = ILCombine(s, folder, s.r64(items + 8 * i)?)?;
+        if whole == 0 { return Ok(E_OUTOFMEMORY); }
+        let path = path_of_list(s, whole)?;
+        ILFree(s, whole)?;
+        if let Some(p) = path { shown = reveal(s, p)?; }
+        i += 1;
+    }
+    if shown { return Ok(S_OK); }
+    let Some(p) = path_of_list(s, folder)? else { return Ok(E_INVALIDARG); };
+    Ok(if reveal(s, p)? { S_OK } else { 0x80070002 })
+}
+/// Shows a file or folder in the Finder, selected in the folder that it is in. False if it isn't there.
+fn reveal<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
+    if crate::k_files::get_attributes(s, path)? & 0xFFFFFFFF == 0xFFFFFFFF { return Ok(false); }
+    Ok(match crate::grants::mac_of(s, path) { Some(mac) => s.ui(window::UI_OPEN, mac, 2, 0, 0, 0, 0) != 0, None => false })
+}
+
+/// explorer.exe, by "How to use a shortcut file to open a rooted view of Windows Explorer": `/select,` and a path shows it in its
+/// folder, and the other switches say how Windows' own window looks. Whatever follows is opened as ShellExecute does, and
+/// nothing is C:. Partial: the windows are the Finder's, and nothing here is a desktop.
+pub fn ExplorerStart<S: Sys>(s: &S, _peb: u64) -> Answer {
+    let line = keep_wide(crate::msi_main::command_line(s));
+    let (what, select) = explorer_words(line);
+    let what = if what.count != 0 { what } else { ascii(s, b"C:\\") };
+    if !select { let _ = open(s, NO_WORDS, what, NO_WORDS, NO_WORDS, 1, 0)?; return crate::process::exit(s, 0); }
+    let path = match crate::shell::named(s, what) { Some(p) => p, None => crate::path::full(s, what) };
+    if !reveal(s, path)? {
+        // What isn't there: the folder that it would be in, or the user's documents, as Windows shows them.
+        let parent = path.first(path.after_last(92));
+        let there = parent.count != 0 && crate::k_files::get_attributes(s, parent)? & 0xFFFFFFFF != 0xFFFFFFFF;
+        let _ = open(s, NO_WORDS, if there { parent } else { ascii(s, b"shell:Personal") }, NO_WORDS, NO_WORDS, 1, 0)?;
+    }
+    crate::process::exit(s, 0)
+}
+/// What an explorer.exe's command line is about, and whether that is to be selected. A comma or a space ends a switch, and a
+/// path may stand in quotes, also with its switch, or have spaces without them.
+fn explorer_words(line: Wide) -> (Wide, bool) {
+    let mut rest = line;
+    let mut select = false;
+    loop {
+        while rest.count != 0 && (rest.get(0) <= 32 || rest.get(0) == 44) { rest = rest.from(1); }
+        let quoted = rest.get(0) == 34 && (rest.get(1) == 47 || rest.get(1) == 45);
+        if quoted { rest = rest.from(1); rest = rest.first(rest.find(34)); }
+        if rest.count == 0 || (rest.get(0) != 47 && rest.get(0) != 45) { break; }
+        let mut n = 1u64;
+        while n < rest.count && rest.get(n) > 32 && rest.get(n) != 44 && rest.get(n) != 34 { n += 1; }
+        if lower_is(rest.first(n).from(1), b"select") { select = true; }
+        rest = rest.from(n);
+    }
+    if rest.get(0) == 34 { let w = rest.from(1); return (w.first(w.find(34)), select); }
+    // Without quotes: up to the next switch.
+    let mut n = 0u64;
+    while n < rest.count && !(rest.get(n) == 44 && (rest.get(n + 1) == 47 || rest.get(n + 1) == 45)) { n += 1; }
+    while n != 0 && rest.get(n - 1) <= 32 { n -= 1; }
+    (rest.first(n), select)
 }

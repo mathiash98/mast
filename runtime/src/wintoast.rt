@@ -1,0 +1,248 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Windows.UI.Notifications: a program's notifications are the Mac's, as the balloons of the notification area are, see `tray`. Each
+//! that is shown has one of the numbers of the area's icons for as long. A thread of the program's tells it what became of one.
+//! Partial: the texts and the silence of a notification count, not its pictures, buttons, inputs and progress; nothing is
+//! scheduled; the Mac doesn't say whether a person put one away, so each that goes by itself has timed out; and a program that has
+//! ended isn't started by a click.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::object;
+use crate::own::{Buffer, Wide, ascii};
+use crate::state::*;
+use crate::winclasses::*;
+use crate::winids::*;
+use crate::winrt::{WindowsDeleteString, WindowsDuplicateString, new_string, text};
+use crate::xml::{self, ELEMENT, NAME, VALUE, equal, following, is_text, wide_at};
+
+// A notification: its document, when it is over, who hears of it, its tag and group, whether it stays silent, and while it is
+// shown its number, the next one, and what became of it.
+const N_CONTENT: u64 = OWN;
+const N_UNTIL: u64 = 0x60;
+const N_LISTENERS: u64 = 0x68;
+const N_TAG: u64 = 0x70;
+const N_GROUP: u64 = 0x78;
+const N_QUIET: u64 = 0x80;
+const N_NUMBER: u64 = 0x88;
+const N_NEXT: u64 = 0x90;
+const N_NEWS: u64 = 0x98;
+const N_SIZE: u64 = 0xA0;
+// What became of it, one more than ToastDismissalReason has, and what a handler is for.
+const HIDDEN: u64 = 2;
+const TIMED_OUT: u64 = 3;
+const CLICKED: u64 = 4;
+const FOR_DISMISSED: u64 = 1;
+const FOR_ACTIVATED: u64 = 2;
+/// The place of the thread's start, see `winclasses::start_of`.
+const START: u64 = 4;
+
+pub fn gone<S: Sys>(s: &S, o: u64, t: u64) -> Result<(), Fault> {
+    if t == T_ACTIVATED { WindowsDeleteString(s, peek(o + OWN))?; return Ok(()); }
+    if t != T_TOAST { return Ok(()); }
+    unlisten_all(s, o + N_LISTENERS)?;
+    release(s, peek(o + N_CONTENT))?;
+    release(s, peek(o + N_UNTIL))?;
+    WindowsDeleteString(s, peek(o + N_TAG))?;
+    WindowsDeleteString(s, peek(o + N_GROUP))?;
+    Ok(())
+}
+/// The documents that GetTemplateContent gives, by ToastTemplateType, from its page.
+const TEMPLATES: [&[u8]; 8] = [
+    b"<toast><visual><binding template=\"ToastImageAndText01\"><image id=\"1\" src=\"\"/><text id=\"1\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastImageAndText02\"><image id=\"1\" src=\"\"/><text id=\"1\"></text><text id=\"2\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastImageAndText03\"><image id=\"1\" src=\"\"/><text id=\"1\"></text><text id=\"2\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastImageAndText04\"><image id=\"1\" src=\"\"/><text id=\"1\"></text><text id=\"2\"></text><text id=\"3\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastText01\"><text id=\"1\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastText02\"><text id=\"1\"></text><text id=\"2\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastText03\"><text id=\"1\"></text><text id=\"2\"></text></binding></visual></toast>",
+    b"<toast><visual><binding template=\"ToastText04\"><text id=\"1\"></text><text id=\"2\"></text><text id=\"3\"></text></binding></visual></toast>",
+];
+fn give_new_one<S: Sys>(s: &S, t: u64, to: u64) -> Answer { let o = made(s, t, 0, OWN); give_object(s, to, o) }
+
+pub fn call<S: Sys>(s: &S, o: u64, i: u64, slot: u64, a: &[u64]) -> Answer {
+    match (i, slot) {
+        // What a program is called there doesn't matter here: it has notifications whether or not it has a shortcut in the Start menu.
+        (I_TOASTS, 6) | (I_TOAST_USER, 6) => give_new_one(s, T_NOTIFIER, a[0]),
+        (I_TOASTS, 7) | (I_TOAST_USER, 7) => give_new_one(s, T_NOTIFIER, a[1]),
+        (I_TOASTS, 8) => {
+            let k = a[0] & 0xFFFFFFFF;
+            if k > 7 { return Ok(E_INVALIDARG); }
+            let d = crate::winxml::of_text(s, TEMPLATES[k as usize])?;
+            give_object(s, a[1], d)
+        }
+        (I_TOASTS2, 6) | (I_TOAST_USER, 8) => give_new_one(s, T_HISTORY, a[0]),
+        (I_TOASTS5, 6) => give_new_one(s, T_TOAST_USER, a[0]),
+        (I_TOAST_NEW, 6) => {
+            let d = of_type(s, a[0], T_XML_DOCUMENT)?;
+            if d == 0 { return Ok(E_INVALIDARG); }
+            let t = made(s, T_TOAST, 0, N_SIZE);
+            if t != 0 { add_ref(s, d)?; poke(t + N_CONTENT, d); }
+            give_object(s, a[1], t)
+        }
+        (I_TOAST, _) => toast(s, o, slot, a),
+        (I_TOAST2, 6) => put_words(s, o + N_TAG, a[0]),
+        (I_TOAST2, 7) => WindowsDuplicateString(s, peek(o + N_TAG), a[0]),
+        (I_TOAST2, 8) => put_words(s, o + N_GROUP, a[0]),
+        (I_TOAST2, 9) => WindowsDuplicateString(s, peek(o + N_GROUP), a[0]),
+        (I_TOAST2, 10) => { poke(o + N_QUIET, a[0] & 0xFF); Ok(S_OK) }
+        (I_TOAST2, 11) => give_bool(s, a[0], peek(o + N_QUIET) != 0),
+        (I_NOTIFIER, 6) => { let t = of_type(s, a[0], T_TOAST)?; if t == 0 { Ok(E_INVALIDARG) } else { show(s, t) } }
+        (I_NOTIFIER, 7) => { let t = of_type(s, a[0], T_TOAST)?; if t == 0 { return Ok(E_INVALIDARG); } hide(s, t); Ok(S_OK) }
+        // NotificationSetting's Enabled. That the person doesn't allow them the Mac says only when it is asked to show one.
+        (I_NOTIFIER, 8) => give32(s, a[0], 0),
+        (I_HISTORY, _) => {
+            let (tag, group) = match slot { 6 | 7 => (None, Some(text(s, a[0])?)), 8 | 9 => (Some(text(s, a[0])?), Some(text(s, a[1])?)), 10 => (Some(text(s, a[0])?), Some(Wide { at: 0, count: 0 })), 11 | 12 => (None, None), _ => return Ok(E_NOTIMPL) };
+            hide_all(s, tag, group)
+        }
+        (I_ACTIVATED, 6) => WindowsDuplicateString(s, peek(o + OWN), a[0]),
+        (I_DISMISSED, 6) => give32(s, a[0], peek(o + OWN)),
+        _ => Ok(E_NOTIMPL),
+    }
+}
+fn put_words<S: Sys>(s: &S, at: u64, from: u64) -> Answer {
+    let w = text(s, from)?;
+    let h = new_string(s, w);
+    if h == 0 && w.count != 0 { return Ok(E_OUTOFMEMORY); }
+    WindowsDeleteString(s, peek(at))?;
+    poke(at, h);
+    Ok(S_OK)
+}
+fn toast<S: Sys>(s: &S, o: u64, slot: u64, a: &[u64]) -> Answer {
+    match slot {
+        6 => { let d = peek(o + N_CONTENT); add_ref(s, d)?; give64(s, a[0], d) }
+        7 => { add_ref(s, a[0])?; release(s, peek(o + N_UNTIL))?; poke(o + N_UNTIL, a[0]); Ok(S_OK) }
+        8 => { let v = peek(o + N_UNTIL); add_ref(s, v)?; give64(s, a[0], v) }
+        9 | 11 => { let (_, answer) = listen(s, o + N_LISTENERS, if slot == 9 { FOR_DISMISSED } else { FOR_ACTIVATED }, a[0], a[1])?; Ok(answer) }
+        10 | 12 => unlisten(s, o + N_LISTENERS, a[0]),
+        13 => listen_never(s, a[0], a[1]),
+        14 => Ok(S_OK),
+        _ => Ok(E_NOTIMPL),
+    }
+}
+
+// Those that are shown: a list, which has a reference to each.
+
+fn shown<S: Sys>(s: &S, number: u64) -> u64 { let mut t = peek(facts(s) + R_TOASTS); while t != 0 && peek(t + N_NUMBER) != number { t = peek(t + N_NEXT); } t }
+/// Whether a number is that of a notification, for `tray`.
+pub fn has<S: Sys>(s: &S, number: u64) -> bool { s.p(WRT_RECORD) != 0 && shown(s, number) != 0 }
+fn signal<S: Sys>(s: &S) { let e = peek(facts(s) + R_TOAST_EVENT); if e != 0 { crate::sync::set(s, e); } }
+/// What became of one that was shown: the thread takes it from the list and tells who listens.
+fn over<S: Sys>(s: &S, t: u64, news: u64) { poke(t + N_NUMBER, 0); poke(t + N_NEWS, news); signal(s); }
+fn hide<S: Sys>(s: &S, t: u64) {
+    let number = peek(t + N_NUMBER);
+    if number == 0 { return; }
+    let none = Wide { at: 0, count: 0 };
+    crate::tray::notice(s, number, true, none, none);
+    over(s, t, HIDDEN);
+}
+fn hide_all<S: Sys>(s: &S, tag: Option<Wide>, group: Option<Wide>) -> Answer {
+    let mut t = peek(facts(s) + R_TOASTS);
+    while t != 0 {
+        let as_tag = match tag { Some(w) => equal(text(s, peek(t + N_TAG))?, w), None => true };
+        let as_group = match group { Some(w) => equal(text(s, peek(t + N_GROUP))?, w), None => true };
+        if as_tag && as_group { hide(s, t); }
+        t = peek(t + N_NEXT);
+    }
+    Ok(S_OK)
+}
+/// The value of an attribute of an element, or nothing.
+fn value(e: u64, name: Wide) -> Wide { let a = xml::attribute(e, name); if a == 0 { Wide { at: 0, count: 0 } } else { wide_at(a + VALUE) } }
+/// The first text is the title, and each of the others a line. One alone is what is said.
+fn show<S: Sys>(s: &S, t: u64) -> Answer {
+    let r = facts(s);
+    // One with the tag and group of another that is shown takes its place.
+    let tag = text(s, peek(t + N_TAG))?;
+    if tag.count != 0 { let group = text(s, peek(t + N_GROUP))?; hide_all(s, Some(tag), Some(group))?; }
+    if peek(t + N_NUMBER) != 0 { hide(s, t); }
+    if peek(t + N_NEWS) != 0 { taken(r, t); poke(t + N_NEWS, 0); } else { add_ref(s, t)?; }
+    let top = crate::winxml::node(peek(t + N_CONTENT));
+    let mut title = Wide { at: 0, count: 0 };
+    let mut lines = 0u64;
+    let mut silent = peek(t + N_QUIET) != 0;
+    let mut b = Buffer::new(s);
+    let mut e = following(top, top);
+    while e != 0 {
+        if peek(e + xml::KIND) == ELEMENT {
+            let name = wide_at(e + NAME);
+            if is_text(name, b"audio") && is_text(value(e, ascii(s, b"silent")), b"true") { silent = true; }
+            if is_text(name, b"text") {
+                let w = crate::winxml::inner(s, e);
+                if w.count != 0 {
+                    if lines == 0 { title = w; } else { if lines > 1 { b.unit(10); } b.wide(w); }
+                    lines += 1;
+                }
+            }
+        }
+        e = following(e, top);
+    }
+    let mut body = b.done();
+    if lines == 0 { body = ascii(s, b"New notification"); }
+    if lines == 1 { body = title; title = Wide { at: 0, count: 0 }; }
+    if peek(r + R_TOAST_EVENT) == 0 { start(s, r); }
+    let mut number = crate::tray::free_number(s);
+    // The one that has been there longest makes room.
+    if number == 0 { let old = oldest(r); if old == 0 { release(s, t)?; return Ok(E_FAIL); } number = peek(old + N_NUMBER); hide(s, old); }
+    poke(t + N_NUMBER, number);
+    poke(t + N_NEXT, peek(r + R_TOASTS));
+    poke(r + R_TOASTS, t);
+    crate::window::start_ui(s);
+    crate::tray::notice(s, number, silent, title, body);
+    Ok(S_OK)
+}
+fn oldest(r: u64) -> u64 { let (mut t, mut last) = (peek(r + R_TOASTS), 0u64); while t != 0 { if peek(t + N_NUMBER) != 0 { last = t; } t = peek(t + N_NEXT); } last }
+/// Takes one from the list, whose reference is the caller's then.
+fn taken(r: u64, t: u64) {
+    let mut at = r + R_TOASTS;
+    while peek(at) != 0 && peek(at) != t { at = peek(at) + N_NEXT; }
+    if peek(at) == t { poke(at, peek(t + N_NEXT)); }
+    poke(t + N_NEXT, 0);
+}
+fn start<S: Sys>(s: &S, r: u64) {
+    let nothing = Wide { at: 0, count: 0 };
+    // It resets itself with the thread's wait: one that stays set would have the thread go round without an end.
+    let Ok((h, _)) = crate::nt::create_object(s, object::EVENT, nothing, 0, 0, 0) else { return; };
+    let Ok(e) = object::get(s, h, object::EVENT) else { return; };
+    let at = start_of(s, START);
+    if at == 0 { object::close(s, h); return; }
+    // The record has the object and the thread the handle, both for as long as the process lasts.
+    poke(e + object::COUNT, peek(e + object::COUNT) + 1);
+    poke(r + R_TOAST_EVENT, e);
+    if let Ok((t, _)) = crate::threads::create(s, 0, 0, at, h, 0) { let _ = object::close(s, t); }
+}
+/// The start of the thread that tells a program what became of its notifications.
+pub fn MastRtToast<S: Sys>(s: &S, event: u64) -> Answer {
+    crate::apartment::CoInitializeEx(s, 0, 0)?;
+    let r = facts(s);
+    // This call never returns, so what each round takes of the scratch memory goes back here.
+    let mark = s.t(crate::own::SCRATCH);
+    loop {
+        s.set_t(crate::own::SCRATCH, mark);
+        // The program may show and hide more meanwhile, so each is looked for anew.
+        let mut t = peek(r + R_TOASTS);
+        while t != 0 && peek(t + N_NEWS) == 0 { t = peek(t + N_NEXT); }
+        if t == 0 { if crate::k_base::WaitForSingleObject(s, event, 0xFFFFFFFF)? != 0 { return Ok(0); } continue; }
+        let news = peek(t + N_NEWS);
+        taken(r, t);
+        poke(t + N_NEWS, 0);
+        let e = made(s, if news == CLICKED { T_ACTIVATED } else { T_DISMISSED }, 0, OWN + 8);
+        if e != 0 {
+            if news == CLICKED {
+                let top = crate::xmldom::child_of_kind(peek(crate::winxml::node(peek(t + N_CONTENT)) + xml::TREE), ELEMENT);
+                if top != 0 { let w = value(top, ascii(s, b"launch")); let h = new_string(s, w); poke(e + OWN, h); }
+            } else { poke(e + OWN, news - 1); }
+            raise(s, t + N_LISTENERS, if news == CLICKED { FOR_ACTIVATED } else { FOR_DISMISSED }, t, e)?;
+            release(s, e)?;
+        }
+        release(s, t)?;
+    }
+}
+/// What the Mac tells of a notification: 11 it is gone, 12 it was clicked. It comes on AppKit's thread, where nothing of the program's runs.
+pub fn event<S: Sys>(s: &S, number: u64, what: u64) {
+    if s.p(WRT_RECORD) == 0 { return; }
+    let t = shown(s, number);
+    if t == 0 { return; }
+    if what == 11 { over(s, t, TIMED_OUT); }
+    if what == 12 { over(s, t, CLICKED); }
+}

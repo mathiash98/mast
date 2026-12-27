@@ -759,7 +759,7 @@ fn get<S: Sys>(s: &S, v: u64, o: Value, member: Wide, list: &[Value]) -> Result<
     })
 }
 /// Deletes a folder with all in it, as the shell does.
-fn remove_folder<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> { Ok(files::get_attributes(s, path)? & 0x80000010 == 0x10 && crate::shellapi::remove_all(s, path)?) }
+fn remove_folder<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> { Ok(files::get_attributes(s, path)? & 0x80000010 == 0x10 && crate::shellapi::remove_all(s, path, true)?) }
 /// A path of the registry as WScript.Shell has it: the root, the key and the value's name.
 fn registry_path(w: Wide) -> (u64, Wide, Wide) {
     let k = w.find(92);

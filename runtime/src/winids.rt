@@ -4,7 +4,8 @@
 //! The interfaces of the Windows Runtime's classes that Mast has: their numbers here and their identifiers. Those are from the
 //! metadata that Microsoft publishes for the Windows Runtime, and those of generic interfaces follow from its types by the rule
 //! of the documentation. Two are of COM and not in it: IBufferByteAccess and IMemoryBufferByteAccess, from the pages that say how a
-//! program reaches a buffer's bytes.
+//! program reaches a buffer's bytes. The ones that take a window, IMMNotificationClient and the weak references' are from the metadata of
+//! the older interfaces.
 
 pub const I_FACTORY: u64 = 1;
 pub const I_GAMEPAD: u64 = 2;
@@ -102,22 +103,63 @@ pub const I_SHUTDOWN: u64 = 93;
 /// Up to here every interface has IInspectable's methods; the next two have only IUnknown's.
 pub const I_BUFFER_BYTES: u64 = 94;
 pub const I_MEMORY_BYTES: u64 = 95;
+/// From here on again IInspectable's, but for the last one, which is MMDevice's.
+pub const I_SOUNDS: u64 = 96;
+pub const I_SOUND_DEFAULT: u64 = 97;
+pub const I_ACCESSES: u64 = 98;
+pub const I_ACCESS: u64 = 99;
+pub const I_VIEWS: u64 = 100;
+pub const I_VIEW_SETTINGS: u64 = 101;
+pub const I_PANES: u64 = 102;
+pub const I_PANE: u64 = 103;
+pub const I_PANE2: u64 = 104;
+pub const I_XML_DOCUMENT: u64 = 105;
+pub const I_XML_NODE: u64 = 106;
+pub const I_XML_SERIALIZER: u64 = 107;
+pub const I_XML_SELECTOR: u64 = 108;
+pub const I_XML_IO: u64 = 109;
+pub const I_XML_ELEMENT: u64 = 110;
+pub const I_XML_ATTRIBUTE: u64 = 111;
+pub const I_XML_TEXT: u64 = 112;
+pub const I_XML_CHARACTERS: u64 = 113;
+pub const I_XML_CDATA: u64 = 114;
+pub const I_XML_COMMENT: u64 = 115;
+pub const I_XML_PI: u64 = 116;
+pub const I_XML_DOCTYPE: u64 = 117;
+pub const I_XML_FRAGMENT: u64 = 118;
+pub const I_XML_LIST: u64 = 119;
+pub const I_XML_MAP: u64 = 120;
+pub const I_TOASTS: u64 = 121;
+pub const I_TOASTS2: u64 = 122;
+pub const I_TOASTS5: u64 = 123;
+pub const I_TOAST_USER: u64 = 124;
+pub const I_TOAST_NEW: u64 = 125;
+pub const I_TOAST: u64 = 126;
+pub const I_TOAST2: u64 = 127;
+pub const I_NOTIFIER: u64 = 128;
+pub const I_HISTORY: u64 = 129;
+pub const I_ACTIVATED: u64 = 130;
+pub const I_DISMISSED: u64 = 131;
+pub const I_SOUND_WATCH: u64 = 132;
 /// From here on they are generic, and what they are of says the identifier.
-pub const I_GENERIC: u64 = 96;
-pub const I_VIEW: u64 = 96;
-pub const I_ITERABLE: u64 = 97;
-pub const I_ITERATOR: u64 = 98;
-pub const I_REFERENCE: u64 = 99;
-pub const I_REFERENCES: u64 = 100;
-pub const I_ASYNC: u64 = 101;
-pub const I_ASYNC_PROGRESS: u64 = 102;
-pub const I_MAP: u64 = 103;
-pub const I_MAP_VIEW: u64 = 104;
-pub const I_OBSERVABLE: u64 = 105;
-pub const I_PAIR: u64 = 106;
+pub const I_GENERIC: u64 = 300;
+/// IWeakReferenceSource and IWeakReference, whose identifiers are from Microsoft's metadata of the older interfaces.
+pub const I_WEAK_SOURCE: u64 = 400;
+pub const I_WEAK: u64 = 401;
+pub const I_VIEW: u64 = 300;
+pub const I_ITERABLE: u64 = 301;
+pub const I_ITERATOR: u64 = 302;
+pub const I_REFERENCE: u64 = 303;
+pub const I_REFERENCES: u64 = 304;
+pub const I_ASYNC: u64 = 305;
+pub const I_ASYNC_PROGRESS: u64 = 306;
+pub const I_MAP: u64 = 307;
+pub const I_MAP_VIEW: u64 = 308;
+pub const I_OBSERVABLE: u64 = 309;
+pub const I_PAIR: u64 = 310;
 
 /// By their numbers, from 1 on.
-pub const IIDS: [(u64, u64); 95] = [
+pub const IIDS: [(u64, u64); 132] = [
     (0x0000000000000035, 0x46000000000000C0), (0x39030A69BC7BB43C, 0xE55DA4860FA59D9E),
     (0x424559153C1689BD, 0xFF0803AE9FC8C0B0), (0x42C55F641BAF6522, 0xBDBF1522FEB96782),
     (0x4DA63963DCECC681, 0x61616F3B3F555D95), (0x4F71A7E17CAD6D91, 0x62EADFC5E933789A),
@@ -166,6 +208,25 @@ pub const IIDS: [(u64, u64); 95] = [
     (0x49A251980A6C98E0, 0x273CF1D1703F13A3), (0x4727A31C5FEABB1D, 0x6AD549464537ACB1),
     (0x40C0FF97C4724C4C, 0x895E54AA0ACC26A2), (0x11DFBC53905A0FEF, 0xDA86C64F1E00498C),
     (0x4D444DBA5B0D3235, 0x4DD04F0E1D8F5E86),
+    (0x4BBA909FAA2D9A40, 0xF0146F290D0C8BBF), (0x46571C05110F882F, 0xAB079FB6C9478EA1),
+    (0x45CD5F30574BD3D3, 0x843097E54F72948A), (0x49156DE50BAA9A73, 0x45F5A654059ADD8D),
+    (0x44BE8F683694DBF9, 0xA6E8ED985C19F58F), (0x470D8850C63657F6, 0x262CEA165E45F888),
+    (0x4931919575CF2C57, 0xAF16E909B4F03283), (0x4C8706F3640ADA70, 0x287C12C9299878A6),
+    (0x479370908A6B3F26, 0x7662E2CDF2C34C94), (0x42D61E87F7F3A506, 0x9454FA09C8B8FBBC),
+    (0x47D521221C741D59, 0x754821D4F38356A8), (0x4991E6DD5CC5B382, 0x0CBDE7D2D806EFAB),
+    (0x4FE1D0DB63DBBA8B, 0x5BC2FD3A43F945B7), (0x4489EE656CD0E74E, 0x37A67BE843CABF9E),
+    (0x4EF86B102DFB8A1F, 0x37ECFAE8CCEF839F), (0x4DB6B4F1AC144AA4, 0x0ADB08C3228A06B2),
+    (0x4760308DF931A4CB, 0x7EAC5074B643D5A1), (0x4DF64E36132E42AB, 0x268BD82FE60CC8B1),
+    (0x45B4C8BD4D04B46F, 0x0FC6C2D700049988), (0x4611B61FBCA474D5, 0x476D47E3922EAC9C),
+    (0x4ECE1E922707FD1E, 0xDC8D0769F026F4B6), (0x49649781F7342425, 0xC79BFC6D1C9B948E),
+    (0x44A50C21E2EA6A96, 0xEC0827264A9EC98B), (0x4EC183A48C60AD77, 0xA63DE129A47B549C),
+    (0x4B82AAB0B3A69EB0, 0x1B027C3F45B1FAA6), (0x4598D23550AC103F, 0xD43A1A4DFE98EFBB),
+    (0x47500E487AB93C52, 0x47189813411A9DBA), (0x407CD40DD6F5F569, 0x14FD2CB4CA888989),
+    (0x487B43FE79AB57F6, 0x94AE007256997F8A), (0x422982C604124B20, 0x532B66D49EFD09B1),
+    (0x4E60059E997E2675, 0x808B7C916017068B), (0x490E143A9DFB9FD1, 0xE72D13A7FBB9BF90),
+    (0x41EC03F375927B93, 0xE7381BAC5B6ED391), (0x4C9701D35CADDC63, 0x14EE3F4833056F98),
+    (0x436FC197E3BF92F3, 0xAC8D4F8225066582), (0x4538D9CB3F89D935, 0xF8389965E7FFF0A0),
+    (0x4D857E897991EEC9, 0xC060EC3C706C9083),
 ];
 
 // What a list is of.
@@ -183,8 +244,9 @@ pub const E_PROFILE: u64 = 10;
 pub const E_HOST: u64 = 11;
 pub const E_PAIR: u64 = 12;
 pub const E_TEXT_PAIR: u64 = 13;
+pub const E_NODE: u64 = 14;
 /// IVectorView, IIterable and IIterator of each.
-pub const LISTS: [(u64, u64); 42] = [
+pub const LISTS: [(u64, u64); 45] = [
     (0x5A9909C9EB97BB69, 0xD4845208363EB286), (0x5CD26B1747132BA0, 0x13CB3C44D3B5BDA8),
     (0x5C6412BC246737E8, 0x2FFA134BDB0652AF),
     (0x55C140C0779CC322, 0xCF02FE3A6ECCC58D), (0x5539F4F48F2F08CC, 0x1F384D33071F5793),
@@ -213,8 +275,10 @@ pub const LISTS: [(u64, u64); 42] = [
     (0x5849707C5DB5FA32, 0xE8109DEBC8916BA0),
     (0x5857B231D211D7C6, 0x943C6E57CC5DBE8E), (0x5C72CBF6E9BDAAF0, 0x9B31A1F3CB2990BE),
     (0x5517714005EB86F1, 0xB1E657BEAECB8DB8),
+    (0x5CB6E7B5139D959E, 0x9BDA7844544B96A5), (0x56E88C92F1146FFC, 0x332672861F71F193),
+    (0x56BD2C613833A35E, 0x98885F16943693B0),
 ];
-pub const ELEMENTS: [&[u8]; 14] = [
+pub const ELEMENTS: [&[u8]; 15] = [
     b"Windows.Gaming.Input.Gamepad",
     b"Windows.Gaming.Input.RawGameController",
     b"Windows.Gaming.Input.UINavigationController",
@@ -229,6 +293,7 @@ pub const ELEMENTS: [&[u8]; 14] = [
     b"Windows.Networking.HostName",
     b"Windows.Foundation.Collections.IKeyValuePair`2<String, Object>",
     b"Windows.Foundation.Collections.IKeyValuePair`2<String, String>",
+    b"Windows.Data.Xml.Dom.IXmlNode",
 ];
 
 /// IReference and IReferenceArray by PropertyType, from 1 on. An object is none itself.

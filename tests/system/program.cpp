@@ -1133,7 +1133,149 @@ static void images() {
     }
 }
 
+static void fresh(const char *path, const char *what) { HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n; WriteFile(h, what, strlen(what), &n, NULL); CloseHandle(h); }
+static std::string has(const char *path) {
+    char t[64]; DWORD n = 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES ? "nothing" : "folder";
+    ReadFile(h, t, sizeof t, &n, NULL); CloseHandle(h);
+    return std::string(t, n);
+}
+static int operation(UINT what, const char *from, const char *to, int flags, BOOL *aborted = NULL, LPVOID *names = NULL) {
+    // Texts with a | between them, and two zeros at the end.
+    auto list = [](const char *t) { std::string s(t); for (char &c : s) if (c == '|') c = 0; s += '\0'; return s; };
+    std::string a = list(from), b = list(to ? to : "");
+    SHFILEOPSTRUCTA op = { 0, what, a.c_str(), to ? b.c_str() : NULL, (FILEOP_FLAGS)(FOF_NO_UI | flags) };
+    int r = SHFileOperationA(&op);
+    if (aborted) *aborted = op.fAnyOperationsAborted;
+    if (names) *names = op.hNameMappings;
+    return r;
+}
+// SHFileOperation, with what its page says of names that are taken, folders that aren't there and places inside the source.
+static void files() {
+    SHCreateDirectoryExA(NULL, "C:\\ops\\x\\in", NULL);
+    CreateDirectoryA("C:\\ops\\y", NULL);
+    fresh("C:\\ops\\x\\f.txt", "new"); fresh("C:\\ops\\x\\g.txt", "g"); fresh("C:\\ops\\x\\in\\deep.txt", "deep"); fresh("C:\\ops\\y\\f.txt", "old");
+    BOOL aborted = 5;
+    struct { UINT n; SHNAMEMAPPINGW *all; } *names = NULL;
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\y", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, &aborted, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f.txt") == "old" && has("C:\\ops\\y\\f (2).txt") == "new" && has("C:\\ops\\y\\g.txt") == "g" && !aborted);
+    CHECK(names && names->n == 1 && !wcscmp(names->all->pszOldPath, L"C:\\ops\\y\\f.txt") && !wcscmp(names->all->pszNewPath, L"C:\\ops\\y\\f (2).txt") && names->all->cchOldPath == 14 && names->all->cchNewPath == 18);
+    SHFreeNameMappings(names);
+    IS(operation(FO_MOVE, "C:\\ops\\y\\g.txt", "C:\\ops\\y\\f.txt", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, NULL, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f.txt") == "old" && has("C:\\ops\\y\\f (3).txt") == "g" && has("C:\\ops\\y\\g.txt") == "nothing");
+    SHFreeNameMappings(names);
+    IS(operation(FO_COPY, "C:\\ops\\y\\f.txt", "C:\\ops\\y", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, NULL, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f (4).txt") == "old");
+    SHFreeNameMappings(names);
+    // The same file, one under the source, and several to one name: nothing is lost and nothing is made.
+    IS(operation(FO_COPY, "C:\\ops\\y\\f.txt", "C:\\ops\\Y", 0, &aborted), 0x71);
+    CHECK(aborted && has("C:\\ops\\y\\f.txt") == "old");
+    IS(operation(FO_COPY, "C:\\ops\\x", "C:\\ops\\X\\new\\er", 0), 0x76);
+    IS(operation(FO_MOVE, "C:\\ops\\x\\", "\\\\?\\C:\\ops\\x\\in", 0), 0x76);
+    CHECK(has("C:\\ops\\x\\new") == "nothing" && has("C:\\ops\\x\\in\\x") == "nothing" && has("C:\\ops\\x\\f.txt") == "new");
+    IS(operation(FO_COPY, "C:\\ops\\x\\*", "C:\\ops\\x\\in", 0), 0x76);
+    CHECK(has("C:\\ops\\x\\in\\f.txt") == "new" && has("C:\\ops\\x\\in\\in") == "nothing");
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\one", FOF_MULTIDESTFILES), 0x72);
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\one", 0), 0);
+    CHECK(has("C:\\ops\\one\\f.txt") == "new" && has("C:\\ops\\one\\g.txt") == "g");
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\p\\q\\1|C:\\ops\\r\\2", FOF_MULTIDESTFILES), 0);
+    CHECK(has("C:\\ops\\p\\q\\1") == "new" && has("C:\\ops\\r\\2") == "g");
+    // A folder onto one of its name: what both have is in it after.
+    SHCreateDirectoryExA(NULL, "C:\\ops\\z\\x\\in", NULL);
+    fresh("C:\\ops\\z\\x\\in\\own.txt", "own");
+    IS(operation(FO_COPY, "C:\\ops\\x", "C:\\ops\\w", FOF_NORECURSION), 0);
+    CHECK(has("C:\\ops\\w\\f.txt") == "new" && has("C:\\ops\\w\\in") == "nothing");
+    IS(operation(FO_MOVE, "C:\\ops\\x", "C:\\ops\\z", 0), 0);
+    CHECK(has("C:\\ops\\z\\x\\in\\own.txt") == "own" && has("C:\\ops\\z\\x\\in\\deep.txt") == "deep" && has("C:\\ops\\z\\x\\f.txt") == "new" && has("C:\\ops\\x") == "nothing");
+    IS(operation(FO_COPY, "C:\\ops\\z", "C:\\ops\\y\\f.txt", 0), 0x7E);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\f.txt", 0), 0x73);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\y\\f (2).txt", 0), ERROR_ALREADY_EXISTS);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\y\\F.TXT", 0), 0);
+    IS(operation(FO_DELETE, "C:\\ops\\z\\x", NULL, FOF_NORECURSION), 0);
+    CHECK(has("C:\\ops\\z\\x\\f.txt") == "nothing" && has("C:\\ops\\z\\x\\in\\own.txt") == "own");
+    IS(operation(FO_DELETE, "C:\\ops\\no.txt", NULL, 0), 2);
+    IS(operation(FO_DELETE, "C:\\ops", NULL, 0), 0);
+    CHECK(has("C:\\ops") == "nothing");
+}
+// What the Mac was asked to open since the last call, of which run.sh has the runtime write a list.
+static std::string opened() {
+    static size_t seen;
+    char t[8192]; DWORD n = 0;
+    HANDLE h = CreateFileA("opened.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) { if (!ReadFile(h, t, sizeof t, &n, NULL)) n = 0; CloseHandle(h); }
+    std::string all(t, n), r = all.substr(seen < all.size() ? seen : all.size());
+    seen = all.size();
+    return r;
+}
+static bool ends(const std::string &s, const char *end) { size_t n = strlen(end); return s.size() >= n && !s.compare(s.size() - n, n, end); }
+static void explorer(const char *line, const char *what, const char *end) {
+    char c[600];
+    snprintf(c, sizeof c, "%s", line);
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+    if (!CreateProcessA(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { fail(line, __LINE__, GetLastError()); return; }
+    IS(WaitForSingleObject(pi.hProcess, 30000), WAIT_OBJECT_0);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    std::string s = opened();
+    if (s.compare(0, strlen(what), what) || !ends(s, end) || s.find('\n') != s.size() - 1) { printf("  %s: %s", line, s.c_str()); failures++; }
+}
+static void explorers() {
+    opened();
+    CreateDirectoryA("C:\\shown here", NULL);
+    fresh("C:\\shown here\\a, b.txt", "x");
+    fresh("C:\\shown here\\two.txt", "x");
+    // By its name, as programs start it, and by the path that is Windows' own.
+    explorer("explorer /select,\"C:\\shown here\\a, b.txt\"", "reveal ", "/shown here/a, b.txt\n");
+    explorer("C:\\Windows\\explorer.exe /select, C:\\shown here\\two.txt", "reveal ", "/shown here/two.txt\n");
+    explorer("explorer.exe \"/select,C:\\shown here\\two.txt\"", "reveal ", "/shown here/two.txt\n");
+    explorer("explorer.exe /n,/e,/select,C:\\shown here\\gone.txt", "file ", "/shown here\n");
+    explorer("explorer.exe \"C:\\shown here\"", "file ", "/shown here\n");
+    explorer("explorer.exe /e,/root,C:\\shown here", "file ", "/shown here\n");
+    explorer("explorer.exe https://example.com/a,b", "url ", "https://example.com/a,b\n");
+    explorer("explorer.exe shell:SavedGames", "file ", "/Saved Games\n");
+    explorer("explorer.exe", "file ", "\n");
+    // The same without a program.
+    IS((INT_PTR)ShellExecuteA(NULL, NULL, "shell:Local AppData\\Temp", NULL, NULL, SW_SHOWNORMAL) > 32, 1);
+    CHECK(ends(opened(), "/AppData/Local/Temp\n"));
+    IS((INT_PTR)ShellExecuteA(NULL, "open", "ms-settings:sound", NULL, NULL, SW_SHOWNORMAL) > 32, 1);
+    CHECK(opened() == "url x-apple.systempreferences:\n");
+    IS((INT_PTR)ShellExecuteA(NULL, "open", "shell:No Such Folder", NULL, NULL, SW_SHOWNORMAL), SE_ERR_FNF);
+    CHECK(opened().empty());
+    // A folder and an item in it, whose list is from the folder on.
+    LPITEMIDLIST folder = ILCreateFromPathA("C:\\shown here"), item = ILCreateFromPathA("C:\\shown here\\two.txt");
+    CHECK(folder && item);
+    if (folder && item) {
+        LPCITEMIDLIST child = ILFindLastID(item);
+        IS(SHOpenFolderAndSelectItems(folder, 1, &child, 0), S_OK);
+        CHECK(ends(opened(), "/shown here/two.txt\n"));
+        IS(SHOpenFolderAndSelectItems(item, 0, NULL, 0), S_OK);
+        CHECK(ends(opened(), "/shown here/two.txt\n"));
+    }
+    ILFree(folder); ILFree(item);
+}
+static void known_folders() {
+    // Each by its number, and by its id where it has one.
+    struct { int csidl; const char *end; } old[] = { { 0x0C, "\\Documents" }, { 0x13, "\\Network Shortcuts" }, { 0x1B, "\\Printer Shortcuts" }, { 0x1D, "\\Startup" }, { 0x1E, "\\Startup" },
+        { 0x1F, "\\Favorites" }, { 0x39, "\\0409" }, { 0x3A, "\\OEM Links" }, { 0x3B, "\\Burn" } };
+    for (auto &o : old) { char t[MAX_PATH] = ""; IS(SHGetFolderPathA(NULL, o.csidl | CSIDL_FLAG_CREATE, NULL, 0, t), S_OK); if (!ends(t, o.end)) { printf("  %x: %s\n", o.csidl, t); failures++; } }
+    struct { const GUID *id; const wchar_t *end; } list[] = { { &FOLDERID_QuickLaunch, L"\\Quick Launch" }, { &FOLDERID_UserPinned, L"\\User Pinned" }, { &FOLDERID_Libraries, L"\\Libraries" },
+        { &FOLDERID_SavedSearches, L"\\Searches" }, { &FOLDERID_CDBurning, L"\\Burn" }, { &FOLDERID_Playlists, L"\\Playlists" } };
+    for (auto &f : list) {
+        PWSTR p = NULL;
+        IS(SHGetKnownFolderPath(*f.id, KF_FLAG_CREATE, NULL, &p), S_OK);
+        CHECK(p && wcslen(p) > wcslen(f.end) && !wcscmp(p + wcslen(p) - wcslen(f.end), f.end) && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES);
+        CoTaskMemFree(p);
+    }
+    PIDLIST_ABSOLUTE l = NULL;
+    char t[MAX_PATH] = "";
+    IS(SHParseDisplayName(L"shell:Personal", NULL, &l, 0, NULL), S_OK);
+    CHECK(l && SHGetPathFromIDListA(l, t) && ends(t, "\\Documents"));
+    CoTaskMemFree(l);
+}
 static void shell() {
+    files();
+    explorers();
+    known_folders();
     SHSTOCKICONINFO i = { sizeof i };
     IS(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &i), S_OK);
     CHECK(i.hIcon && DestroyIcon(i.hIcon));

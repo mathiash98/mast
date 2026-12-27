@@ -476,7 +476,7 @@ def image(library, code, place=None, tables32=None, arm=False, libraries=None):
 
 def subsystem(name):
     """What a program of the system is: one with windows 2, or one for the console 3."""
-    return 2 if name in ('regsvr32.exe', 'rundll32.exe', 'regedit.exe', 'dxdiag.exe') else 3
+    return 2 if name in ('regsvr32.exe', 'rundll32.exe', 'regedit.exe', 'dxdiag.exe', 'explorer.exe') else 3
 
 
 def narrowed(library, code):
@@ -727,7 +727,9 @@ def build(clang):
     # Its files are the Mac's fonts, see runtime/src/file.rt.
     os.makedirs(os.path.join(BUILD, 'resources/system/Windows/Fonts'), exist_ok=True)
     for library in libraries.values():
-        write(os.path.join(BUILD, 'resources/system/Windows/System32', library.name), image(library, code, libraries=libraries))
+        # explorer.exe is the one that is beside System32.
+        folder = 'resources/system/Windows' if library.name == 'explorer.exe' else 'resources/system/Windows/System32'
+        write(os.path.join(BUILD, folder, library.name), image(library, code, libraries=libraries))
         names = ''.join('%s%s\n' % (n, ' DATA' if n in library.data else '') for n in list(library.exports) + list(library.data))
         write(os.path.join(BUILD, 'imports', library.name.rsplit('.', 1)[0] + '.def'), 'LIBRARY "%s"\nEXPORTS\n%s' % (library.name, names))
     write(os.path.join(BUILD, 'thunks.s'), assembly(functions) + thin.assembly(functions, owned))

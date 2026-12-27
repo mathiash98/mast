@@ -1,0 +1,761 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! More of the shell's objects, in shell32.dll: the known folders with their manager, file operations that are written down and
+//! done together (IFileOperation), and the small ones that programs make in passing: collections of objects, jump lists, the
+//! helper for pictures of what is dragged, progress dialogs, which program is the default one, and virtual desktops.
+//!
+//! The interfaces' identifiers and the order of their methods are from the metadata that Microsoft publishes for Win32, and
+//! what the methods do is from its pages. The classes are a block of `comobj`'s.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::own::{Buffer, Wide, ascii, copy, fill, give_back, keep, keep_wide};
+use crate::shellapi::{guest_free, guest_text, join};
+use crate::state::*;
+
+const NOTHING: Wide = Wide { at: 0, count: 0 };
+const NO_ID: (u64, u64) = (0, 0);
+const NO_AGGREGATION: u64 = 0x80040110;
+/// HRESULT_FROM_WIN32 of ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_NO_ASSOCIATION and ERROR_INVALID_WINDOW_HANDLE.
+const NO_FILE: u64 = 0x80070002;
+const NOT_FOUND: u64 = 0x80070490;
+const NO_ASSOCIATION: u64 = 0x80070483;
+const NO_WINDOW: u64 = 0x80070578;
+
+const IOBJECTARRAY: (u64, u64) = (0x4BBA562292CA9DCD, 0xC9D81B549F5E05A8);
+const ISHELLITEM: (u64, u64) = (0x42EEE71843826D1E, 0xFE7BC361E2A155BC);
+const ISHELLITEMARRAY: (u64, u64) = (0x456F1F85B63EA76D, 0x8B85FA9E15489CA1);
+const IENUMSHELLITEMS: (u64, u64) = (0x4A28E36370629033, 0xD7E60680B70D67A5);
+
+/// The classes that can be made, by their CLSIDs: the number of each, and its size.
+pub fn made_for(id: (u64, u64)) -> Option<(u64, u64)> {
+    Some(match id {
+        (0x4AE3DF9D4DF0C730, 0x5A79E9826BAA5391) => (SHELL_FOLDERS, 16),
+        (0x485088573AD05575, 0x098EDB5BB8117792) => (SHELL_OPERATION, O_SIZE),
+        (0x43B636A72D3468C1, 0x7A60D92FF0D324AC) => (SHELL_LIST, L_SIZE),
+        (0x49663DB577F10CF0, 0xD65ED34FC5B720B5) => (SHELL_JUMPS, 16),
+        (0x4EF34D6B86C14003, 0x682E3B660605B4A7) => (SHELL_JUMPS_CLEAR, 16),
+        (0x47E030F286BEC222, 0x285CD71CD160259F) => (SHELL_DOCUMENTS, 16),
+        (0x11D2411B4657278A, 0xD018D94FC0009A83) => (SHELL_DROP, 24),
+        (0x11D1FCD3F8383852, 0xD45BDF976000B9A6) => (SHELL_PROGRESS, 16),
+        (0x42B2767B591209C7, 0xC7F21546EE44BA9F) => (SHELL_DEFAULTS, 16),
+        (0x4C255CA9AA509086, 0x8AB4073C9D58958F) => (SHELL_DESKTOPS, 16),
+        _ => return None,
+    })
+}
+/// A new one, asked for an interface.
+pub fn create<S: Sys>(s: &S, what: (u64, u64), outer: u64, iid: u64, to: u64) -> Answer {
+    if outer != 0 { return Ok(NO_AGGREGATION); }
+    let o = new(s, what.0, what.1);
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    match what.0 {
+        // FOF_ALLOWUNDO and FOF_NOCONFIRMMKDIR, until the program says something else.
+        SHELL_OPERATION => poke(o + O_FLAGS, 0x240),
+        SHELL_DROP => give_part(s, o, SHELL_DRAG),
+        _ => {}
+    }
+    asked(s, o, iid, to)
+}
+/// An interface of a new object, whose first reference goes.
+fn asked<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    let r = MastObject_QueryInterface(s, o, iid, to)?;
+    MastObject_Release(s, o)?;
+    Ok(r)
+}
+pub fn offers(class: u64, iid: (u64, u64)) -> u64 {
+    let found = match class {
+        SHELL_FOLDERS => iid == (0x4D4786AA8BE2D872, 0x18700CA4CC3276B7),
+        SHELL_FOLDER => iid == (0x420C9B363AA7AF7E, 0x88A474467DF7E3A8),
+        SHELL_OPERATION => iid == (0x4C130A5C947AAB5F, 0xF8C96F83F74BD6B4),
+        SHELL_LIST => iid == IOBJECTARRAY || iid == (0x400AE38A5632B1A4, 0x95022363CDD48A92),
+        SHELL_JUMPS => iid == (0x467087B56332DEBF, 0x9EA408B4575EC090),
+        SHELL_JUMPS_CLEAR => iid == (0x48A094C612337D35, 0x00D6D4699C6AE7BC),
+        SHELL_DOCUMENTS => iid == (0x47A19F303C594F9F, 0x060A3D3DE8C99A97),
+        SHELL_DROP => { if iid == (0x11D2477ADE5BF786, 0xD018D94FC0009D83) || iid == (0x41630C5F83E07D0D, 0x401E0574B2601ABF) { return SHELL_DRAG; } iid == (0x11D2411B4657278B, 0xD018D94FC0009A83) }
+        SHELL_PROGRESS => iid == (0x11D2315EEBBC7C04, 0xD45BDF9760002FB6),
+        SHELL_DEFAULTS => iid == (0x4C77E6114E530B0A, 0x1B2822D03190ACA3),
+        SHELL_DESKTOPS => iid == (0x454C29BEA5CD92FF, 0x1B3FFB7928D8048D),
+        _ => false,
+    };
+    if found { class } else { NO_CLASS }
+}
+pub fn gone<S: Sys>(s: &S, class: u64, o: u64) -> Result<(), Fault> {
+    match class {
+        SHELL_LIST => clear(s, o),
+        SHELL_OPERATION => {
+            let first = peek(o + O_FIRST);
+            poke(o + O_FIRST, 0);
+            drop_steps(s, first)?;
+            while peek(o + O_SINKS) != 0 { let k = peek(o + O_SINKS); poke(o + O_SINKS, peek(k)); let p = peek(k + 16); give_back(k); release(s, p)?; }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+/// Fills an address that a method gives a number at, and forgives none.
+fn put32<S: Sys>(s: &S, to: u64, v: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } s.w32(to, v)?; Ok(S_OK) }
+
+// The known folders' manager.
+
+pub const FOLDERS_METHODS: [&[u8]; 10] = [
+    b"MastFolders_FolderIdFromCsidl", b"MastFolders_FolderIdToCsidl", b"MastFolders_GetFolderIds", b"MastFolders_GetFolder", b"MastFolders_GetFolderByName",
+    b"MastFolders_RegisterFolder", b"MastFolders_UnregisterFolder", b"MastFolders_FindFolderFromPath", b"MastFolders_FindFolderFromIDList", b"MastFolders_Redirect",
+];
+/// The first folder that a test finds, among those that this kind of program has.
+fn find<S: Sys, F: Fn(crate::shell::Folder) -> bool>(s: &S, test: F) -> Option<crate::shell::Folder> {
+    let mut i = 0usize;
+    while i < crate::shell::FOLDER_COUNT { if let Some(f) = crate::shell::folder(s, i) { if test(f) { return Some(f); } } i += 1; }
+    None
+}
+fn give_folder<S: Sys>(s: &S, f: Option<crate::shell::Folder>, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let Some(f) = f else { return Ok(NO_FILE); };
+    let o = new(s, SHELL_FOLDER, F_SIZE);
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    poke(o + F_ID, f.id.0);
+    poke(o + F_ID + 8, f.id.1);
+    s.w64(to, o)?;
+    Ok(S_OK)
+}
+pub fn MastFolders_FolderIdFromCsidl<S: Sys>(s: &S, _o: u64, csidl: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let csidl = crate::shell::plain_csidl(csidl & 0xFF);
+    match find(s, |f| f.csidl == csidl && csidl != crate::shell::NONE) { Some(f) => { put_guid(s, to, f.id)?; Ok(S_OK) } None => { put_guid(s, to, NO_ID)?; Ok(E_INVALIDARG) } }
+}
+pub fn MastFolders_FolderIdToCsidl<S: Sys>(s: &S, _o: u64, id: u64, to: u64) -> Answer {
+    if id == 0 || to == 0 { return Ok(E_POINTER); }
+    let id = guid(s, id)?;
+    match find(s, |f| f.id == id && f.csidl != crate::shell::NONE) { Some(f) => put32(s, to, f.csidl), None => Ok(E_INVALIDARG) }
+}
+pub fn MastFolders_GetFolderIds<S: Sys>(s: &S, _o: u64, to: u64, count: u64) -> Answer {
+    if to == 0 || count == 0 { return Ok(E_POINTER); }
+    put_word(s, to, 0)?;
+    s.w32(count, 0)?;
+    let list = room(s, 16 * crate::shell::FOLDER_COUNT as u64);
+    if list == 0 { return Ok(E_OUTOFMEMORY); }
+    let (mut i, mut n) = (0usize, 0u64);
+    while i < crate::shell::FOLDER_COUNT { if let Some(f) = crate::shell::folder(s, i) { put_guid(s, list + 16 * n, f.id)?; n += 1; } i += 1; }
+    put_word(s, to, list)?;
+    put32(s, count, n)
+}
+pub fn MastFolders_GetFolder<S: Sys>(s: &S, _o: u64, id: u64, to: u64) -> Answer {
+    if id == 0 { return Ok(E_INVALIDARG); }
+    let id = guid(s, id)?;
+    give_folder(s, find(s, |f| f.id == id), to)
+}
+pub fn MastFolders_GetFolderByName<S: Sys>(s: &S, _o: u64, name: u64, to: u64) -> Answer {
+    if name == 0 { return Ok(E_INVALIDARG); }
+    let w = s.wide(name)?;
+    give_folder(s, find(s, |f| f.name.len() != 0 && crate::text::same(w, ascii(s, f.name))), to)
+}
+/// Partial: the folders are those of Windows, and programs can neither add any nor move one.
+pub fn MastFolders_RegisterFolder<S: Sys>(_s: &S, _o: u64, _id: u64, _definition: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastFolders_UnregisterFolder<S: Sys>(_s: &S, _o: u64, _id: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastFolders_Redirect<S: Sys>(s: &S, _o: u64, _id: u64, _window: u64, _flags: u64, _target: u64, _count: u64, _but: u64, error: u64) -> Answer { want_word(s, error, 0)?; Ok(E_NOTIMPL) }
+/// With FFFP_NEARESTPARENTMATCH 1 also a folder that the path is somewhere in.
+fn by_path<S: Sys>(s: &S, path: Wide, nearest: bool) -> Option<crate::shell::Folder> {
+    let mut p = crate::shellapi::plain(s, path);
+    loop {
+        if let Some(f) = find(s, |f| crate::text::same(p, ascii(s, f.path))) { return Some(f); }
+        let slash = p.after_last(92);
+        if !nearest || slash < 2 { return None; }
+        p = p.first(slash - 1);
+    }
+}
+pub fn MastFolders_FindFolderFromPath<S: Sys>(s: &S, _o: u64, path: u64, how: u64, to: u64) -> Answer {
+    if path == 0 { return Ok(E_INVALIDARG); }
+    let w = s.wide(path)?;
+    give_folder(s, by_path(s, w, how & 1 != 0), to)
+}
+pub fn MastFolders_FindFolderFromIDList<S: Sys>(s: &S, _o: u64, list: u64, to: u64) -> Answer {
+    if list == 0 { return Ok(E_INVALIDARG); }
+    let f = match crate::shellapi::path_of_list(s, list)? { Some(w) => by_path(s, w, false), None => None };
+    give_folder(s, f, to)
+}
+
+// One of them, by its identifier, which is in the program's memory for the functions that take one.
+
+const F_ID: u64 = 16;
+const F_SIZE: u64 = 32;
+pub const FOLDER_METHODS: [&[u8]; 9] = [
+    b"MastKnown_GetId", b"MastKnown_GetCategory", b"MastKnown_GetShellItem", b"MastKnown_GetPath", b"MastKnown_SetPath",
+    b"MastKnown_GetIDList", b"MastKnown_GetFolderType", b"MastKnown_GetRedirectionCapabilities", b"MastKnown_GetFolderDefinition",
+];
+const USER: &[u8] = b"C:\\Users\\User";
+fn below(path: &[u8], folder: &[u8]) -> bool { path.len() > folder.len() + 1 && path[folder.len()] == 92 && path.starts_with(folder) }
+/// KF_CATEGORY_PERUSER 4 and COMMON 3 for what is in the user's folder and in everybody's, FIXED 2 for the rest, as the page of
+/// KNOWNFOLDERID has them. None is virtual.
+fn category(path: &[u8]) -> u64 { if below(path, USER) { 4 } else if below(path, b"C:\\Users\\Public") || below(path, b"C:\\ProgramData") { 3 } else { 2 } }
+fn of_object<S: Sys>(s: &S, o: u64) -> Option<crate::shell::Folder> { let id = (peek(o + F_ID), peek(o + F_ID + 8)); find(s, |f| f.id == id) }
+pub fn MastKnown_GetId<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    put_guid(s, to, (peek(o + F_ID), peek(o + F_ID + 8)))?;
+    Ok(S_OK)
+}
+pub fn MastKnown_GetCategory<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    let Some(f) = of_object(s, o) else { return Ok(E_FAIL); };
+    put32(s, to, category(f.path))
+}
+pub fn MastKnown_GetShellItem<S: Sys>(s: &S, o: u64, flags: u64, iid: u64, to: u64) -> Answer {
+    if iid == 0 || to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    crate::shell_rest::SHGetKnownFolderItem(s, o + F_ID, flags, 0, iid, to)
+}
+pub fn MastKnown_GetPath<S: Sys>(s: &S, o: u64, flags: u64, to: u64) -> Answer { crate::shell::SHGetKnownFolderPath(s, o + F_ID, flags, 0, to) }
+pub fn MastKnown_SetPath<S: Sys>(_s: &S, _o: u64, _flags: u64, _path: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastKnown_GetIDList<S: Sys>(s: &S, o: u64, flags: u64, to: u64) -> Answer { crate::shell_more::SHGetKnownFolderIDList(s, o + F_ID, flags, 0, to) }
+/// FOLDERTYPEID_Generic: how a window of Windows' own would show it.
+const GENERIC: (u64, u64) = (0x4E84F8695C4F28B5, 0xC75C7CB91DF1608E);
+pub fn MastKnown_GetFolderType<S: Sys>(s: &S, _o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    put_guid(s, to, GENERIC)?;
+    Ok(S_OK)
+}
+/// KF_REDIRECTION_CAPABILITIES_DENY_PERMISSIONS: none can be moved.
+pub fn MastKnown_GetRedirectionCapabilities<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { put32(s, to, 0x400) }
+/// KNOWNFOLDER_DEFINITION, whose texts the program frees: the category, name, description, the folder that it is in and its path from
+/// there, then what a window of Windows' own shows, which is nothing here.
+pub fn MastKnown_GetFolderDefinition<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let thin = thin(s, to);
+    s.clear(to, if thin { 76 } else { 112 })?;
+    let Some(f) = of_object(s, o) else { return Ok(E_FAIL); };
+    let kind = category(f.path);
+    s.w32(to, kind)?;
+    let word = word_size(s, to);
+    let name = task_text(s, ascii(s, f.name));
+    put_word(s, to + word, name)?;
+    // -1 says that it needs no attributes.
+    s.w32(to + if thin { 52 } else { 88 }, 0xFFFFFFFF)?;
+    put_guid(s, to + if thin { 60 } else { 96 }, GENERIC)?;
+    if kind == 2 { return Ok(S_OK); }
+    let mut n = f.path.len();
+    while n > 3 {
+        n -= 1;
+        if f.path[n] != 92 { continue; }
+        let Some(parent) = find(s, |p| p.path.len() == n && f.path.starts_with(p.path)) else { continue; };
+        put_guid(s, to + 3 * word, parent.id)?;
+        let rest = task_text(s, ascii(s, f.path).from(n as u64 + 1));
+        put_word(s, to + 3 * word + 16, rest)?;
+        break;
+    }
+    Ok(S_OK)
+}
+
+// File operations: what is to be done is written down first. A step holds its items with a reference each and its texts as the
+// runtime's memory. Partial: nothing is shown, and nobody is asked: what is in the way goes unless FOF_RENAMEONCOLLISION is set, as
+// with SHFileOperation.
+
+const O_FLAGS: u64 = 16;
+const O_SINKS: u64 = 24;
+const O_COOKIE: u64 = 32;
+const O_FIRST: u64 = 40;
+const O_LAST: u64 = 48;
+const O_ABORTED: u64 = 56;
+const O_SIZE: u64 = 64;
+// A step: the next, what it does, the item, the folder it goes to, its new name, the template's, a sink of its own, attributes.
+const P_KIND: u64 = 8;
+const P_ITEM: u64 = 16;
+const P_FOLDER: u64 = 24;
+const P_NAME: u64 = 32;
+const P_TEMPLATE: u64 = 48;
+const P_SINK: u64 = 64;
+const P_ATTRIBUTES: u64 = 72;
+const P_SIZE: u64 = 80;
+// SHFileOperation's numbers for what it does, and one more.
+const MOVE: u64 = 1;
+const COPY: u64 = 2;
+const DELETE: u64 = 3;
+const RENAME: u64 = 4;
+const NEW: u64 = 5;
+const FOF_RENAMEONCOLLISION: u64 = 0x8;
+const FOF_ALLOWUNDO: u64 = 0x40;
+const FOF_NOERRORUI: u64 = 0x400;
+const FOFX_RECYCLEONDELETE: u64 = 0x80000;
+const FOFX_EARLYFAILURE: u64 = 0x100000;
+const FOFX_KEEPNEWERFILE: u64 = 0x400000;
+const FOFX_ADDUNDORECORD: u64 = 0x20000000;
+pub const OPERATION_METHODS: [&[u8]; 20] = [
+    b"MastOperation_Advise", b"MastOperation_Unadvise", b"MastOperation_SetOperationFlags", b"MastOperation_SetProgressMessage", b"MastOperation_SetProgressDialog",
+    b"MastOperation_SetProperties", b"MastOperation_SetOwnerWindow", b"MastOperation_ApplyPropertiesToItem", b"MastOperation_ApplyPropertiesToItems",
+    b"MastOperation_RenameItem", b"MastOperation_RenameItems", b"MastOperation_MoveItem", b"MastOperation_MoveItems", b"MastOperation_CopyItem", b"MastOperation_CopyItems",
+    b"MastOperation_DeleteItem", b"MastOperation_DeleteItems", b"MastOperation_NewItem", b"MastOperation_PerformOperations", b"MastOperation_GetAnyOperationsAborted",
+];
+/// The sinks are a list too: the next, the cookie, the object.
+pub fn MastOperation_Advise<S: Sys>(s: &S, o: u64, sink: u64, cookie: u64) -> Answer {
+    if sink == 0 || cookie == 0 { return Ok(E_INVALIDARG); }
+    let n = peek(o + O_COOKIE) + 1;
+    s.w32(cookie, n)?;
+    add_ref(s, sink)?;
+    poke(o + O_COOKIE, n);
+    let k = keep(24);
+    poke(k, peek(o + O_SINKS)); poke(k + 8, n); poke(k + 16, sink);
+    poke(o + O_SINKS, k);
+    Ok(S_OK)
+}
+pub fn MastOperation_Unadvise<S: Sys>(s: &S, o: u64, cookie: u64) -> Answer {
+    let mut at = o + O_SINKS;
+    while peek(at) != 0 {
+        let k = peek(at);
+        if peek(k + 8) == cookie & 0xFFFFFFFF { poke(at, peek(k)); let p = peek(k + 16); give_back(k); release(s, p)?; return Ok(S_OK); }
+        at = k;
+    }
+    Ok(E_INVALIDARG)
+}
+pub fn MastOperation_SetOperationFlags<S: Sys>(_s: &S, o: u64, flags: u64) -> Answer { poke(o + O_FLAGS, flags & 0xFFFFFFFF); Ok(S_OK) }
+pub fn MastOperation_SetProgressMessage<S: Sys>(_s: &S, _o: u64, _text: u64) -> Answer { Ok(S_OK) }
+pub fn MastOperation_SetProgressDialog<S: Sys>(_s: &S, _o: u64, _dialog: u64) -> Answer { Ok(S_OK) }
+pub fn MastOperation_SetOwnerWindow<S: Sys>(_s: &S, _o: u64, _window: u64) -> Answer { Ok(S_OK) }
+/// Files have no properties here that could be set.
+pub fn MastOperation_SetProperties<S: Sys>(_s: &S, _o: u64, _list: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastOperation_ApplyPropertiesToItem<S: Sys>(_s: &S, _o: u64, _item: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastOperation_ApplyPropertiesToItems<S: Sys>(_s: &S, _o: u64, _items: u64) -> Answer { Ok(E_NOTIMPL) }
+/// Writes a step down.
+fn step<S: Sys>(s: &S, o: u64, kind: u64, item: u64, folder: u64, name: u64, sink: u64) -> Answer {
+    if (item == 0 && kind != NEW) || (folder == 0 && kind != DELETE && kind != RENAME) || (name == 0 && (kind == RENAME || kind == NEW)) { return Ok(E_INVALIDARG); }
+    let w = if name == 0 { NOTHING } else { s.wide(name)? };
+    if name != 0 && (w.find(92) < w.count || w.find(47) < w.count) { return Ok(E_INVALIDARG); }
+    let p = keep(P_SIZE);
+    fill(p, 0, P_SIZE);
+    poke(p + P_KIND, kind);
+    if w.count != 0 { let k = keep_wide(w); poke(p + P_NAME, k.at); poke(p + P_NAME + 8, k.count); }
+    add_ref(s, item)?; poke(p + P_ITEM, item);
+    add_ref(s, folder)?; poke(p + P_FOLDER, folder);
+    add_ref(s, sink)?; poke(p + P_SINK, sink);
+    if peek(o + O_FIRST) == 0 { poke(o + O_FIRST, p); } else { poke(peek(o + O_LAST), p); }
+    poke(o + O_LAST, p);
+    Ok(S_OK)
+}
+fn drop_steps<S: Sys>(s: &S, first: u64) -> Result<(), Fault> {
+    let mut p = first;
+    while p != 0 {
+        let next = peek(p);
+        let (item, folder, sink) = (peek(p + P_ITEM), peek(p + P_FOLDER), peek(p + P_SINK));
+        for f in [P_NAME, P_TEMPLATE].iter() { if peek(p + *f) != 0 { give_back(peek(p + *f)); } }
+        give_back(p);
+        release(s, item)?; release(s, folder)?; release(s, sink)?;
+        p = next;
+    }
+    Ok(())
+}
+/// The same for each of many: an IShellItemArray, an IEnumShellItems or an IDataObject has them.
+fn steps<S: Sys>(s: &S, o: u64, kind: u64, items: u64, folder: u64, name: u64) -> Answer {
+    if items == 0 { return Ok(E_INVALIDARG); }
+    let r = room(s, 16);
+    if r == 0 { return Ok(E_OUTOFMEMORY); }
+    let mut done = S_OK;
+    let e = query(s, items, IENUMSHELLITEMS)?;
+    if e != 0 {
+        loop {
+            s.w64(r, 0)?;
+            s.w32(r + 8, 0)?;
+            if invoke(s, e, 3, &[1, r, r + 8])? != S_OK { break; }
+            let item = word(s, r)?;
+            if item == 0 { break; }
+            done = step(s, o, kind, item, folder, name, 0)?;
+            release(s, item)?;
+            if failed(done) { break; }
+        }
+        release(s, e)?;
+    } else {
+        let mut list = query(s, items, ISHELLITEMARRAY)?;
+        if list == 0 {
+            // What is dragged or was cut.
+            put_guid(s, r, ISHELLITEMARRAY)?;
+            let p = room(s, 8);
+            s.w64(p, 0)?;
+            crate::shell_data::SHCreateShellItemArrayFromDataObject(s, items, r, p)?;
+            list = s.r64(p)?;
+            free(s, p);
+        }
+        if list == 0 { free(s, r); return Ok(E_NOINTERFACE); }
+        s.w32(r, 0)?;
+        done = invoke(s, list, 7, &[r])?;
+        let n = s.r32(r)?;
+        let mut i = 0u64;
+        while i < n && !failed(done) {
+            s.w64(r, 0)?;
+            done = invoke(s, list, 8, &[i, r])?;
+            let item = word(s, r)?;
+            if failed(done) || item == 0 { break; }
+            done = step(s, o, kind, item, folder, name, 0)?;
+            release(s, item)?;
+            i += 1;
+        }
+        release(s, list)?;
+    }
+    free(s, r);
+    Ok(done)
+}
+pub fn MastOperation_RenameItem<S: Sys>(s: &S, o: u64, item: u64, name: u64, sink: u64) -> Answer { step(s, o, RENAME, item, 0, name, sink) }
+pub fn MastOperation_RenameItems<S: Sys>(s: &S, o: u64, items: u64, name: u64) -> Answer { steps(s, o, RENAME, items, 0, name) }
+pub fn MastOperation_MoveItem<S: Sys>(s: &S, o: u64, item: u64, folder: u64, name: u64, sink: u64) -> Answer { step(s, o, MOVE, item, folder, name, sink) }
+pub fn MastOperation_MoveItems<S: Sys>(s: &S, o: u64, items: u64, folder: u64) -> Answer { steps(s, o, MOVE, items, folder, 0) }
+pub fn MastOperation_CopyItem<S: Sys>(s: &S, o: u64, item: u64, folder: u64, name: u64, sink: u64) -> Answer { step(s, o, COPY, item, folder, name, sink) }
+pub fn MastOperation_CopyItems<S: Sys>(s: &S, o: u64, items: u64, folder: u64) -> Answer { steps(s, o, COPY, items, folder, 0) }
+pub fn MastOperation_DeleteItem<S: Sys>(s: &S, o: u64, item: u64, sink: u64) -> Answer { step(s, o, DELETE, item, 0, 0, sink) }
+pub fn MastOperation_DeleteItems<S: Sys>(s: &S, o: u64, items: u64) -> Answer { steps(s, o, DELETE, items, 0, 0) }
+pub fn MastOperation_NewItem<S: Sys>(s: &S, o: u64, folder: u64, attributes: u64, name: u64, template: u64, sink: u64) -> Answer {
+    let w = if template == 0 { NOTHING } else { s.wide(template)? };
+    let r = step(s, o, NEW, 0, folder, name, sink)?;
+    if r != S_OK { return Ok(r); }
+    let p = peek(o + O_LAST);
+    if w.count != 0 { let k = keep_wide(w); poke(p + P_TEMPLATE, k.at); poke(p + P_TEMPLATE + 8, k.count); }
+    // INVALID_FILE_ATTRIBUTES is nothing special.
+    poke(p + P_ATTRIBUTES, if attributes & 0xFFFFFFFF == 0xFFFFFFFF { 0 } else { attributes & 0xFFFFFFFF });
+    Ok(S_OK)
+}
+/// The HRESULT of what SHFileOperation would say.
+fn result(e: u64) -> u64 {
+    match e { 0x71 => 0x80270003, 0x73 => 0x80270004, 0x74 => 0x8027001F, 0x76 => 0x80270009, 0x7E => 0x8027000B, 0x80 => 0x8027000C, _ => of_win32(e) }
+}
+fn attributes<S: Sys>(s: &S, w: Wide) -> Result<u64, Fault> { Ok(crate::k_files::get_attributes(s, w)? & 0xFFFFFFFF) }
+const NONE: u64 = 0xFFFFFFFF;
+/// When a file was written to last, and 0 for one that isn't there.
+fn written<S: Sys>(s: &S, w: Wide) -> Answer {
+    let at = room(s, 40);
+    if at == 0 { return Ok(0); }
+    let g = guest_text(s, w);
+    let t = if crate::k_files::GetFileAttributesExW(s, g, 0, at)? != 0 { s.r64(at + 20)? } else { 0 };
+    guest_free(s, g);
+    free(s, at);
+    Ok(t)
+}
+/// Makes what NewItem asks for at a path: an error or 0.
+fn made_new<S: Sys>(s: &S, path: Wide, p: u64) -> Answer {
+    let bits = peek(p + P_ATTRIBUTES);
+    if bits & 0x10 != 0 {
+        if crate::k_files::create_folder(s, path)? == 0 { return crate::shellapi::reason(s); }
+    } else {
+        let template = Wide { at: peek(p + P_TEMPLATE), count: peek(p + P_TEMPLATE + 8) };
+        if template.count != 0 {
+            let mut from = NOTHING;
+            for folder in [&b"C:\\ProgramData\\Microsoft\\Windows\\Templates"[..], &b"C:\\Users\\User\\AppData\\Roaming\\Microsoft\\Windows\\Templates"[..], &b"C:\\Windows\\shellnew"[..]].iter() {
+                let w = if crate::shellapi::rooted(template) { template } else { join(s, ascii(s, folder), template) };
+                if attributes(s, w)? != NONE { from = w; break; }
+            }
+            if from.count == 0 { return Ok(2); }
+            if crate::k_files::copied(s, from, path, true)? == 0 { return crate::shellapi::reason(s); }
+        } else {
+            // GENERIC_WRITE and CREATE_NEW.
+            let g = guest_text(s, path);
+            let h = crate::k_files::CreateFileW(s, g, 0x40000000, 0, 0, 1, 0x80, 0)?;
+            guest_free(s, g);
+            if h == 0xFFFFFFFFFFFFFFFF { return crate::shellapi::reason(s); }
+            crate::k_files::CloseHandle(s, h)?;
+        }
+    }
+    if bits & !0x90 != 0 { let g = guest_text(s, path); crate::k_files::SetFileAttributesW(s, g, bits & !0x10)?; guest_free(s, g); }
+    Ok(0)
+}
+/// Does a step: its HRESULT, and the path of what is there now.
+fn perform<S: Sys>(s: &S, p: u64, flags: u64) -> Result<(u64, Wide), Fault> {
+    let kind = peek(p + P_KIND);
+    let name = Wide { at: peek(p + P_NAME), count: peek(p + P_NAME + 8) };
+    let mut item = NOTHING;
+    if kind != NEW {
+        let Some(w) = crate::com::path_of_item(s, peek(p + P_ITEM))? else { return Ok((E_INVALIDARG, NOTHING)); };
+        item = crate::shellapi::plain(s, w);
+    }
+    let mut folder = item.first(most(item.after_last(92), 1) - 1);
+    if peek(p + P_FOLDER) != 0 {
+        let Some(w) = crate::com::path_of_item(s, peek(p + P_FOLDER))? else { return Ok((E_INVALIDARG, NOTHING)); };
+        folder = crate::shellapi::plain(s, w);
+    }
+    let last = item.from(item.after_last(92));
+    let mut target = join(s, folder, if name.count != 0 { name } else { last });
+    if kind == NEW {
+        if flags & FOF_RENAMEONCOLLISION != 0 && attributes(s, target)? != NONE { target = crate::shellapi::free_name(s, target, peek(p + P_ATTRIBUTES) & 0x10 != 0)?; }
+        let e = made_new(s, target, p)?;
+        return Ok((of_win32(e), if e == 0 { target } else { NOTHING }));
+    }
+    let there = attributes(s, item)?;
+    if there == NONE { return Ok((NO_FILE, NOTHING)); }
+    // A drive as a whole.
+    if last.count == 0 { return Ok((result(0x74), NOTHING)); }
+    if kind == DELETE {
+        let undo = if flags & (FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD) != 0 { FOF_ALLOWUNDO } else { 0 };
+        return Ok((result(crate::shellapi::delete_one(s, item, flags & 0xFFFF | undo)?), NOTHING));
+    }
+    if flags & FOFX_KEEPNEWERFILE != 0 && kind != RENAME && there & 0x10 == 0 && attributes(s, target)? != NONE && written(s, target)? >= written(s, item)? { return Ok((S_OK, NOTHING)); }
+    let mut renamed = Buffer::new(s);
+    let e = crate::shellapi::place_one(s, kind, flags & 0xFFFF, item, there & 0x10 != 0, target, &mut renamed)?;
+    if renamed.size != 0 { target = Wide { at: peek(renamed.at + 16), count: peek(renamed.at + 24) }; }
+    Ok((result(e), if e == 0 { target } else { NOTHING }))
+}
+/// Calls a method of a step's own sink and of all that were given with Advise: the first failure, if any.
+fn tell<S: Sys>(s: &S, o: u64, own: u64, method: u64, a: &[u64]) -> Answer {
+    if own != 0 { let r = invoke(s, own, method, a)?; if failed(r) { return Ok(r); } }
+    // One may take itself away while it is called.
+    let mut list = Buffer::new(s);
+    let mut k = peek(o + O_SINKS);
+    while k != 0 { list.u64(peek(k + 16)); k = peek(k); }
+    let n = list.size / 8;
+    let mut i = 0u64;
+    while i < n { add_ref(s, peek(list.at + 8 * i))?; i += 1; }
+    let mut answer = S_OK;
+    i = 0;
+    while i < n {
+        let sink = peek(list.at + 8 * i);
+        if !failed(answer) { answer = invoke(s, sink, method, a)?; }
+        release(s, sink)?;
+        i += 1;
+    }
+    Ok(if failed(answer) { answer } else { S_OK })
+}
+/// Does what is written down. A sink that answers with a failure ends it all. A step that fails is left out, as if somebody had been
+/// asked and had said "Skip", and GetAnyOperationsAborted tells, but with FOFX_EARLYFAILURE it is the end, and the answer.
+pub fn MastOperation_PerformOperations<S: Sys>(s: &S, o: u64) -> Answer {
+    let first = peek(o + O_FIRST);
+    poke(o + O_FIRST, 0);
+    poke(o + O_ABORTED, 0);
+    let flags = peek(o + O_FLAGS);
+    let mut total = 0u64;
+    let mut p = first;
+    while p != 0 { total += 1; p = peek(p); }
+    let mut answer = tell(s, o, 0, 3, &[])?;
+    let mut done = 0u64;
+    p = first;
+    while p != 0 && !failed(answer) {
+        let (kind, item, folder, sink) = (peek(p + P_KIND), peek(p + P_ITEM), peek(p + P_FOLDER), peek(p + P_SINK));
+        let (name, template) = (own_text(s, p + P_NAME), own_text(s, p + P_TEMPLATE));
+        // TSF_RENAME_EXIST 1 or OVERWRITE_EXIST 2, and for the Trash TSF_DELETE_RECYCLE_IF_POSSIBLE.
+        let how = if kind == DELETE { if flags & (FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD) != 0 { 0x80 } else { 0 } } else if flags & FOF_RENAMEONCOLLISION != 0 { 1 } else { 2 };
+        let before = match kind {
+            RENAME => tell(s, o, sink, 5, &[how, item, name])?,
+            MOVE => tell(s, o, sink, 7, &[how, item, folder, name])?,
+            COPY => tell(s, o, sink, 9, &[how, item, folder, name])?,
+            DELETE => tell(s, o, sink, 11, &[how, item])?,
+            _ => tell(s, o, sink, 13, &[how, folder, name])?,
+        };
+        let mut after = S_OK;
+        if !failed(before) {
+            let (r, path) = perform(s, p, flags)?;
+            let new = if path.count != 0 { crate::com::new_item(s, path) } else { 0 };
+            after = match kind {
+                RENAME => tell(s, o, sink, 6, &[how, item, name, r, new])?,
+                MOVE => tell(s, o, sink, 8, &[how, item, folder, name, r, new])?,
+                COPY => tell(s, o, sink, 10, &[how, item, folder, name, r, new])?,
+                DELETE => tell(s, o, sink, 12, &[how, item, r, new])?,
+                _ => tell(s, o, sink, 14, &[how, folder, name, template, peek(p + P_ATTRIBUTES), r, new])?,
+            };
+            release(s, new)?;
+            done += 1;
+            if failed(r) {
+                poke(o + O_ABORTED, 1);
+                if flags & (FOF_NOERRORUI | FOFX_EARLYFAILURE) == FOF_NOERRORUI | FOFX_EARLYFAILURE { answer = r; }
+            }
+            if !failed(after) { tell(s, o, 0, 15, &[total, done])?; }
+        }
+        guest_free(s, name);
+        guest_free(s, template);
+        if failed(before) || failed(after) { poke(o + O_ABORTED, 1); if !failed(answer) { answer = if failed(before) { before } else { after }; } }
+        p = peek(p);
+    }
+    drop_steps(s, first)?;
+    tell(s, o, 0, 4, &[answer])?;
+    Ok(answer)
+}
+/// A text of a step's in the program's memory, or 0 for none.
+fn own_text<S: Sys>(s: &S, at: u64) -> u64 { if peek(at) == 0 { 0 } else { guest_text(s, Wide { at: peek(at), count: peek(at + 8) }) } }
+pub fn MastOperation_GetAnyOperationsAborted<S: Sys>(s: &S, o: u64, to: u64) -> Answer { put32(s, to, peek(o + O_ABORTED)) }
+
+// A collection of objects: where the list is, how many are in it, and how many fit.
+
+const L_LIST: u64 = 16;
+const L_COUNT: u64 = 24;
+const L_ROOM: u64 = 32;
+const L_SIZE: u64 = 40;
+pub const LIST_METHODS: [&[u8]; 6] = [
+    b"MastCollection_GetCount", b"MastCollection_GetAt", b"MastCollection_AddObject", b"MastCollection_AddFromArray", b"MastCollection_RemoveObjectAt", b"MastCollection_Clear",
+];
+fn clear<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
+    let (list, n) = (peek(o + L_LIST), peek(o + L_COUNT));
+    poke(o + L_LIST, 0); poke(o + L_COUNT, 0); poke(o + L_ROOM, 0);
+    let mut i = 0u64;
+    while i < n { release(s, peek(list + 8 * i))?; i += 1; }
+    if list != 0 { give_back(list); }
+    Ok(())
+}
+pub fn MastCollection_GetCount<S: Sys>(s: &S, o: u64, to: u64) -> Answer { put32(s, to, peek(o + L_COUNT)) }
+pub fn MastCollection_GetAt<S: Sys>(s: &S, o: u64, i: u64, iid: u64, to: u64) -> Answer {
+    if iid == 0 || to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let i = i & 0xFFFFFFFF;
+    if i >= peek(o + L_COUNT) { return Ok(E_INVALIDARG); }
+    query_at(s, peek(peek(o + L_LIST) + 8 * i), iid, to)
+}
+pub fn MastCollection_AddObject<S: Sys>(s: &S, o: u64, object: u64) -> Answer {
+    if object == 0 { return Ok(E_INVALIDARG); }
+    add_ref(s, object)?;
+    let (list, n) = (peek(o + L_LIST), peek(o + L_COUNT));
+    if n == peek(o + L_ROOM) {
+        let more = keep(8 * (2 * n + 8));
+        if list != 0 { copy(more, list, 8 * n); give_back(list); }
+        poke(o + L_LIST, more);
+        poke(o + L_ROOM, 2 * n + 8);
+    }
+    poke(peek(o + L_LIST) + 8 * n, object);
+    poke(o + L_COUNT, n + 1);
+    Ok(S_OK)
+}
+pub fn MastCollection_AddFromArray<S: Sys>(s: &S, o: u64, from: u64) -> Answer {
+    if from == 0 { return Ok(E_INVALIDARG); }
+    let r = room(s, 24);
+    if r == 0 { return Ok(E_OUTOFMEMORY); }
+    s.w32(r, 0)?;
+    put_guid(s, r + 8, IUNKNOWN)?;
+    let mut done = invoke(s, from, 3, &[r])?;
+    let n = s.r32(r)?;
+    let mut i = 0u64;
+    while i < n && !failed(done) {
+        s.w64(r, 0)?;
+        done = invoke(s, from, 4, &[i, r + 8, r])?;
+        let p = word(s, r)?;
+        if !failed(done) && p != 0 { MastCollection_AddObject(s, o, p)?; release(s, p)?; }
+        i += 1;
+    }
+    free(s, r);
+    Ok(done)
+}
+pub fn MastCollection_RemoveObjectAt<S: Sys>(s: &S, o: u64, i: u64) -> Answer {
+    let (list, n, i) = (peek(o + L_LIST), peek(o + L_COUNT), i & 0xFFFFFFFF);
+    if i >= n { return Ok(E_INVALIDARG); }
+    let p = peek(list + 8 * i);
+    let mut k = i;
+    while k + 1 < n { poke(list + 8 * k, peek(list + 8 * k + 8)); k += 1; }
+    poke(o + L_COUNT, n - 1);
+    release(s, p)?;
+    Ok(S_OK)
+}
+pub fn MastCollection_Clear<S: Sys>(s: &S, o: u64) -> Answer { clear(s, o)?; Ok(S_OK) }
+
+// Jump lists. Partial: the Dock has no place for them, so a program's list is taken and shown nowhere.
+
+pub const JUMPS_METHODS: [&[u8]; 9] = [
+    b"MastJumps_SetAppID", b"MastJumps_BeginList", b"MastJumps_AppendCategory", b"MastJumps_AppendKnownCategory", b"MastJumps_AddUserTasks",
+    b"MastJumps_CommitList", b"MastJumps_GetRemovedDestinations", b"MastJumps_DeleteList", b"MastJumps_AbortList",
+];
+pub const JUMPS_CLEAR_METHODS: [&[u8]; 3] = [b"MastJumps_SetAppID", b"MastJumps_RemoveDestination", b"MastJumps_RemoveAllDestinations"];
+pub const DOCUMENTS_METHODS: [&[u8]; 2] = [b"MastJumps_SetAppID", b"MastJumps_GetList"];
+pub fn MastJumps_SetAppID<S: Sys>(_s: &S, _o: u64, id: u64) -> Answer { Ok(if id == 0 { E_INVALIDARG } else { S_OK }) }
+/// Ten places, which is what Windows says if nobody changed it, and nothing that the user took out.
+pub fn MastJumps_BeginList<S: Sys>(s: &S, o: u64, slots: u64, iid: u64, to: u64) -> Answer {
+    let r = MastJumps_GetRemovedDestinations(s, o, iid, to)?;
+    if slots != 0 && !failed(r) { s.w32(slots, 10)?; }
+    Ok(r)
+}
+pub fn MastJumps_GetRemovedDestinations<S: Sys>(s: &S, _o: u64, iid: u64, to: u64) -> Answer {
+    if iid == 0 || to == 0 { return Ok(E_POINTER); }
+    asked(s, new(s, SHELL_LIST, L_SIZE), iid, to)
+}
+pub fn MastJumps_AppendCategory<S: Sys>(_s: &S, _o: u64, name: u64, items: u64) -> Answer { Ok(if name == 0 || items == 0 { E_INVALIDARG } else { S_OK }) }
+/// KDC_FREQUENT 1 and KDC_RECENT 2.
+pub fn MastJumps_AppendKnownCategory<S: Sys>(_s: &S, _o: u64, kind: u64) -> Answer { let kind = kind & 0xFFFFFFFF; Ok(if kind == 1 || kind == 2 { S_OK } else { E_INVALIDARG }) }
+pub fn MastJumps_AddUserTasks<S: Sys>(_s: &S, _o: u64, items: u64) -> Answer { Ok(if items == 0 { E_INVALIDARG } else { S_OK }) }
+pub fn MastJumps_CommitList<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+pub fn MastJumps_DeleteList<S: Sys>(_s: &S, _o: u64, _id: u64) -> Answer { Ok(S_OK) }
+pub fn MastJumps_AbortList<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+pub fn MastJumps_RemoveDestination<S: Sys>(_s: &S, _o: u64, item: u64) -> Answer { Ok(if item == 0 { E_INVALIDARG } else { NOT_FOUND }) }
+pub fn MastJumps_RemoveAllDestinations<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+/// The documents that were used last or most: none is known.
+pub fn MastJumps_GetList<S: Sys>(s: &S, o: u64, _kind: u64, _most: u64, iid: u64, to: u64) -> Answer { MastJumps_GetRemovedDestinations(s, o, iid, to) }
+
+// Pictures of what is dragged. Partial: the Mac shows its own, so the program's is taken and not shown.
+
+pub const DRAG_PART: u64 = 16;
+pub const DROP_METHODS: [&[u8]; 5] = [b"MastDropPicture_DragEnter", b"MastDropPicture_DragLeave", b"MastDropPicture_DragOver", b"MastDropPicture_Drop", b"MastDropPicture_Show"];
+pub const DRAG_METHODS: [&[u8]; 3] = [b"MastDragPicture_InitializeFromBitmap", b"MastDragPicture_InitializeFromWindow", b"MastDragPicture_SetFlags"];
+pub fn MastDropPicture_DragEnter<S: Sys>(_s: &S, _o: u64, _window: u64, _data: u64, _point: u64, _effect: u64) -> Answer { Ok(S_OK) }
+pub fn MastDropPicture_DragLeave<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+pub fn MastDropPicture_DragOver<S: Sys>(_s: &S, _o: u64, _point: u64, _effect: u64) -> Answer { Ok(S_OK) }
+pub fn MastDropPicture_Drop<S: Sys>(_s: &S, _o: u64, _data: u64, _point: u64, _effect: u64) -> Answer { Ok(S_OK) }
+pub fn MastDropPicture_Show<S: Sys>(_s: &S, _o: u64, _show: u64) -> Answer { Ok(S_OK) }
+/// SHDRAGIMAGE: the size, the pointer's place, the bitmap at 16 and a colour. The bitmap is the helper's from now on.
+pub fn MastDragPicture_InitializeFromBitmap<S: Sys>(s: &S, _o: u64, picture: u64, data: u64) -> Answer {
+    if picture == 0 || data == 0 { return Ok(E_INVALIDARG); }
+    let bitmap = handle_at(s, picture + 16)?;
+    if bitmap == 0 { return Ok(E_INVALIDARG); }
+    crate::gdi::DeleteObject(s, bitmap)?;
+    Ok(S_OK)
+}
+pub fn MastDragPicture_InitializeFromWindow<S: Sys>(_s: &S, _o: u64, _window: u64, _point: u64, data: u64) -> Answer { Ok(if data == 0 { E_INVALIDARG } else { S_OK }) }
+pub fn MastDragPicture_SetFlags<S: Sys>(_s: &S, _o: u64, _flags: u64) -> Answer { Ok(S_OK) }
+
+// IProgressDialog. Partial: there is no window, so nobody can press its button.
+
+pub const PROGRESS_METHODS: [&[u8]; 10] = [
+    b"MastProgress_StartProgressDialog", b"MastProgress_StopProgressDialog", b"MastProgress_SetTitle", b"MastProgress_SetAnimation", b"MastProgress_HasUserCancelled",
+    b"MastProgress_SetProgress", b"MastProgress_SetProgress64", b"MastProgress_SetLine", b"MastProgress_SetCancelMsg", b"MastProgress_Timer",
+];
+pub fn MastProgress_StartProgressDialog<S: Sys>(_s: &S, _o: u64, _window: u64, _modeless: u64, _flags: u64, _reserved: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_StopProgressDialog<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_SetTitle<S: Sys>(_s: &S, _o: u64, _text: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_SetAnimation<S: Sys>(_s: &S, _o: u64, _module: u64, _id: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_HasUserCancelled<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(0) }
+pub fn MastProgress_SetProgress<S: Sys>(_s: &S, _o: u64, _done: u64, _all: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_SetProgress64<S: Sys>(_s: &S, _o: u64, _done: u64, _all: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_SetLine<S: Sys>(_s: &S, _o: u64, line: u64, _text: u64, _short: u64, _reserved: u64) -> Answer { let n = line & 0xFFFFFFFF; Ok(if n >= 1 && n <= 3 { S_OK } else { E_INVALIDARG }) }
+pub fn MastProgress_SetCancelMsg<S: Sys>(_s: &S, _o: u64, _text: u64, _reserved: u64) -> Answer { Ok(S_OK) }
+pub fn MastProgress_Timer<S: Sys>(_s: &S, _o: u64, _action: u64, _reserved: u64) -> Answer { Ok(S_OK) }
+
+// Which program is the default one for a kind of file or link, by what programs registered.
+
+pub const DEFAULTS_METHODS: [&[u8]; 6] = [
+    b"MastDefaults_QueryCurrentDefault", b"MastDefaults_QueryAppIsDefault", b"MastDefaults_QueryAppIsDefaultAll", b"MastDefaults_SetAppAsDefault",
+    b"MastDefaults_SetAppAsDefaultAll", b"MastDefaults_ClearUserAssociations",
+];
+/// AT_FILEEXTENSION 0 and AT_URLPROTOCOL 1. Partial: not the default mail program and the like, nor of MIME types; and the levels are one.
+pub fn MastDefaults_QueryCurrentDefault<S: Sys>(s: &S, _o: u64, what: u64, kind: u64, _level: u64, to: u64) -> Answer {
+    if what == 0 || to == 0 { return Ok(E_INVALIDARG); }
+    s.w64(to, 0)?;
+    let w = s.wide(what)?;
+    let class = match kind & 0xFFFFFFFF { 0 => crate::assoc::class_of(s, w), 1 => crate::assoc::link_class(s, w), _ => NOTHING };
+    // An extension that nobody registered is its own class.
+    if class.count == 0 || class.get(0) == 46 { return Ok(NO_ASSOCIATION); }
+    let at = task_text(s, class);
+    s.w64(to, at)?;
+    Ok(if at == 0 { E_OUTOFMEMORY } else { S_OK })
+}
+/// By what the program says that it can open: RegisteredApplications names a key, whose FileAssociations and URLAssociations have a class for
+/// each extension and scheme.
+pub fn MastDefaults_QueryAppIsDefault<S: Sys>(s: &S, _o: u64, what: u64, kind: u64, _level: u64, app: u64, to: u64) -> Answer {
+    if what == 0 || app == 0 || to == 0 { return Ok(E_INVALIDARG); }
+    s.w32(to, 0)?;
+    let (w, app) = (s.wide(what)?, s.wide(app)?);
+    let kind = kind & 0xFFFFFFFF;
+    if kind > 1 { return Ok(NO_ASSOCIATION); }
+    let now = if kind == 0 { crate::assoc::class_of(s, w) } else { crate::assoc::link_class(s, w) };
+    let own = crate::assoc::class_of_app(s, app, w, kind == 1);
+    put32(s, to, if own.count != 0 && crate::text::same(now, own) { 1 } else { 0 })
+}
+pub fn MastDefaults_QueryAppIsDefaultAll<S: Sys>(s: &S, _o: u64, _level: u64, app: u64, to: u64) -> Answer { if app == 0 { return Ok(E_INVALIDARG); } put32(s, to, 0) }
+/// Windows 8 and later leave the choice to the user, and so does Mast.
+pub fn MastDefaults_SetAppAsDefault<S: Sys>(_s: &S, _o: u64, _app: u64, _what: u64, _kind: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastDefaults_SetAppAsDefaultAll<S: Sys>(_s: &S, _o: u64, _app: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastDefaults_ClearUserAssociations<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(E_NOTIMPL) }
+
+// Virtual desktops. There is one for the program, whatever the Mac's spaces are, with an identifier of Mast's own.
+
+const DESKTOP: (u64, u64) = (0x4B1C9D0E6D617374, 0x01736B736544A1B3);
+pub const DESKTOPS_METHODS: [&[u8]; 3] = [b"MastDesktops_IsWindowOnCurrentVirtualDesktop", b"MastDesktops_GetWindowDesktopId", b"MastDesktops_MoveWindowToDesktop"];
+fn is_window<S: Sys>(s: &S, h: u64) -> Result<bool, Fault> { Ok(crate::window::IsWindow(s, h)? != 0) }
+pub fn MastDesktops_IsWindowOnCurrentVirtualDesktop<S: Sys>(s: &S, _o: u64, window: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w32(to, 0)?;
+    if is_window(s, window)? { put32(s, to, 1) } else { Ok(NO_WINDOW) }
+}
+pub fn MastDesktops_GetWindowDesktopId<S: Sys>(s: &S, _o: u64, window: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let there = is_window(s, window)?;
+    put_guid(s, to, if there { DESKTOP } else { NO_ID })?;
+    Ok(if there { S_OK } else { NO_WINDOW })
+}
+pub fn MastDesktops_MoveWindowToDesktop<S: Sys>(s: &S, _o: u64, window: u64, desktop: u64) -> Answer {
+    if desktop == 0 { return Ok(E_POINTER); }
+    if !is_window(s, window)? { return Ok(NO_WINDOW); }
+    Ok(if guid(s, desktop)? == DESKTOP { S_OK } else { NOT_FOUND })
+}

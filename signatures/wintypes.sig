@@ -6,7 +6,7 @@ module winclasses
 DllGetActivationFactory i32(ptr,ptr) implemented https://learn.microsoft.com/en-us/previous-versions/br205771(v=vs.85)
 DllCanUnloadNow i32() implemented https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow
 
-# The methods of Mast's own objects: the one at each place of a vtable, of every class. For 64-bit programs only.
+# The methods of Mast's own objects: the one at each place of a vtable, of every class. Those of 32-bit programs are in runtime/src/winthin.rt.
 same ole32.dll MastObject_QueryInterface MastObject_AddRef MastObject_Release
 MastRt_3 i32(ptr,ptr,ptr,ptr,ptr,ptr,ptr,ptr) implemented -
 MastRt_4 i32(ptr,ptr,ptr,ptr,ptr,ptr,ptr,ptr) implemented -
@@ -61,3 +61,6 @@ MastRtNetwork u32(ptr) implemented -
 module winqueue
 MastRtQueue u32(ptr) implemented -
 MastRtQueueProc i64(handle,u32,u64,i64) implemented -
+
+module wintoast
+MastRtToast u32(ptr) implemented -

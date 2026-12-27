@@ -1233,7 +1233,7 @@ fn remove<S: Sys>(s: &S, args: Wide, std: [u64; 3], folder: bool) -> Result<(), 
         let typed = unquoted(a);
         let name = crate::path::full(s, typed);
         if folder {
-            let ok = if deep { crate::shellapi::remove_all(s, name).unwrap_or(false) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 };
+            let ok = if deep { crate::shellapi::remove_all(s, name, true).unwrap_or(false) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 };
             if !ok { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); return Err(1); }
             continue;
         }

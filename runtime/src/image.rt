@@ -85,25 +85,54 @@ fn resource_bytes<S: Sys>(s: &S, file: u64, h: &Headers, start: Bytes, kind: u64
 }
 /// The program's icon for the Mac: the bytes of the image (PNG, or a DIB as in a .ico) of its first icon group
 /// nearest 256 pixels wide, with the largest depth, in the runtime's memory; or (0, 0).
-pub fn icon_bytes<S: Sys>(s: &S, file: u64) -> (u64, u64) {
-    let (h, b) = match pe::read_headers(s, file) { Ok(r) => r, Err(_) => return (0, 0) };
+pub fn icon_bytes<S: Sys>(s: &S, file: u64) -> (u64, u64) { let (at, size, _) = icon_in(s, file, 0, 0); (at, size) }
+/// Where a program's groups of icons are in the resources: the table, and the root. None if the file is no program or DLL, or it has none.
+fn icon_groups<S: Sys>(s: &S, file: u64, h: &Headers, start: Bytes) -> Option<(u64, u64)> {
+    let (resources, size) = directory_of(h, start, pe::RESOURCES);
+    if resources == 0 || size < 16 { return None; }
+    let root = place(h, start, resources)?;
+    let e = entry(s, file, root, Some(14))?;
+    Some((root + (e & 0x7FFFFFFF), root))
+}
+/// How many groups of icons a program or DLL has; None if the file is neither.
+pub fn icon_count<S: Sys>(s: &S, file: u64) -> Option<u64> {
+    let (h, b) = match pe::read_headers(s, file) { Ok(r) => r, Err(_) => return None };
+    let Some((table, _)) = icon_groups(s, file, &h, Bytes { at: b, size: h.headers }) else { return Some(0); };
+    let head = fetch(s, file, table, 16);
+    Some(head.u16(12) + head.u16(14))
+}
+/// The image of one of its groups that best fits a size, or for 0 the largest up to 256: the group by its place from 0, or if that is below 0
+/// the one with that identifier. Its bytes and the image's own identifier; zeros if there is none.
+pub fn icon_in<S: Sys>(s: &S, file: u64, which: i64, want: u64) -> (u64, u64, u64) {
+    let (h, b) = match pe::read_headers(s, file) { Ok(r) => r, Err(_) => return (0, 0, 0) };
     let start = Bytes { at: b, size: h.headers };
-    let group = resource_bytes(s, file, &h, start, 14, None);
+    let Some((table, root)) = icon_groups(s, file, &h, start) else { return (0, 0, 0); };
+    let found = if which < 0 { entry(s, file, table, Some((-which) as u64)) } else {
+        let head = fetch(s, file, table, 16);
+        if which as u64 >= head.u16(12) + head.u16(14) { None } else { let e = fetch(s, file, table + 16 + 8 * which as u64, 8); if e.size == 8 { Some(e.u32(4)) } else { None } }
+    };
+    let Some(languages) = found else { return (0, 0, 0); };
+    let Some(leaf) = entry(s, file, root + (languages & 0x7FFFFFFF), None) else { return (0, 0, 0); };
+    let data = fetch(s, file, root + (leaf & 0x7FFFFFFF), 16);
+    let Some(from) = place(&h, start, data.u32(0)) else { return (0, 0, 0); };
+    let group = fetch(s, file, from, least(data.u32(4), 0x10000));
     let count = group.u16(4);
-    if count == 0 { return (0, 0); }
+    if count == 0 { return (0, 0, 0); }
     let mut best = 0u64;
     let mut score = 0u64;
     let mut i = 0u64;
-    while i < count {
+    while i < count && 6 + 14 * i < group.size {
         let e = 6 + 14 * i;
         let w = if group.u8(e) == 0 { 256 } else { group.u8(e) };
-        let mine = (if w > 256 { 0 } else { w }) * 64 + least(group.u16(e + 6), 63);
+        // The smallest that is large enough, as it is made smaller afterwards, or else the largest.
+        let near = if want == 0 || w < want { w } else { 1024 - (w - want) };
+        let mine = near * 64 + least(group.u16(e + 6), 63);
         if mine > score { score = mine; best = i; }
         i += 1;
     }
     let id = group.u16(6 + 14 * best + 12);
     let image = resource_bytes(s, file, &h, start, 3, Some(id));
-    (image.at, image.size)
+    (image.at, image.size, id)
 }
 const GAME_LIBRARIES: [&[u8]; 19] = [
     b"d3d8.dll", b"d3d9.dll", b"d3d10.dll", b"d3d10_1.dll", b"d3d11.dll", b"d3d12.dll", b"dxgi.dll", b"ddraw.dll",

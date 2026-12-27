@@ -30,7 +30,7 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**B**](docs/provenance/b.md) | 139 | 0 | 69 | 30 | 40 | 3 |
 | [**C**](docs/provenance/c.md) | 953 | 0 | 614 | 201 | 138 | 47 |
 | [**D**](docs/provenance/d.md) | 502 | 0 | 279 | 99 | 124 | 5 |
-| [**E**](docs/provenance/e.md) | 246 | 0 | 177 | 45 | 24 | 11 |
+| [**E**](docs/provenance/e.md) | 247 | 0 | 181 | 42 | 24 | 11 |
 | [**F**](docs/provenance/f.md) | 239 | 0 | 136 | 42 | 61 | 48 |
 | [**G**](docs/provenance/g.md) | 997 | 0 | 726 | 137 | 134 | 77 |
 | [**H**](docs/provenance/h.md) | 35 | 2 | 12 | 12 | 9 | 7 |
@@ -38,13 +38,13 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**J**](docs/provenance/j.md) | 12 | 0 | 3 | 4 | 5 | 0 |
 | [**K**](docs/provenance/k.md) | 33 | 0 | 15 | 11 | 7 | 0 |
 | [**L**](docs/provenance/l.md) | 415 | 0 | 106 | 61 | 248 | 27 |
-| [**M**](docs/provenance/m.md) | 1,694 | 0 | 1,425 | 228 | 41 | 18 |
+| [**M**](docs/provenance/m.md) | 1,822 | 0 | 1,492 | 289 | 41 | 18 |
 | [**N**](docs/provenance/n.md) | 374 | 2 | 110 | 78 | 184 | 16 |
 | [**O**](docs/provenance/o.md) | 177 | 0 | 86 | 36 | 55 | 3 |
 | [**P**](docs/provenance/p.md) | 567 | 0 | 316 | 67 | 184 | 4 |
 | [**Q**](docs/provenance/q.md) | 64 | 0 | 34 | 13 | 17 | 3 |
 | [**R**](docs/provenance/r.md) | 591 | 0 | 431 | 105 | 55 | 54 |
-| [**S**](docs/provenance/s.md) | 1,303 | 0 | 721 | 222 | 360 | 57 |
+| [**S**](docs/provenance/s.md) | 1,303 | 0 | 722 | 222 | 359 | 57 |
 | [**T**](docs/provenance/t.md) | 112 | 0 | 75 | 15 | 22 | 15 |
 | [**U**](docs/provenance/u.md) | 125 | 0 | 90 | 17 | 18 | 2 |
 | [**V**](docs/provenance/v.md) | 409 | 0 | 370 | 37 | 2 | 6 |
@@ -53,7 +53,7 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**Y**](docs/provenance/y.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Z**](docs/provenance/z.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Other**](docs/provenance/other.md) | 853 | 1 | 502 | 350 | 0 | 96 |
-| **All** | **11,022** | **14** | **6,920** | **1,945** | **2,143** | **573** |
+| **All** | **11,151** | **14** | **6,992** | **2,003** | **2,142** | **573** |
 
 <!-- rows end -->
 

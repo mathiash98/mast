@@ -637,6 +637,64 @@ fn from_file<S: Sys>(s: &S, data: u64, size: u64, kind: u64, want: u64, section:
     give_back(pixels);
     b
 }
+/// Why a file gives no icon: it has none with that number, it is of another kind, or it isn't there.
+pub const NO_ICON: u64 = 0;
+pub const NO_ICON_FILE: u64 = 1;
+pub const NO_FILE: u64 = 2;
+/// A program, DLL, .ico, .cur or .ani file opened, and how many icons it has.
+fn open_icons<S: Sys>(s: &S, path: Wide) -> Result<(u64, bool, u64), u64> {
+    let Some(mac) = crate::grants::mac_of(s, crate::path::full(s, path)) else { return Err(NO_FILE); };
+    let file = match s.open_granted(mac, O_READ) { Ok(f) => f, Err(_) => return Err(NO_FILE) };
+    if let Some(n) = crate::image::icon_count(s, file) { return Ok((file, true, n)); }
+    let head = scratch(s, 16);
+    fill(head, 0, 16);
+    let read = match s.read(file, head, 12, Some(0)) { Ok(n) => n, Err(_) => 0 };
+    if (read >= 6 && peek16(head) == 0 && (peek16(head + 2) == 1 || peek16(head + 2) == 2) && peek16(head + 4) != 0) || is_animated(head, read) { return Ok((file, false, 1)); }
+    s.close(file);
+    Err(NO_ICON_FILE)
+}
+pub fn count_in_file<S: Sys>(s: &S, path: Wide) -> Result<u64, u64> { let (file, _, n) = open_icons(s, path)?; s.close(file); Ok(n) }
+/// A new icon from a file, by its place from 0 or below that by its identifier, in a size, or for 0 the largest that there is. With the number of the image
+/// that it was made from, which such files as .ico don't have: 0xFFFFFFFF.
+pub fn from_icon_file<S: Sys>(s: &S, path: Wide, which: i64, want: u64) -> Result<(u64, u64), u64> {
+    let (file, program, _) = open_icons(s, path)?;
+    let mut id = 0xFFFFFFFFu64;
+    let mut o = 0u64;
+    if program {
+        let (data, size, number) = crate::image::icon_in(s, file, which, want);
+        id = number;
+        if size != 0 { o = from_image(s, data, size, KIND_ICON, 0, 0); }
+    } else if which == 0 {
+        let size = match s.stat_open(file) { Ok(st) => st.size, Err(_) => 0 };
+        if size != 0 && size <= 16 << 20 {
+            let data = keep(size + 8);
+            fill(data + size, 0, 8);
+            let read = match s.read(file, data, size, Some(0)) { Ok(n) => n, Err(_) => 0 };
+            // The smallest that is large enough, or else the largest.
+            let mut best = 0u64;
+            let mut i = 0u64;
+            while !is_animated(data, size) && i < peek16(data + 4) && 22 + 16 * i <= size {
+                let e = peek8(data + 6 + 16 * i);
+                let w = if e == 0 { 256 } else { e };
+                if best == 0 || (if want == 0 || best < want { w > best } else { w >= want && w < best }) { best = w; }
+                i += 1;
+            }
+            if read == size { o = if is_animated(data, size) { animated(s, data, size, best) } else { from_directory(s, data, size, best) }; }
+            give_back(data);
+        }
+    }
+    s.close(file);
+    if o == 0 { return Err(NO_ICON); }
+    let (w, h) = (peek(o + I_WIDTH), peek(o + I_HEIGHT));
+    if want != 0 && peek(o + I_STEPS) == 0 && (w != want || h != want) {
+        let pixels = keep(4 * want * want);
+        crate::imagelist::scale_into(pixels, want as i64, want as i64, peek(o + I_PIXELS), w as i64, h as i64);
+        give_back(peek(o + I_PIXELS));
+        poke(o + I_PIXELS, pixels); poke(o + I_WIDTH, want); poke(o + I_HEIGHT, want);
+    }
+    if peek(o + I_KIND) == KIND_ICON { poke(o + I_HOT_X, peek(o + I_WIDTH) / 2); poke(o + I_HOT_Y, peek(o + I_HEIGHT) / 2); }
+    Ok((insert(s, o), id))
+}
 /// A bitmap of 32 bits made from pixels.
 fn pixels_bitmap<S: Sys>(s: &S, pixels: u64, w: u64, h: u64) -> u64 {
     let b = gdi::CreateBitmap(s, w, h, 1, 32, 0).unwrap_or(0);

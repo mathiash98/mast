@@ -19,10 +19,10 @@ const MACHINE: u64 = 0x80000002;
 const NO_ASSOCIATION: u64 = 0x80070483;
 
 /// A text of the registry's, with its %VARIABLES% in place, or nothing.
-fn value<S: Sys>(s: &S, root: u64, path: Wide, name: &[u8]) -> Wide {
+fn value<S: Sys>(s: &S, root: u64, path: Wide, name: &[u8]) -> Wide { named_value(s, root, path, ascii(s, name)) }
+fn named_value<S: Sys>(s: &S, root: u64, path: Wide, name: Wide) -> Wide {
     let Ok(base) = node(s, root, path, 0) else { return NOTHING; };
     let Ok(k) = crate::registry::open(s, base, path) else { return NOTHING; };
-    let name = ascii(s, name);
     let Ok(v) = crate::registry::get(k, name) else { return NOTHING; };
     let kind = peek(v + crate::registry::KIND);
     if kind != 1 && kind != 2 { return NOTHING; }
@@ -94,6 +94,29 @@ pub fn command<S: Sys>(s: &S, what: Wide, verb: Wide) -> Option<Wide> {
     if k == None && what.count != 0 && what.get(0) == 46 { k = verb_of(s, what, verb); }
     let c = value(s, CLASSES, joined(s, &[k?, ascii(s, b"command")]), b"");
     if c.count == 0 { None } else { Some(c) }
+}
+/// The class of a link's scheme: what the user chose, or the scheme itself, if it says that it is one. Nothing for others.
+pub fn link_class<S: Sys>(s: &S, scheme: Wide) -> Wide {
+    let mut b = Buffer::new(s);
+    b.ascii(b"Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\");
+    b.wide(scheme);
+    b.ascii(b"\\UserChoice");
+    let chosen = value(s, USER, b.done(), b"ProgId");
+    if chosen.count != 0 && has(s, chosen) { return chosen; }
+    let Ok(base) = node(s, CLASSES, scheme, 0) else { return NOTHING; };
+    let Ok(k) = crate::registry::open(s, base, scheme) else { return NOTHING; };
+    if crate::registry::get(k, ascii(s, b"URL Protocol")).is_err() { NOTHING } else { scheme }
+}
+/// The class that a program says it has for an extension or a scheme: RegisteredApplications names the key of what it can do.
+pub fn class_of_app<S: Sys>(s: &S, app: Wide, what: Wide, link: bool) -> Wide {
+    let list = ascii(s, b"Software\\RegisteredApplications");
+    for root in [USER, MACHINE].iter() {
+        let place = named_value(s, *root, list, app);
+        if place.count == 0 { continue; }
+        let class = named_value(s, *root, joined(s, &[place, ascii(s, if link { &b"URLAssociations"[..] } else { &b"FileAssociations"[..] })]), what);
+        if class.count != 0 { return class; }
+    }
+    NOTHING
 }
 /// The command of a link's scheme, which has to say `URL Protocol`. The Mac's own programs keep the web and mail.
 pub fn link_command<S: Sys>(s: &S, link: Wide) -> Option<Wide> {

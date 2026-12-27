@@ -10,8 +10,7 @@
 //! method at place 3 and so on. Such a function sees by the vtable where the object starts, there which type it is, and so
 //! which interface was called. So a list of anything is one type, and what it is of only says the identifiers.
 //!
-//! A 32-bit program finds no class here: a method takes its own arguments off the stack there, and one function for a place can't
-//! know how many.
+//! A 32-bit program's calls come here by `winthin`: a method takes its own arguments off the stack there.
 
 use crate::comobj::*;
 use crate::effects::*;
@@ -27,8 +26,10 @@ const ILLEGAL_DELEGATE: u64 = 0x80000018;
 pub const TYPE: u64 = 16;
 pub const KIND: u64 = 0x50;
 pub const OWN: u64 = 0x58;
-/// The most interfaces of one type.
+/// The most interfaces of one type. No type has them all, and the last one's place in the object is the weak reference to it, if
+/// anybody asked for one.
 const MOST: u64 = 8;
+const WEAK: u64 = 0x48;
 /// Where the vtables' block has the starts of this DLL's threads.
 pub const STARTS: u64 = ROOM * MOST;
 
@@ -77,11 +78,44 @@ pub const T_QUEUE: u64 = 42;
 pub const T_QUEUE_CONTROLLER: u64 = 43;
 pub const T_TIMER: u64 = 44;
 pub const T_SHUTDOWN: u64 = 45;
+/// A weak reference to an object.
+pub const T_WEAK: u64 = 46;
+pub const T_XML_DOCUMENT: u64 = 47;
+pub const T_XML_ELEMENT: u64 = 48;
+pub const T_XML_ATTRIBUTE: u64 = 49;
+pub const T_XML_TEXT: u64 = 50;
+pub const T_XML_CDATA: u64 = 51;
+pub const T_XML_COMMENT: u64 = 52;
+pub const T_XML_PI: u64 = 53;
+pub const T_XML_DOCTYPE: u64 = 54;
+pub const T_XML_FRAGMENT: u64 = 55;
+pub const T_XML_LIST: u64 = 56;
+pub const T_XML_MAP: u64 = 57;
+pub const T_NOTIFIER: u64 = 58;
+pub const T_TOAST: u64 = 59;
+pub const T_TOAST_USER: u64 = 60;
+pub const T_HISTORY: u64 = 61;
+pub const T_ACTIVATED: u64 = 62;
+pub const T_DISMISSED: u64 = 63;
+pub const T_SOUND_DEFAULT: u64 = 64;
+pub const T_SOUND_WATCH: u64 = 65;
+pub const T_ACCESS: u64 = 66;
+pub const T_VIEW_SETTINGS: u64 = 67;
+pub const T_PANE: u64 = 68;
 /// The factory of a class has this and its place in `RT_CLASSES` as its type.
-const T_FACTORY: u64 = 64;
+const T_FACTORY: u64 = 128;
 
-/// The interfaces of a type, the default one first.
+/// The interfaces of a type, the default one first, and IWeakReferenceSource at the end. The factories last as long as the process,
+/// so nobody needs a weak reference to one.
 fn parts(t: u64) -> [u64; 8] {
+    let mut p = own_parts(t);
+    if t >= T_FACTORY || t == T_WEAK || t == T_SOUND_WATCH { return p; }
+    let mut k = 0usize;
+    while p[k] != 0 { k += 1; }
+    p[k] = I_WEAK_SOURCE;
+    p
+}
+fn own_parts(t: u64) -> [u64; 8] {
     if t >= T_FACTORY { let c = RT_CLASSES[(t - T_FACTORY) as usize]; return [I_FACTORY, c.1, c.2, c.3, 0, 0, 0, 0]; }
     match t {
         T_VIEW => [I_VIEW, I_ITERABLE, 0, 0, 0, 0, 0, 0],
@@ -128,12 +162,35 @@ fn parts(t: u64) -> [u64; 8] {
         T_QUEUE_CONTROLLER => [I_QUEUE_CONTROLLER, 0, 0, 0, 0, 0, 0, 0],
         T_TIMER => [I_TIMER, 0, 0, 0, 0, 0, 0, 0],
         T_SHUTDOWN => [I_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0],
+        T_WEAK => [I_WEAK, 0, 0, 0, 0, 0, 0, 0],
+        T_XML_DOCUMENT => [I_XML_DOCUMENT, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, I_XML_IO, 0, 0, 0],
+        T_XML_ELEMENT => [I_XML_ELEMENT, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0, 0],
+        T_XML_ATTRIBUTE => [I_XML_ATTRIBUTE, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0, 0],
+        T_XML_TEXT => [I_XML_TEXT, I_XML_CHARACTERS, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0],
+        T_XML_CDATA => [I_XML_CDATA, I_XML_TEXT, I_XML_CHARACTERS, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0],
+        T_XML_COMMENT => [I_XML_COMMENT, I_XML_CHARACTERS, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0],
+        T_XML_PI => [I_XML_PI, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0, 0],
+        T_XML_DOCTYPE => [I_XML_DOCTYPE, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0, 0],
+        T_XML_FRAGMENT => [I_XML_FRAGMENT, I_XML_NODE, I_XML_SERIALIZER, I_XML_SELECTOR, 0, 0, 0, 0],
+        T_XML_LIST => [I_XML_LIST, I_VIEW, I_ITERABLE, 0, 0, 0, 0, 0],
+        T_XML_MAP => [I_XML_MAP, I_VIEW, I_ITERABLE, 0, 0, 0, 0, 0],
+        T_NOTIFIER => [I_NOTIFIER, 0, 0, 0, 0, 0, 0, 0],
+        T_TOAST => [I_TOAST, I_TOAST2, 0, 0, 0, 0, 0, 0],
+        T_TOAST_USER => [I_TOAST_USER, 0, 0, 0, 0, 0, 0, 0],
+        T_HISTORY => [I_HISTORY, 0, 0, 0, 0, 0, 0, 0],
+        T_ACTIVATED => [I_ACTIVATED, 0, 0, 0, 0, 0, 0, 0],
+        T_DISMISSED => [I_DISMISSED, 0, 0, 0, 0, 0, 0, 0],
+        T_SOUND_DEFAULT => [I_SOUND_DEFAULT, 0, 0, 0, 0, 0, 0, 0],
+        T_SOUND_WATCH => [I_SOUND_WATCH, 0, 0, 0, 0, 0, 0, 0],
+        T_ACCESS => [I_ACCESS, 0, 0, 0, 0, 0, 0, 0],
+        T_VIEW_SETTINGS => [I_VIEW_SETTINGS, 0, 0, 0, 0, 0, 0, 0],
+        T_PANE => [I_PANE, I_PANE2, 0, 0, 0, 0, 0, 0],
         _ => [0, 0, 0, 0, 0, 0, 0, 0],
     }
 }
 /// The classes with a factory: their names, and what the factory has beside IActivationFactory. RoActivateInstance makes the
-/// first eight, see `activate`.
-pub const RT_CLASSES: [(&[u8], u64, u64, u64); 34] = [
+/// first eight and XmlDocument, see `activate`.
+pub const RT_CLASSES: [(&[u8], u64, u64, u64); 41] = [
     (b"Windows.Foundation.Collections.PropertySet", 0, 0, 0),
     (b"Windows.Foundation.Collections.ValueSet", 0, 0, 0),
     (b"Windows.Foundation.Collections.StringMap", 0, 0, 0),
@@ -167,10 +224,18 @@ pub const RT_CLASSES: [(&[u8], u64, u64, u64); 34] = [
     (b"Windows.Storage.Streams.DataReader", I_READER_NEW, I_READERS, 0),
     (b"Windows.System.DispatcherQueue", I_QUEUES, 0, 0),
     (b"Windows.System.DispatcherQueueController", I_QUEUE_CONTROLLERS, 0, 0),
+    (b"Windows.Data.Xml.Dom.XmlDocument", 0, 0, 0),
+    (b"Windows.UI.Notifications.ToastNotificationManager", I_TOASTS, I_TOASTS2, I_TOASTS5),
+    (b"Windows.UI.Notifications.ToastNotification", I_TOAST_NEW, 0, 0),
+    (b"Windows.Media.Devices.MediaDevice", I_SOUNDS, 0, 0),
+    (b"Windows.Devices.Enumeration.DeviceAccessInformation", I_ACCESSES, 0, 0),
+    (b"Windows.UI.ViewManagement.UIViewSettings", I_VIEWS, 0, 0),
+    (b"Windows.UI.ViewManagement.InputPane", I_PANES, 0, 0),
     (b"Windows.System.DispatcherQueueTimer", 0, 0, 0),
 ];
 /// How many of them have a factory: the last one is only named.
-const WITH_FACTORY: u64 = 33;
+const WITH_FACTORY: u64 = 40;
+const XML_CLASS: u64 = 33;
 /// The name of a type that isn't generic.
 fn plain_name(t: u64) -> &'static [u8] {
     match t {
@@ -187,6 +252,26 @@ fn plain_name(t: u64) -> &'static [u8] {
         T_WRITER => b"Windows.Storage.Streams.DataWriter", T_READER => b"Windows.Storage.Streams.DataReader", T_RANDOM => b"Windows.Storage.Streams.InMemoryRandomAccessStream",
         T_INPUT => b"Windows.Storage.Streams.IInputStream", T_OUTPUT => b"Windows.Storage.Streams.IOutputStream", T_QUEUE => b"Windows.System.DispatcherQueue",
         T_QUEUE_CONTROLLER => b"Windows.System.DispatcherQueueController", T_TIMER => b"Windows.System.DispatcherQueueTimer", T_SHUTDOWN => b"Windows.System.DispatcherQueueShutdownStartingEventArgs",
+        T_XML_DOCUMENT => b"Windows.Data.Xml.Dom.XmlDocument",
+        T_XML_ELEMENT => b"Windows.Data.Xml.Dom.XmlElement",
+        T_XML_ATTRIBUTE => b"Windows.Data.Xml.Dom.XmlAttribute",
+        T_XML_TEXT => b"Windows.Data.Xml.Dom.XmlText",
+        T_XML_CDATA => b"Windows.Data.Xml.Dom.XmlCDataSection",
+        T_XML_COMMENT => b"Windows.Data.Xml.Dom.XmlComment",
+        T_XML_PI => b"Windows.Data.Xml.Dom.XmlProcessingInstruction",
+        T_XML_DOCTYPE => b"Windows.Data.Xml.Dom.XmlDocumentType",
+        T_XML_FRAGMENT => b"Windows.Data.Xml.Dom.XmlDocumentFragment",
+        T_XML_LIST => b"Windows.Data.Xml.Dom.XmlNodeList",
+        T_XML_MAP => b"Windows.Data.Xml.Dom.XmlNamedNodeMap",
+        T_NOTIFIER => b"Windows.UI.Notifications.ToastNotifier",
+        T_TOAST => b"Windows.UI.Notifications.ToastNotification",
+        T_TOAST_USER => b"Windows.UI.Notifications.ToastNotificationManagerForUser",
+        T_HISTORY => b"Windows.UI.Notifications.ToastNotificationHistory",
+        T_ACTIVATED => b"Windows.UI.Notifications.ToastActivatedEventArgs",
+        T_DISMISSED => b"Windows.UI.Notifications.ToastDismissedEventArgs",
+        T_ACCESS => b"Windows.Devices.Enumeration.DeviceAccessInformation",
+        T_VIEW_SETTINGS => b"Windows.UI.ViewManagement.UIViewSettings",
+        T_PANE => b"Windows.UI.ViewManagement.InputPane",
         _ => b"",
     }
 }
@@ -194,6 +279,7 @@ fn name<S: Sys>(s: &S, o: u64) -> Wide {
     let (t, e) = (peek(o + TYPE), peek(o + KIND));
     if t >= T_FACTORY { return ascii(s, RT_CLASSES[(t - T_FACTORY) as usize].0); }
     let (before, of, after): (&[u8], &[u8], &[u8]) = match t {
+        T_SOUND_DEFAULT => (b"Windows.Media.Devices.DefaultAudio", if e == 0 { b"Render" } else { b"Capture" }, b"DeviceChangedEventArgs"),
         T_VIEW => (b"Windows.Foundation.Collections.IVectorView`1<", ELEMENTS[e as usize], b">"),
         T_ITERATOR => (b"Windows.Foundation.Collections.IIterator`1<", ELEMENTS[e as usize], b">"),
         T_VALUE => (b"Windows.Foundation.IReference`1<", VALUES[(e - 1) as usize], b">"),
@@ -219,6 +305,7 @@ fn name<S: Sys>(s: &S, o: u64) -> Wide {
 /// The identifier of one of an object's interfaces.
 fn iid_of(o: u64, i: u64) -> (u64, u64) {
     if i < I_GENERIC { return IIDS[(i - 1) as usize]; }
+    if i >= I_WEAK_SOURCE { return (if i == I_WEAK { 0x37 } else { 0x38 }, C0); }
     let e = peek(o + KIND);
     let t = peek(o + TYPE);
     // What a map goes through is its pairs.
@@ -240,8 +327,9 @@ fn iid_of(o: u64, i: u64) -> (u64, u64) {
 pub fn part_place(class: u64) -> u64 { if class == WRT { 0 } else { TYPE + 8 * (class - WRT) } }
 /// Which class an object gives for an IID. IInspectable is AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90.
 pub fn offers(o: u64, iid: (u64, u64)) -> u64 {
-    if iid == (0x4C6AB12DAF86E2E0, 0x901E1065AAD75A9C) || iid == crate::marshal::IAGILEOBJECT { return WRT; }
-    let p = parts(peek(o + TYPE));
+    let t = peek(o + TYPE);
+    if (iid == (0x4C6AB12DAF86E2E0, 0x901E1065AAD75A9C) && t != T_WEAK && t != T_SOUND_WATCH) || iid == crate::marshal::IAGILEOBJECT { return WRT; }
+    let p = parts(t);
     let mut k = 0u64;
     while k < MOST && p[k as usize] != 0 {
         if iid_of(o, p[k as usize]) == iid { return WRT + k; }
@@ -252,7 +340,10 @@ pub fn offers(o: u64, iid: (u64, u64)) -> u64 {
 /// What an object lets go of with its last reference.
 pub fn gone<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
     let t = peek(o + TYPE);
+    // First, as what follows may call the program: a weak reference to it leads to nothing from now on.
+    if peek(o + WEAK) != 0 { poke(peek(o + WEAK) + R_TARGET, 0); poke(o + WEAK, 0); }
     match t {
+        T_WEAK => if peek(o + R_TARGET) != 0 { poke(peek(o + R_TARGET) + WEAK, 0); },
         T_VIEW | T_DECODER => drop_items(s, o)?,
         T_ITERATOR => { release(s, peek(o + IT_LIST))?; }
         T_ASYNC | T_ASYNC_PROGRESS => { let e = peek(o + KIND); release(s, peek(o + O_DONE))?; release(s, peek(o + O_PROGRESS))?; if e == A_READ { release(s, peek(o + O_RESULT))?; } }
@@ -261,6 +352,9 @@ pub fn gone<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
         T_UI | T_ACCESSIBILITY | T_LANGUAGE | T_HOST | T_IP => crate::winfacts::gone(s, o, t)?,
         T_BUFFER | T_WRITER | T_READER | T_RANDOM | T_INPUT | T_OUTPUT => crate::winstreams::gone(s, o, t)?,
         T_QUEUE | T_QUEUE_CONTROLLER | T_TIMER | T_SHUTDOWN => crate::winqueue::gone(s, o, t)?,
+        T_XML_DOCUMENT..=T_XML_MAP => crate::winxml::gone(s, o, t)?,
+        T_NOTIFIER..=T_DISMISSED => crate::wintoast::gone(s, o, t)?,
+        T_SOUND_DEFAULT..=T_PANE => crate::windevice::gone(s, o, t)?,
         _ => {}
     }
     Ok(())
@@ -295,7 +389,8 @@ pub fn of_type<S: Sys>(s: &S, p: u64, t: u64) -> Result<u64, Fault> {
 ///   0 the last token   8 the last operation's number   10 controllers that are told of   18 whether a thread looks for them
 ///   20 XInputGetState, XInputSetState and XInputGetCapabilities   40 the four controllers' objects, 32 bytes each
 ///   C0 who hears of the network   C8 whether a thread waits for it   D0 the dispatcher queues   D8 the language that
-///   the program chose, an HSTRING   E0 whether the queues' window class is there   100 the factories
+///   the program chose, an HSTRING   E0 whether the queues' window class is there   100 the factories   300 the notifications that
+///   are shown   308 the event that their thread waits for   310 who hears of the sound devices   318 what MMDevice tells of them
 pub const R_WATCHERS: u64 = 0x10;
 pub const R_WATCH: u64 = 0x18;
 pub const R_XINPUT: u64 = 0x20;
@@ -306,8 +401,13 @@ pub const R_QUEUES: u64 = 0xD0;
 pub const R_LANGUAGE: u64 = 0xD8;
 pub const R_QUEUE_CLASS: u64 = 0xE0;
 const R_FACTORIES: u64 = 0x100;
+pub const R_TOASTS: u64 = 0x300;
+pub const R_TOAST_EVENT: u64 = 0x308;
+pub const R_SOUNDS: u64 = 0x310;
+pub const R_SOUND_WATCH: u64 = 0x318;
+const R_SIZE: u64 = 0x320;
 pub fn facts<S: Sys>(s: &S) -> u64 {
-    if s.p(WRT_RECORD) == 0 { let r = keep(R_FACTORIES + 8 * 64); fill(r, 0, R_FACTORIES + 8 * 64); s.set_p(WRT_RECORD, r); }
+    if s.p(WRT_RECORD) == 0 { let r = keep(R_SIZE); fill(r, 0, R_SIZE); s.set_p(WRT_RECORD, r); }
     s.p(WRT_RECORD)
 }
 /// The start of one of this DLL's threads, by its place after the vtables.
@@ -328,7 +428,6 @@ pub fn factory<S: Sys>(s: &S, class: Wide) -> u64 {
 pub fn DllGetActivationFactory<S: Sys>(s: &S, class: u64, to: u64) -> Answer {
     if to == 0 { return Ok(E_INVALIDARG); }
     s.wp(to, 0)?;
-    if s.narrow() { return Ok(NOT_AVAILABLE); }
     let w = text(s, class)?;
     let f = factory(s, w);
     if f == 0 { return Ok(NOT_AVAILABLE); }
@@ -348,6 +447,7 @@ fn activate<S: Sys>(s: &S, i: u64, to: u64) -> Answer {
         5 => made(s, T_DEVICE, 0, OWN),
         6 => crate::winstreams::new_writer(s, 0),
         7 => crate::winstreams::new_memory_stream(s),
+        XML_CLASS => crate::winxml::new_document(s, Wide { at: 0, count: 0 })?,
         _ => return Ok(E_NOTIMPL),
     };
     give_object(s, to, o)
@@ -374,14 +474,21 @@ pub fn real<S: Sys>(s: &S, place: u64, n: u64) -> u64 { if s.arm() { s.t(A_V + 1
 
 // The methods.
 
-/// One method of any object: the pointer that it was called with, the method's place, and its arguments.
-fn method<S: Sys>(s: &S, slot: u64, p: u64, a: &[u64]) -> Answer {
+/// The object and the interface that a pointer is of, if it is an object of a class here.
+pub fn called<S: Sys>(s: &S, p: u64) -> Result<Option<(u64, u64)>, Fault> {
     let class = class_of(s, p)?;
-    if class < WRT || class >= WRT + MOST { return Ok(E_UNEXPECTED); }
+    if class < WRT || class >= WRT + MOST { return Ok(None); }
     let o = p - part_place(class);
+    Ok(Some((o, parts(peek(o + TYPE))[(class - WRT) as usize])))
+}
+/// One method of any object: the pointer that it was called with, the method's place, and its arguments.
+pub fn method<S: Sys>(s: &S, slot: u64, p: u64, a: &[u64]) -> Answer {
+    let Some((o, i)) = called(s, p)? else { return Ok(E_UNEXPECTED); };
     let t = peek(o + TYPE);
-    let i = parts(t)[(class - WRT) as usize];
     if i == I_BUFFER_BYTES || i == I_MEMORY_BYTES { return crate::winstreams::bytes_of(s, o, i, slot, a); }
+    if i == I_SOUND_WATCH { return crate::windevice::told(s, slot, a); }
+    if i == I_WEAK_SOURCE { return if slot == 3 { weak_of(s, o, a[0]) } else { Ok(E_NOTIMPL) }; }
+    if i == I_WEAK { return if slot == 3 { resolved(s, o, a[0], a[1]) } else { Ok(E_NOTIMPL) }; }
     match slot {
         3 => return iids(s, o, a[0], a[1]),
         4 => { let w = name(s, o); return give_text(s, a[0], w); }
@@ -395,9 +502,13 @@ fn method<S: Sys>(s: &S, slot: u64, p: u64, a: &[u64]) -> Answer {
     if i >= I_UI && i <= I_CAPTURE { return crate::winfacts::call(s, o, i, slot, a); }
     if i >= I_BUFFER && i <= I_RANDOM { return crate::winstreams::call(s, o, i, slot, a); }
     if i >= I_QUEUE && i <= I_SHUTDOWN { return crate::winqueue::call(s, o, i, slot, a); }
+    if i >= I_XML_DOCUMENT && i <= I_XML_MAP { return crate::winxml::call(s, o, i, slot, a); }
+    if i >= I_TOASTS && i <= I_DISMISSED { return crate::wintoast::call(s, o, i, slot, a); }
+    if i >= I_SOUNDS && i <= I_PANE2 { return crate::windevice::call(s, o, i, slot, a); }
+    if (i == I_VIEW || i == I_ITERABLE) && (t == T_XML_LIST || t == T_XML_MAP) { crate::winxml::refresh(s, o)?; }
     match i {
         I_VIEW => view(s, o, slot, a),
-        I_ITERABLE => if slot != 6 { Ok(E_NOTIMPL) } else if t == T_VIEW || t == T_DECODER { iterator(s, o, a[0]) } else { crate::winbase::pairs(s, o, a[0]) },
+        I_ITERABLE => if slot != 6 { Ok(E_NOTIMPL) } else if t == T_VIEW || t == T_DECODER || t == T_XML_LIST || t == T_XML_MAP { iterator(s, o, a[0]) } else { crate::winbase::pairs(s, o, a[0]) },
         I_ITERATOR => step(s, o, slot, a),
         I_ASYNC_INFO => operation(s, o, slot, a),
         I_ASYNC | I_ASYNC_PROGRESS => outcome(s, o, if i == I_ASYNC { slot + 2 } else { slot }, a),
@@ -409,7 +520,7 @@ fn iids<S: Sys>(s: &S, o: u64, count: u64, to: u64) -> Answer {
     if count == 0 || to == 0 { return Ok(E_POINTER); }
     let p = parts(peek(o + TYPE));
     let mut n = 0u64;
-    while n < MOST && p[n as usize] != 0 { n += 1; }
+    while n < MOST && p[n as usize] != 0 && p[n as usize] != I_WEAK_SOURCE { n += 1; }
     let r = room(s, 16 * n);
     if r == 0 { return Ok(E_OUTOFMEMORY); }
     let mut k = 0u64;
@@ -419,12 +530,32 @@ fn iids<S: Sys>(s: &S, o: u64, count: u64, to: u64) -> Answer {
     Ok(S_OK)
 }
 
+// Weak references: an object has one at most, which everybody who asks shares, and each knows of the other as long as both are there.
+
+const R_TARGET: u64 = 0x58;
+/// IWeakReferenceSource::GetWeakReference.
+fn weak_of<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let old = peek(o + WEAK);
+    if old != 0 { add_ref(s, old)?; return give64(s, to, old); }
+    let w = made(s, T_WEAK, 0, 0x60);
+    if w != 0 { poke(w + R_TARGET, o); poke(o + WEAK, w); }
+    give_object(s, to, w)
+}
+/// IWeakReference::Resolve: an object that has gone is no failure, and gives no pointer.
+fn resolved<S: Sys>(s: &S, w: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 || iid == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let o = peek(w + R_TARGET);
+    if o == 0 { Ok(S_OK) } else { query_at(s, o, iid, to) }
+}
+
 // Lists. They don't change, and what they are of is 8 bytes: an HSTRING or an object, each with a reference.
 
 pub const V_COUNT: u64 = 0x58;
 pub const V_ITEMS: u64 = 0x60;
 pub const V_SIZE: u64 = 0x68;
-const IT_LIST: u64 = 0x58;
+pub const IT_LIST: u64 = 0x58;
 const IT_AT: u64 = 0x60;
 
 /// A list with room for what `set_item` puts there. 0 without memory.
@@ -439,12 +570,12 @@ pub fn room_for(o: u64, count: u64) {
 pub fn set_item(o: u64, i: u64, v: u64) { poke(peek(o + V_ITEMS) + 8 * i, v); }
 /// A list of one text.
 pub fn list_of<S: Sys>(s: &S, w: Wide) -> u64 { let o = list(s, E_TEXT, 1); if o != 0 { set_item(o, 0, new_string(s, w)); } o }
-fn drop_items<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
+pub fn drop_items<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
     let items = peek(o + V_ITEMS);
     let mut i = 0u64;
     while i < peek(o + V_COUNT) { let v = peek(items + 8 * i); if peek(o + KIND) == E_TEXT { crate::winrt::WindowsDeleteString(s, v)?; } else { release(s, v)?; } i += 1; }
     poke(o + V_COUNT, 0);
-    if items != 0 { give_back(items); }
+    if items != 0 { poke(o + V_ITEMS, 0); give_back(items); }
     Ok(())
 }
 fn give_item<S: Sys>(s: &S, o: u64, i: u64, to: u64) -> Answer {
@@ -473,6 +604,7 @@ fn view<S: Sys>(s: &S, o: u64, slot: u64, a: &[u64]) -> Answer {
             let mut i = 0u64;
             while i < count {
                 let v = peek(peek(o + V_ITEMS) + 8 * i);
+                let v = if peek(o + KIND) == E_NODE { whole(s, v)? } else { v };
                 if v == wanted || (peek(o + KIND) == E_TEXT && equal(text(s, v)?, text(s, wanted)?)) { break; }
                 i += 1;
             }

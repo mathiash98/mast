@@ -815,17 +815,65 @@ const E_NAME: u64 = 24;
 const E_STATE: u64 = 32;
 const E_VALUE: u64 = 40;
 
+/// A new store without anything in it, or 0.
+pub fn in_memory<S: Sys>(s: &S) -> u64 {
+    let o = new(s, PROP_STORE, M_SIZE);
+    if o != 0 { give_part(s, o, PROP_STORE_NAMED); give_part(s, o, PROP_STORE_BAG); }
+    o
+}
 pub fn PSCreateMemoryPropertyStore<S: Sys>(s: &S, iid: u64, to: u64) -> Answer {
     if iid == 0 || to == 0 { return Ok(E_INVALIDARG); }
     put_word(s, to, 0)?;
-    let o = new(s, PROP_STORE, M_SIZE);
+    let o = in_memory(s);
     if o == 0 { return Ok(E_OUTOFMEMORY); }
-    give_part(s, o, PROP_STORE_NAMED);
-    give_part(s, o, PROP_STORE_BAG);
     let done = MastObject_QueryInterface(s, o, iid, to)?;
     release(s, o)?;
     Ok(done)
 }
+/// A new store with what there is to say of a file or folder: its name, kind, size, times and attributes. 0 without memory.
+pub fn of_file<S: Sys>(s: &S, path: Wide) -> Answer {
+    let o = in_memory(s);
+    if o == 0 { return Ok(0); }
+    let at = room(s, 40);
+    if at == 0 { return Ok(o); }
+    let g = crate::shellapi::guest_text(s, path);
+    let there = crate::k_files::GetFileAttributesExW(s, g, 0, at)? != 0;
+    crate::shellapi::guest_free(s, g);
+    if there {
+        // WIN32_FILE_ATTRIBUTE_DATA: the attributes, the times made, asked and written, and the size, its upper half first.
+        let bits = s.r32(at)?;
+        let folder = bits & 0x10 != 0;
+        let name = path.from(path.after_last(92));
+        let shown = if name.count == 0 { path } else { name };
+        let dot = name.after_last(46);
+        let ending = if folder || dot == 0 { Wide { at: 0, count: 0 } } else { name.from(dot - 1) };
+        file_text(s, o, 6, crate::shellapi::type_name(s, path, folder))?;
+        file_text(s, o, 7, shown)?;
+        file_text(s, o, 13, if folder { ascii(s, b"Directory") } else { ending })?;
+        file_text(s, o, 14, shown)?;
+        file_text(s, o, 15, path)?;
+        file_text(s, o, 16, ending)?;
+        file_text(s, o, 17, shown)?;
+        file_text(s, o, 18, path)?;
+        // VT_UI8 21 and VT_UI4 19.
+        if !folder { file_number(s, o, 8, 21, s.r32(at + 28)? << 32 | s.r32(at + 32)?)?; }
+        file_number(s, o, 9, 19, bits)?;
+        file_number(s, o, 10, FILETIME, s.r64(at + 20)?)?;
+        file_number(s, o, 11, FILETIME, s.r64(at + 4)?)?;
+        file_number(s, o, 12, FILETIME, s.r64(at + 12)?)?;
+    }
+    free(s, at);
+    Ok(o)
+}
+/// Puts one of the known properties into a new store.
+fn file_number<S: Sys>(s: &S, o: u64, which: u64, kind: u64, v: u64) -> Result<(), Fault> {
+    let e = new_entry(s, o)?;
+    if e == 0 { return Ok(()); }
+    put_key(s, e, known(which).1)?;
+    s.w16(e + E_VALUE, kind)?;
+    if kind == LPWSTR { put_word(s, e + E_VALUE + 8, v) } else { s.w64(e + E_VALUE + 8, v) }
+}
+fn file_text<S: Sys>(s: &S, o: u64, which: u64, w: Wide) -> Result<(), Fault> { if w.count == 0 { Ok(()) } else { file_number(s, o, which, LPWSTR, task_text(s, w)) } }
 pub fn gone<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
     let (list, n) = (s.r64(o + M_LIST)?, s.r64(o + M_COUNT)?);
     for i in 0..n { let e = list + ENTRY * i; crate::classes::PropVariantClear(s, e + E_VALUE)?; let p = s.r64(e + E_NAME)?; free(s, p); }
@@ -1261,6 +1309,68 @@ pub fn PSPropertyBag_ReadDWORD<S: Sys>(s: &S, bag: u64, name: u64, to: u64) -> A
 pub fn PSPropertyBag_WriteDWORD<S: Sys>(s: &S, bag: u64, name: u64, v: u64) -> Answer { bag_write(s, bag, name, variant::UI4, v) }
 pub fn PSPropertyBag_ReadULONGLONG<S: Sys>(s: &S, bag: u64, name: u64, to: u64) -> Answer { bag_number(s, bag, name, variant::UI8, 8, to) }
 pub fn PSPropertyBag_WriteULONGLONG<S: Sys>(s: &S, bag: u64, name: u64, v: u64) -> Answer { bag_write(s, bag, name, variant::UI8, v) }
+
+// A store as the bytes of [MS-PROPSTORE], as a shortcut has it: for each kind of key its size, a version and the kind, then the values with their
+// size, the key's number, a byte 0 and the value as in a property set, and a size of 0; and at the end another.
+
+const STORAGE_VERSION: u64 = 0x53505331;
+/// The kind of the keys whose name is a text.
+const NAMED_KEYS: (u64, u64) = (0x101B2E9CD5CDD505, 0xAEF92C2B00089793);
+/// The keys with numbers. Those with names, which shortcuts don't have, are left out.
+pub fn to_bytes<'a, S: Sys>(s: &'a S, o: u64) -> Result<Buffer<'a, S>, Fault> {
+    let mut b = Buffer::new(s);
+    let (n, _) = nth(s, o, false, 0)?;
+    for i in 0..n {
+        let (_, first) = nth(s, o, false, i)?;
+        let format = guid(s, first)?;
+        // Those before had this kind already?
+        let mut done = false;
+        for j in 0..i { let (_, e) = nth(s, o, false, j)?; if guid(s, e)? == format { done = true; } }
+        if done || format == NAMED_KEYS { continue; }
+        let start = b.size;
+        b.u32(0);
+        b.u32(STORAGE_VERSION);
+        b.u64(format.0);
+        b.u64(format.1);
+        for j in i..n {
+            let (_, e) = nth(s, o, false, j)?;
+            // VT_EMPTY is no value.
+            if guid(s, e)? != format || s.r16(e + E_VALUE)? == 0 { continue; }
+            let mut v = Buffer::new(s);
+            if !crate::propset::put_variant(s, &mut v, e + E_VALUE, 1200)? { continue; }
+            b.u32(9 + v.size);
+            b.u32(s.r32(e + 16)?);
+            b.byte(0);
+            b.bytes(v.at, v.size);
+        }
+        b.u32(0);
+        poke32(b.at + start, b.size - start);
+    }
+    b.u32(0);
+    Ok(b)
+}
+/// Reads such bytes into a store. What isn't as the format says ends it.
+pub fn take_bytes<S: Sys>(s: &S, o: u64, at: u64, size: u64) -> Result<(), Fault> {
+    let mut p = 0u64;
+    while p + 28 <= size {
+        let n = peek32(at + p);
+        if n < 28 || n > size - p || peek32(at + p + 4) != STORAGE_VERSION { return Ok(()); }
+        let format = (peek(at + p + 8), peek(at + p + 16));
+        let mut q = p + 24;
+        while format != NAMED_KEYS && q + 9 <= p + n {
+            let m = peek32(at + q);
+            if m < 9 || m > p + n - q { break; }
+            let e = by_key(s, o, (format.0, format.1, peek32(at + q + 4)))?;
+            let e = if e == 0 { new_entry(s, o)? } else { crate::classes::PropVariantClear(s, e + E_VALUE)?; e };
+            if e == 0 { return Ok(()); }
+            put_key(s, e, (format.0, format.1, peek32(at + q + 4)))?;
+            if crate::propset::from_bytes(s, at + q + 9, m - 9, e + E_VALUE)?.is_none() { s.clear(e + E_VALUE, 24)?; }
+            q += m;
+        }
+        p += n;
+    }
+    Ok(())
+}
 
 // A PROPVARIANT as the bytes of a SERIALIZEDPROPERTYVALUE: those of a property set, see `propset`.
 

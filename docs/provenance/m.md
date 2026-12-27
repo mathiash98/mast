@@ -105,6 +105,12 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastClipData_SetData` | ole32.dll | implemented | `runtime/src/oleclip.rt` | no page of its own | – | Waits | Waits |
 | `MastClr_CreateInstance` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastClr_LockServer` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_AddFromArray` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_AddObject` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_Clear` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_GetAt` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_GetCount` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastCollection_RemoveObjectAt` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastComboBoxProc` | user32.dll | implemented | `runtime/src/controls.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mastcomboboxproc) | – | Waits | Waits |
 | `MastComboExEditProc` | comctl32.dll | implemented | `runtime/src/comboex.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastcomboexeditproc) | – | Waits | Waits |
 | `MastComboExProc` | comctl32.dll | partial | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastcomboexproc) | – | Waits | Waits |
@@ -167,7 +173,16 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastDataObject_SetData` | shell32.dll | implemented | `runtime/src/dragdrop.rt` | no page of its own | – | Waits | Waits |
 | `MastDateCalendarProc` | comctl32.dll | implemented | `runtime/src/datetime.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastdatecalendarproc) | – | Waits | Waits |
 | `MastDateTimeProc` | comctl32.dll | implemented | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastdatetimeproc) | – | Waits | Waits |
+| `MastDefaults_ClearUserAssociations` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDefaults_QueryAppIsDefault` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDefaults_QueryAppIsDefaultAll` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDefaults_QueryCurrentDefault` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDefaults_SetAppAsDefault` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDefaults_SetAppAsDefaultAll` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastDesktopProc` | user32.dll | implemented | `runtime/src/controls.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mastdesktopproc) | – | Waits | Waits |
+| `MastDesktops_GetWindowDesktopId` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDesktops_IsWindowOnCurrentVirtualDesktop` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDesktops_MoveWindowToDesktop` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastDialogProc` | user32.dll | implemented | `runtime/src/controls.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mastdialogproc) | – | Waits | Waits |
 | `MastDispatch_GetIDsOfNames` | oleaut32.dll | implemented | `runtime/src/dispatch_api.rt` | no page of its own | – | Waits | Waits |
 | `MastDispatch_GetTypeInfo` | oleaut32.dll | implemented | `runtime/src/dispatch_api.rt` | no page of its own | – | Waits | Waits |
@@ -184,6 +199,14 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastDocStream_Stat` | ole32.dll | implemented | `runtime/src/storage.rt` | no page of its own | – | Waits | Waits |
 | `MastDocStream_UnlockRegion` | ole32.dll | implemented | `runtime/src/storage.rt` | no page of its own | – | Waits | Waits |
 | `MastDocStream_Write` | ole32.dll | implemented | `runtime/src/storage.rt` | no page of its own | – | Waits | Waits |
+| `MastDragPicture_InitializeFromBitmap` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDragPicture_InitializeFromWindow` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDragPicture_SetFlags` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDropPicture_DragEnter` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDropPicture_DragLeave` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDropPicture_DragOver` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDropPicture_Drop` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastDropPicture_Show` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastDropSource_AddRef` | shell32.dll | implemented | `runtime/src/shell_data.rt` | no page of its own | – | Waits | Waits |
 | `MastDropSource_GiveFeedback` | shell32.dll | implemented | `runtime/src/shell_data.rt` | no page of its own | – | Waits | Waits |
 | `MastDropSource_QueryContinueDrag` | shell32.dll | implemented | `runtime/src/shell_data.rt` | no page of its own | – | Waits | Waits |
@@ -318,6 +341,16 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastFolderPersist_Initialize` | shell32.dll | implemented | `runtime/src/folders.rt` | no page of its own | – | Waits | Waits |
 | `MastFolderPersist_QueryInterface` | shell32.dll | implemented | `runtime/src/folders.rt` | no page of its own | – | Waits | Waits |
 | `MastFolderPersist_Release` | shell32.dll | implemented | `runtime/src/folders.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_FindFolderFromIDList` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_FindFolderFromPath` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_FolderIdFromCsidl` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_FolderIdToCsidl` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_GetFolder` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_GetFolderByName` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_GetFolderIds` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_Redirect` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_RegisterFolder` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastFolders_UnregisterFolder` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastFont_AddRefHfont` | oleaut32.dll | implemented | `runtime/src/olefont.rt` | no page of its own | – | Waits | Waits |
 | `MastFont_Clone` | oleaut32.dll | implemented | `runtime/src/olefont.rt` | no page of its own | – | Waits | Waits |
 | `MastFont_get_Bold` | oleaut32.dll | implemented | `runtime/src/olefont.rt` | no page of its own | – | Waits | Waits |
@@ -555,6 +588,31 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastInfoMaker_SetVersion` | oleaut32.dll | implemented | `runtime/src/typelib.rt` | no page of its own | – | Waits | Waits |
 | `MastIPAddressProc` | comctl32.dll | partial | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastipaddressproc) | – | Waits | Waits |
 | `MastIPFieldProc` | comctl32.dll | implemented | `runtime/src/ipaddress.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastipfieldproc) | – | Waits | Waits |
+| `MastItemImage_AddRef` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastItemImage_GetImage` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastItemImage_QueryInterface` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastItemImage_Release` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_AbortList` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_AddUserTasks` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_AppendCategory` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_AppendKnownCategory` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_BeginList` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_CommitList` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_DeleteList` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_GetList` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_GetRemovedDestinations` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_RemoveAllDestinations` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_RemoveDestination` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastJumps_SetAppID` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetCategory` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetFolderDefinition` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetFolderType` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetId` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetIDList` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetPath` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetRedirectionCapabilities` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_GetShellItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastKnown_SetPath` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastLdap118` | wldap32.dll | stub | `runtime/src/urls.rt` | no page of its own | – | Waits | Waits |
 | `MastLdap127` | wldap32.dll | stub | `runtime/src/urls.rt` | no page of its own | – | Waits | Waits |
 | `MastLdap133` | wldap32.dll | stub | `runtime/src/urls.rt` | no page of its own | – | Waits | Waits |
@@ -619,6 +677,14 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastLinkA_SetRelativePath` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkA_SetShowCmd` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkA_SetWorkingDirectory` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_AddDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_CopyDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_GetFlags` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_RemoveDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_SetFlags` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_GetClassID` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_GetCurFile` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
@@ -629,6 +695,22 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastLinkFile_Save` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_SaveCompleted` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkProc` | comctl32.dll | partial | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastlinkproc) | – | Waits | Waits |
+| `MastLinkStore_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_Commit` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetAt` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetCount` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetValue` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_SetValue` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_GetClassID` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_GetSizeMax` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_IsDirty` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Load` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Save` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_GetArguments` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_GetDescription` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
@@ -856,9 +938,9 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastNetPoint_Unadvise` | netprofm.dll | implemented | `runtime/src/netlist.rt` | no page of its own | – | Waits | Waits |
 | `MastNotifyNews` | iphlpapi.dll | implemented | `runtime/src/netwatch.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-mastnotifynews) | – | Waits | Waits |
 | `MastNotifyStart` | iphlpapi.dll | implemented | `runtime/src/iphlpapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-mastnotifystart) | – | Waits | Waits |
-| `MastObject_AddRef` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
-| `MastObject_QueryInterface` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
-| `MastObject_Release` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_AddRef` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_QueryInterface` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_Release` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Close` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Count` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_CreateDomain` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
@@ -870,6 +952,26 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastOldHost_NextDomain` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Refuse` | mscoree.dll | partial | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Thread` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_Advise` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_ApplyPropertiesToItem` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_ApplyPropertiesToItems` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_CopyItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_CopyItems` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_DeleteItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_DeleteItems` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_GetAnyOperationsAborted` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_MoveItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_MoveItems` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_NewItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_PerformOperations` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_RenameItem` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_RenameItems` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_SetOperationFlags` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_SetOwnerWindow` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_SetProgressDialog` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_SetProgressMessage` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_SetProperties` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastOperation_Unadvise` | shell32.dll | implemented | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastPagerProc` | comctl32.dll | partial | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastpagerproc) | – | Waits | Waits |
 | `MastPicture_get_Attributes` | oleaut32.dll | implemented | `runtime/src/picture.rt` | no page of its own | – | Waits | Waits |
 | `MastPicture_get_CurDC` | oleaut32.dll | implemented | `runtime/src/picture.rt` | no page of its own | – | Waits | Waits |
@@ -893,6 +995,16 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastPictureStream_Load` | oleaut32.dll | implemented | `runtime/src/picture.rt` | no page of its own | – | Waits | Waits |
 | `MastPictureStream_Save` | oleaut32.dll | partial | `runtime/src/picture.rt` | no page of its own | – | Waits | Waits |
 | `MastPolicy_GetRequestedRuntime` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_HasUserCancelled` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetAnimation` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetCancelMsg` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetLine` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetProgress` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetProgress64` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_SetTitle` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_StartProgressDialog` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_StopProgressDialog` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
+| `MastProgress_Timer` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastProgressProc` | comctl32.dll | implemented | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastprogressproc) | – | Waits | Waits |
 | `MastPropSheetProc` | comctl32.dll | implemented | `runtime/src/propsheet.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/prsht/nf-prsht-mastpropsheetproc) | – | Waits | Waits |
 | `MastPsFactory_CreateProxy` | rpcrt4.dll | implemented | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
@@ -1021,6 +1133,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastRtPads` | wintypes.dll | implemented | `runtime/src/winpads.rt` | no page of its own | – | Waits | Waits |
 | `MastRtQueue` | wintypes.dll | implemented | `runtime/src/winqueue.rt` | no page of its own | – | Waits | Waits |
 | `MastRtQueueProc` | wintypes.dll | implemented | `runtime/src/winqueue.rt` | no page of its own | – | Waits | Waits |
+| `MastRtToast` | wintypes.dll | implemented | `runtime/src/wintoast.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_EnumRunning` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_GetObject` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_GetTimeOfLastChange` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |
@@ -1061,10 +1174,23 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastShellItem_BindToHandler` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_Compare` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_GetAttributes` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetBool` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetCLSID` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_GetDisplayName` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetFileTime` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetInt32` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_GetParent` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetProperty` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetPropertyDescriptionList` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetPropertyStore` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetPropertyStoreForKeys` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetPropertyStoreWithCreateObject` | shell32.dll | partial | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetString` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetUInt32` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_GetUInt64` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_QueryInterface` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItem_Release` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastShellItem_Update` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItems_AddRef` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItems_BindToHandler` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastShellItems_EnumItems` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
@@ -1276,6 +1402,8 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastWire_Free` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastWire_Refuse` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastXml_CreateInstance` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
+| `MastXml_GetIDsOfNames` | msxml3.dll | implemented | `runtime/src/xmlnames.rt` | no page of its own | – | Waits | Waits |
+| `MastXml_Invoke` | msxml3.dll | partial | `runtime/src/xmlnames.rt` | no page of its own | – | Waits | Waits |
 | `MastXml_LockServer` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
 | `MastXmlDoc_abort` | msxml3.dll | partial | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
 | `MastXmlDoc_createAttribute` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |

@@ -1,0 +1,149 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! IDispatch for objects of Mast's: a table of the members' names, and what a call by name takes and gives as the VARIANTs of it. A
+//! member's number is its place in the table and one more. From the pages of IDispatch::GetIDsOfNames and IDispatch::Invoke.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::own::Wide;
+use crate::variant::{VariantChangeType, VariantClear, inside, new_bstr};
+
+pub const MEMBER_NOT_FOUND: u64 = 0x80020003;
+const TYPE_MISMATCH: u64 = 0x80020005;
+const UNKNOWN_NAME: u64 = 0x80020006;
+const NO_NAMED_ARGUMENTS: u64 = 0x80020007;
+const EXCEPTION: u64 = 0x80020009;
+const BAD_COUNT: u64 = 0x8002000E;
+const NOT_THERE: u64 = 0xFFFFFFFF;
+/// DISPID_NEWENUM and DISPID_PROPERTYPUT.
+pub const ENUMERATOR: u64 = 0xFFFFFFFC;
+const VALUE: u64 = 0xFFFFFFFD;
+/// DISPATCH_PROPERTYPUT and DISPATCH_PROPERTYPUTREF.
+const SETS: u64 = 12;
+const MOST: u64 = 6;
+
+/// A method or property: which of the table's objects have it, a letter for each argument, what it gives, and what it is set to: s a
+/// BSTR, i a number, b a VARIANT_BOOL, o an object, v a VARIANT where it is, V one that may be left out, u IUnknown, - nothing. One
+/// that gives `!` can only be set.
+pub struct Member { pub name: &'static [u8], pub of: u64, pub takes: &'static [u8], pub gives: u8, pub sets: u8 }
+/// A call: the member, whether it is set, the arguments as the method takes them, and where its answer goes. `at` is the memory of it all.
+#[derive(Clone, Copy)]
+pub struct Call { pub member: u64, pub sets: bool, pub a: [u64; 6], pub to: u64, at: u64 }
+
+fn number_of(members: &[Member], of: u64, name: Wide) -> u64 {
+    let mut i = 0usize;
+    while i < members.len() { if members[i].of & of != 0 && name.is(members[i].name) { return i as u64 + 1; } i += 1; }
+    NOT_THERE
+}
+/// The same of a name in Mast.
+pub fn number(members: &[Member], of: u64, name: &[u8]) -> u64 {
+    let mut i = 0usize;
+    while i < members.len() { if members[i].of & of != 0 && members[i].name == name { return i as u64 + 1; } i += 1; }
+    NOT_THERE
+}
+/// GetIDsOfNames. The names after the first would be those of arguments.
+pub fn ids_of<S: Sys>(s: &S, members: &[Member], of: u64, names: u64, count: u64, ids: u64) -> Answer {
+    let count = count & 0xFFFFFFFF;
+    if names == 0 || ids == 0 || count == 0 { return Ok(E_INVALIDARG); }
+    let mut r = S_OK;
+    let mut i = 0u64;
+    while i < count {
+        let mut id = NOT_THERE;
+        if i == 0 { let w = s.wide(word(s, names)?)?; id = number_of(members, of, w); }
+        if id == NOT_THERE { r = UNKNOWN_NAME; }
+        s.w32(ids + 4 * i, id)?;
+        i += 1;
+    }
+    Ok(r)
+}
+/// Whether a VARIANT stands for an argument that was left out: VT_ERROR with DISP_E_PARAMNOTFOUND.
+fn left_out<S: Sys>(s: &S, v: u64) -> Result<bool, Fault> { Ok(s.r16(v)? == 10 && s.r32(v + 8)? == 0x80020004) }
+/// An argument in the kind that the method takes, or None if it has none of that. What is made for it is at `own`.
+fn as_kind<S: Sys>(s: &S, kind: u8, v: u64, own: u64) -> Result<Option<u64>, Fault> {
+    let (is, at) = inside(s, v)?;
+    match kind {
+        b'v' | b'V' => return Ok(Some(v)),
+        b'o' => return if is == 9 || is == 13 { Ok(Some(word(s, at)?)) } else if is < 2 { Ok(Some(0)) } else { Ok(None) },
+        _ => {}
+    }
+    let wanted = match kind { b's' => 8, b'i' => 3, _ => 11 };
+    // One that is by reference inside a VARIANT by reference is taken as what it is.
+    let from = if s.r16(v)? == 0x400C { word(s, v + 8)? } else { v };
+    if failed(VariantChangeType(s, own, from, 0, wanted)?) { return Ok(None); }
+    Ok(Some(match kind { b's' => word(s, own + 8)?, b'i' => s.r32(own + 8)?, _ => s.r16(own + 8)? }))
+}
+/// Reads what Invoke got. The answer goes with `answered`, or is the error.
+pub fn asked<S: Sys>(s: &S, members: &[Member], of: u64, id: u64, flags: u64, parameters: u64, argument: u64) -> Result<Result<Call, u64>, Fault> {
+    let id = id & 0xFFFFFFFF;
+    if id == 0 || id > members.len() as u64 { return Ok(Err(MEMBER_NOT_FOUND)); }
+    let m = &members[id as usize - 1];
+    let sets = flags & SETS != 0;
+    if m.of & of == 0 || (sets && m.sets == b'-') || (!sets && m.gives == b'!') { return Ok(Err(MEMBER_NOT_FOUND)); }
+    // DISPPARAMS: the arguments from the last to the first, the numbers of the named ones, and how many of each.
+    let each = if parameters == 0 { 0 } else { word_size(s, parameters) };
+    let (list, named, count, names) = if parameters == 0 { (0, 0, 0, 0) } else { (word(s, parameters)?, word(s, parameters + each)?, s.r32(parameters + 2 * each)?, s.r32(parameters + 2 * each + 4)?) };
+    if names > 1 || (names == 1 && (!sets || s.r32(named)? != VALUE)) { return Ok(Err(NO_NAMED_ARGUMENTS)); }
+    let most = if sets { 1 } else { m.takes.len() as u64 };
+    if count > most { return Ok(Err(BAD_COUNT)); }
+    let size = variant_size(s);
+    let at = room(s, size * (MOST + 2));
+    if at == 0 { return Ok(Err(E_OUTOFMEMORY)); }
+    s.clear(at, size * (MOST + 2))?;
+    let mut c = Call { member: id - 1, sets, a: [0; 6], to: at + size * MOST + 8, at };
+    // A method that gives a VARIANT puts it where the answer is as a whole.
+    if m.gives == b'v' && !sets { c.to = at + size * MOST; }
+    let mut i = 0u64;
+    while i < most {
+        let kind = if sets { m.sets } else { m.takes[i as usize] };
+        let v = if i < count { list + size * (count - 1 - i) } else { 0 };
+        if v == 0 || left_out(s, v)? {
+            if kind != b'V' { finish(s, c)?; return Ok(Err(if v == 0 { BAD_COUNT } else { 0x8002000F })); }
+            // One that is left out is VT_ERROR with DISP_E_PARAMNOTFOUND for the method too.
+            let own = at + size * i;
+            s.w16(own, 10)?;
+            s.w32(own + 8, 0x80020004)?;
+            c.a[i as usize] = own;
+        } else {
+            match as_kind(s, kind, v, at + size * i)? {
+                Some(value) => c.a[i as usize] = value,
+                None => { s.want32(argument, count - 1 - i)?; finish(s, c)?; return Ok(Err(TYPE_MISMATCH)); }
+            }
+        }
+        i += 1;
+    }
+    Ok(Ok(c))
+}
+/// Gives back what the call had for itself.
+fn finish<S: Sys>(s: &S, c: Call) -> Result<(), Fault> {
+    let size = variant_size(s);
+    let mut i = 0u64;
+    while i <= MOST { VariantClear(s, c.at + size * i)?; i += 1; }
+    free(s, c.at);
+    Ok(())
+}
+/// Hands on what the method gave. An error is an exception for the script, whose number is the method's answer.
+pub fn answered<S: Sys>(s: &S, members: &[Member], c: Call, r: u64, result: u64, excep: u64) -> Answer {
+    let size = variant_size(s);
+    let v = c.at + size * MOST;
+    let gives = members[c.member as usize].gives;
+    if failed(r) {
+        finish(s, c)?;
+        if excep == 0 { return Ok(r); }
+        // EXCEPINFO: the error is its last member.
+        let whole = if thin(s, excep) { 32 } else { 64 };
+        s.clear(excep, whole)?;
+        s.w32(excep + whole - if thin(s, excep) { 4 } else { 8 }, r)?;
+        let w = crate::own::ascii(s, b"Mast");
+        put_word(s, excep + if thin(s, excep) { 4 } else { 8 }, new_bstr(s, w)?)?;
+        return Ok(EXCEPTION);
+    }
+    if !c.sets && gives != b'v' && gives != b'-' { s.w16(v, match gives { b's' => 8, b'i' => 3, b'b' => 11, b'o' => 9, _ => 13 })?; }
+    if result != 0 {
+        let from = s.span(v, size, READ)?;
+        s.give(result, from, size)?;
+        s.clear(v, size)?;
+    }
+    finish(s, c)?;
+    Ok(S_OK)
+}

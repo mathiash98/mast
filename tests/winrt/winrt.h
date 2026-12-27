@@ -55,7 +55,7 @@ struct Handler {
     virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **to) { *to = this; AddRef(); return S_OK; }
     virtual ULONG STDMETHODCALLTYPE AddRef() { return InterlockedIncrement(&count); }
     virtual ULONG STDMETHODCALLTYPE Release() { return InterlockedDecrement(&count); }
-    virtual HRESULT STDMETHODCALLTYPE Invoke(void *a, void *b) { InterlockedIncrement(&calls); if (run) run(a, b); return S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE Invoke(void *a, void *b) { if (run) run(a, b); InterlockedIncrement(&calls); return S_OK; }
     LONG count = 1, calls = 0;
     std::function<void(void *, void *)> run;
     Handler() {}

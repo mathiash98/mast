@@ -1,0 +1,265 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The methods of the Windows Runtime's classes for 32-bit programs. There a method takes its own arguments off the stack, and how
+//! many there are differs with the interface, where `winclasses` has one function for each place of all of them. So each function here
+//! sees by the object which interface was called, takes the arguments as SHAPES has them, and puts the stack so that the return, which
+//! takes the most that there can be, ends where the caller expects it. Pointers and texts that a method gives have 4 bytes there.
+//!
+//! The shapes follow from the types in the metadata that Microsoft publishes for the Windows Runtime.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::state::*;
+use crate::winclasses::*;
+use crate::winids::*;
+use crate::window::{room, room_back, room_mark};
+
+/// What the functions' own return takes off the stack: eight arguments, as their rows have.
+const TAKEN: u64 = 32;
+
+/// For each interface the arguments of its methods from the sixth on, between commas:
+///   n a number, a pointer or an address, of 4 bytes   q a number or a structure of 8 bytes   f and d real numbers of 4 and 8 bytes
+///   g and v structures of 16 and 32 bytes   o where a pointer or a text goes   a a list of pointers, whose count is before it
+///   A where a list of pointers goes that the program frees, after where its count goes   m room for pointers, whose count is before
+///   it, and after it where the number of them goes
+const SHAPES: [&[u8]; 132] = [
+    b"o", // IActivationFactory
+    b"n,v,n", // IGamepad
+    b"nn", // IGamepad2
+    b"nn,q,nn,q,nn,q,o,n,o", // IGameController
+    b"o", // IGameControllerBatteryInfo
+    b"n,n,o,n,n,n,nn,nnnnnnn,nn", // IRawGameController
+    b"o,o,o", // IRawGameController2
+    b"n,nn,nn", // IUINavigationController
+    b"nn,q,nn,q,o", // IGamepadStatics
+    b"no", // IGamepadStatics2
+    b"nn,q,nn,q,o,no", // IRawGameControllerStatics
+    b"nn,q,nn,q,o", // IUINavigationControllerStatics
+    b"no", // IUINavigationControllerStatics2
+    b"nn,q,nn,q,o", // IArcadeStickStatics
+    b"no", // IArcadeStickStatics2
+    b"nn,q,nn,q,o,no", // IFlightStickStatics
+    b"nn,q,nn,q,o", // IRacingWheelStatics
+    b"no", // IRacingWheelStatics2
+    b"n,n,n,n,n,n,n,n,n,n,n,n,n,o,n,n,n,n,n,n,no,no,no,no,no,no,no,no,no,no,no,nA,nA,no,no,no,no,no,no", // IPropertyValue
+    b"o,no,no,no,no,no,qo,qo,fo,do,no,no,no,no,go,qo,qo,qo,qo,go,nno,nno,nno,nno,nno,nno,nno,nno,nno,nno,nno,nao,nao,nno,nno,nno,nno,nno,nno", // IPropertyValueStatics
+    b"o,o,o,o,o,o,o,o,o,o,o,o,o,n,n,nn,no", // IUriRuntimeClass
+    b"o,o", // IUriRuntimeClassWithAbsoluteCanonicalUri
+    b"no,nno", // IUriRuntimeClassFactory
+    b"no,no", // IUriEscapeStatics
+    b"o", // IStringable
+    b"no", // IWwwFormUrlDecoderRuntimeClass
+    b"no", // IWwwFormUrlDecoderRuntimeClassFactory
+    b"o,o", // IWwwFormUrlDecoderEntry
+    b"", // IDeferral
+    b"no", // IDeferralFactory
+    b"", // IClosable
+    b"", // IPropertySet
+    b"n,o", // IMapChangedEventArgs
+    b"o", // IMemoryBuffer
+    b"no", // IMemoryBufferFactory
+    b"n,nn,q", // IMemoryBufferReference
+    b"n,n,n,,", // IAsyncInfo
+    b"n,n,n,n,n,n,n,n,n,n,n,n,nn", // IUISettings
+    b"n,nn,q", // IUISettings2
+    b"nn,nn,q", // IUISettings3
+    b"n,nn,q", // IUISettings4
+    b"n,nn,q", // IUISettings5
+    b"nn,q,nn,q", // IUISettings6
+    b"n,o,nn,q", // IAccessibilitySettings
+    b"o,o", // IAnalyticsInfoStatics
+    b"o,o", // IAnalyticsVersionInfo
+    b"o", // IAnalyticsVersionInfo2
+    b"nn,nnn,nnnn,nnn,nnn,nnn,nnn,nnn,nnn,nnnn", // IApiInformationStatics
+    b"n,o,o,o,o,o", // IEasClientDeviceInformation
+    b"o,o", // IEasClientDeviceInformation2
+    b"o,o,o,o", // ILanguage
+    b"n", // ILanguage2
+    b"o", // ILanguage3
+    b"no", // ILanguageExtensionSubtags
+    b"no", // ILanguageFactory
+    b"nn,o", // ILanguageStatics
+    b"nn", // ILanguageStatics2
+    b"o,n,o,o", // IApplicationLanguagesStatics
+    b"o,o,o,o,o,n", // IGlobalizationPreferencesStatics
+    b"o,o,o,o,no,nno,nn,q", // INetworkInformationStatics
+    b"o,n,o,o,o,o,qqo,qqno,o", // IConnectionProfile
+    b"n,n,o,o,o,o,n,qqnqo,qqqo", // IConnectionProfile2
+    b"n,n,n,n", // IConnectionCost
+    b"n", // IConnectionCost2
+    b"n,n,n,o,n,o", // INetworkAdapter
+    b"n,n", // INetworkItem
+    b"o,o,o,o,o,o", // IDataPlanStatus
+    b"n,n", // INetworkSecuritySettings
+    b"o,o,o,o,n,nn", // IHostName
+    b"no", // IHostNameFactory
+    b"nnn", // IHostNameStatics
+    b"o,o", // IIPInformation
+    b"o,o,nno,no,no", // IKeyCredentialManagerStatics
+    b"o,no", // IUserConsentVerifierStatics
+    b"n", // IGraphicsCaptureSessionStatics
+    b"n,n,n", // IBuffer
+    b"no", // IBufferFactory
+    b"no,no", // IBufferStatics
+    b"n,n,n,n,n,n,nn,n,nnn,n,g,n,n,q,n,n,q,f,d,q,q,nn,nn,o,o,o,o", // IDataWriter
+    b"no", // IDataWriterFactory
+    b"n,n,n,n,n,n,n,n,nn,no,n,n,n,n,n,n,n,n,n,n,no,n,n,no,o,o", // IDataReader
+    b"no", // IDataReaderFactory
+    b"no", // IDataReaderStatics
+    b"nnno", // IInputStream
+    b"no,o", // IOutputStream
+    b"n,q,qo,qo,n,q,o,n,n", // IRandomAccessStream
+    b"o,nn,nnn,nn,q,nn,q", // IDispatcherQueue
+    b"n", // IDispatcherQueue2
+    b"o", // IDispatcherQueueStatics
+    b"o,o", // IDispatcherQueueController
+    b"o", // IDispatcherQueueControllerStatics
+    b"n,q,n,n,n,,,nn,q", // IDispatcherQueueTimer
+    b"o", // IDispatcherQueueShutdownStartingEventArgs
+    b"", // IBufferByteAccess, see `shape`
+    b"", // IMemoryBufferByteAccess
+    b"o,o,o,no,no,nn,q,nn,q", // IMediaDeviceStatics
+    b"o,n", // IDefaultAudioDeviceChangedEventArgs
+    b"no,go,no", // IDeviceAccessInformationStatics
+    b"nn,q,n", // IDeviceAccessInformation
+    b"nno", // IUIViewSettingsInterop
+    b"n", // IUIViewSettings
+    b"nno", // IInputPaneInterop
+    b"nn,q,nn,q,n", // IInputPane
+    b"n,n", // IInputPane2
+    b"o,o,o,no,o,no,no,nno,no,no,no,no,o,nno,nno,no,nno", // IXmlDocument
+    b"o,n,n,o,o,o,o,o,o,o,o,n,o,nno,nno,no,no,no,o,o,o,,n", // IXmlNode
+    b"o,o,n", // IXmlNodeSerializer
+    b"no,no,nno,nno", // IXmlNodeSelector
+    b"n,nn,no", // IXmlDocumentIO
+    b"o,no,nn,n,no,no,no,no,nnn,nno,nn,no,nno", // IXmlElement
+    b"o,n,o,n", // IXmlAttribute
+    b"no", // IXmlText
+    b"o,n,n,nno,n,nn,nn,nnn", // IXmlCharacterData
+    b"", // IXmlCDataSection
+    b"", // IXmlComment
+    b"o,o,n", // IXmlProcessingInstruction
+    b"o,o,o", // IXmlDocumentType
+    b"", // IXmlDocumentFragment
+    b"n,no", // IXmlNodeList
+    b"n,no,no,no,no,nno,nno,no", // IXmlNamedNodeMap
+    b"o,no,no", // IToastNotificationManagerStatics
+    b"o", // IToastNotificationManagerStatics2
+    b"o", // IToastNotificationManagerStatics5
+    b"o,no,o,o", // IToastNotificationManagerForUser
+    b"no", // IToastNotificationFactory
+    b"o,n,o,nn,q,nn,q,nn,q", // IToastNotification
+    b"n,o,n,o,n,n", // IToastNotification2
+    b"n,n,n,n,n,o", // IToastNotifier
+    b"n,nn,nnn,nn,n,,n", // IToastNotificationHistory
+    b"o", // IToastActivatedEventArgs
+    b"n", // IToastDismissedEventArgs
+    b"", // IMMNotificationClient, see `shape`
+];
+fn shape(o: u64, i: u64, slot: u64) -> &'static [u8] {
+    // Those that aren't made from IInspectable have one method each.
+    if i == I_BUFFER_BYTES { return b"o"; }
+    if i == I_MEMORY_BYTES { return b"on"; }
+    // A PROPERTYKEY has 20 bytes.
+    if i == I_SOUND_WATCH { return match slot { 3 => b"nn", 4 | 5 => b"n", 6 => b"nnn", _ => b"nnnnnn" }; }
+    if i == I_WEAK_SOURCE { return b"o"; }
+    if i == I_WEAK { return b"no"; }
+    match slot { 3 => return b"no", 4 => return b"o", 5 => return b"n", _ => {} }
+    let e = peek(o + KIND);
+    // Of boxes only those of texts have pointers, and of lists those of objects too.
+    let all: &[u8] = match i {
+        I_VIEW => b"no,n,nnn,nnmn",
+        I_ITERABLE => b"o",
+        I_ITERATOR => b"o,n,n,nmn",
+        I_REFERENCE => if e == 12 { b"o" } else { b"n" },
+        I_REFERENCES => if e == 12 || e == 13 { b"nA" } else { b"no" },
+        I_ASYNC => match e { A_ACTION => b"n,o,", A_READ => b"n,o,o", _ => b"n,o,n" },
+        I_ASYNC_PROGRESS => if e == A_READ { b"n,o,n,o,o" } else { b"n,o,n,o,n" },
+        I_MAP => b"no,n,nn,o,nnn,n,",
+        I_MAP_VIEW => b"no,n,nn,oo",
+        I_OBSERVABLE => b"nn,q",
+        I_PAIR => b"o,o",
+        _ => SHAPES[(i - 1) as usize],
+    };
+    let (mut start, mut n) = (0usize, slot - 6);
+    while n != 0 && start < all.len() { if all[start] == b',' { n -= 1; } start += 1; }
+    let mut end = start;
+    while end < all.len() && all[end] != b',' { end += 1; }
+    &all[start..end]
+}
+/// How many a list or an iterator has at most to give.
+fn held(o: u64, i: u64) -> u64 { peek(if i == I_ITERATOR { peek(o + IT_LIST) } else { o } + V_COUNT) }
+
+/// The method at a place of a vtable, with its arguments at `at`.
+pub fn call<S: Sys>(s: &S, slot: u64, at: u64) -> Answer {
+    let p = s.r32(at)?;
+    // Of something else than an object of Mast's it can't be known how much is on the stack.
+    let Some((o, i)) = called(s, p)? else { return Ok(E_UNEXPECTED); };
+    // How much there is room for is asked of the list as it is now.
+    if i == I_VIEW && (peek(o + TYPE) == T_XML_LIST || peek(o + TYPE) == T_XML_MAP) { crate::winxml::refresh(s, o)?; }
+    let kinds = shape(o, i, slot);
+    let mark = room_mark(s);
+    let mut a = [0u64; 7];
+    let mut given = [0u64; 7];
+    let mut reals = [0u64; 7];
+    let (mut n, mut slots) = (0usize, 1u64);
+    while n < kinds.len() {
+        let (k, here) = (kinds[n], at + 4 * slots);
+        let v = s.r32(here)?;
+        slots += match k { b'q' | b'd' => 2, b'g' => 4, b'v' => 8, _ => 1 };
+        given[n] = v;
+        a[n] = match k {
+            b'q' | b'd' => s.r64(here)?,
+            // As 64-bit code passes them, by their address.
+            b'g' | b'v' => here,
+            b'o' | b'A' => if v == 0 { 0 } else { let to = room(s, 8); s.w64(to, s.r32(v)?)?; to }
+            b'a' => {
+                let count = a[n - 1];
+                if v == 0 || count == 0 { v } else {
+                    s.span(v, 4 * count, READ)?;
+                    let to = room(s, 8 * count);
+                    let mut c = 0u64;
+                    while c < count { s.w64(to + 8 * c, s.r32(v + 4 * c)?)?; c += 1; }
+                    to
+                }
+            }
+            b'm' => if v == 0 { 0 } else { room(s, 8 * least(a[n - 1], held(o, i)) + 8) },
+            _ => v,
+        };
+        // Real numbers are where the methods look for them, see `real`; what the program had there comes back.
+        if k == b'f' || k == b'd' { let place = VECTORS + 16 * (n as u64 + 1); reals[n] = s.t(place); s.set_t(place, a[n]); }
+        n += 1;
+    }
+    let r = crate::winclasses::method(s, slot, p, &a);
+    n = 0;
+    while n < kinds.len() { if kinds[n] == b'f' || kinds[n] == b'd' { s.set_t(VECTORS + 16 * (n as u64 + 1), reals[n]); } n += 1; }
+    let r = match r { Ok(r) => r, Err(f) => { room_back(s, mark); return Err(f); } };
+    n = 0;
+    while n < kinds.len() {
+        let (k, v) = (kinds[n], given[n]);
+        if v != 0 && (k == b'o' || k == b'A') {
+            let got = s.r64(a[n])?;
+            if k == b'A' && !failed(r) && got != 0 {
+                // The list itself has 8 bytes for each, and what it needs is before what is still to be read.
+                let count = s.r32(given[n - 1])?;
+                let mut c = 0u64;
+                while c < count { s.w32(got + 4 * c, s.r64(got + 8 * c)?)?; c += 1; }
+            }
+            s.w32(v, got)?;
+        }
+        if v != 0 && k == b'm' && !failed(r) && given[n + 1] != 0 {
+            let count = s.r32(given[n + 1])?;
+            let mut c = 0u64;
+            while c < count { s.w32(v + 4 * c, s.r64(a[n] + 8 * c)?)?; c += 1; }
+        }
+        n += 1;
+    }
+    room_back(s, mark);
+    let stack = s.t(RSP);
+    let to = stack + 4 * slots - TAKEN;
+    let back = s.r32(stack)?;
+    s.w32(to, back)?;
+    s.set_t(RSP, to);
+    Ok(r)
+}
