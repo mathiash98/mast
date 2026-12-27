@@ -69,7 +69,7 @@ pub fn set<S: Sys>(s: &S, o: u64, units: u64, period: u64, function: u64, argume
         poke(o + APC_ARGUMENT, argument);
     }
     // Threads that wait for it look again, and sleep no longer than until it is due.
-    sync::signal(s, o);
+    sync::look_again(s, o);
 }
 
 /// Stops a timer; its state stays. `TIMERS_DUE` may then be too soon, which costs one look at them all.

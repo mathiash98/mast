@@ -559,15 +559,11 @@ pub fn set_event<S: Sys>(s: &S, handle: u64, value: u64, old: u64) -> Answer {
 pub fn NtSetEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer { set_event(s, handle, 1, old) }
 pub fn NtResetEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer { set_event(s, handle, 0, old) }
 pub fn NtClearEvent<S: Sys>(s: &S, handle: u64) -> Answer { set_event(s, handle, 0, 0) }
-/// Sets the event long enough for the threads that wait for it now to see it, then resets it. As Microsoft's page
+/// The threads that wait for the event now go on, one of them if it resets by itself, and it is reset. As Microsoft's page
 /// warns, a thread that is about to wait may miss it.
 pub fn NtPulseEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer {
     let r = set_event(s, handle, 1, old)?;
     if r != SUCCESS { return Ok(r); }
-    let o = object::get(s, handle, EVENT).unwrap_or(0);
-    // The waiters run once each before it resets, as they hold the runtime's lock when they look.
-    let mut tries = 0u64;
-    while peek(o + object::WAITERS) != 0 && tries < 64 { s.give_way(); tries += 1; }
     set_event(s, handle, 0, 0)
 }
 pub fn NtCreateMutant<S: Sys>(s: &S, out: u64, _access: u64, attributes: u64, owned: u64) -> Answer {

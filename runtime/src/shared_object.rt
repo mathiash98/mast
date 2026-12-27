@@ -135,7 +135,7 @@ pub fn given<S: Sys>(s: &S, o: u64) -> Option<(u64, u64)> {
         poke(page + P_KIND, peek(o + TYPE));
         store(s, o);
         poke(page + P_MAGIC, OBJECT_MAGIC);
-        crate::sync::signal(s, o);
+        crate::sync::look_again(s, o);
     }
     let host = peek(o + O_HOST_NAME);
     Some((peek(o + O_FD), if peek8(host) != 0 { host } else { 0 }))
