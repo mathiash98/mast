@@ -1335,9 +1335,7 @@ static inline __attribute__((always_inline)) uint64_t call_direct(uint64_t t, Na
     if (matters) calls_begin(&crossing, n, v);
     uint64_t result = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))n->function)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     if (matters) calls_end(&crossing, v);
-#if defined(__x86_64__)
     if (doors_in) result = door_out(result);
-#endif
     FIELD(t, RAX) = types->result == 'i' || types->result == 'I' ? (uint32_t)result : result;
     return 0;
 }
