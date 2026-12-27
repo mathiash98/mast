@@ -348,6 +348,8 @@ final class Model {
         if let folder { panel.directoryURL = folder }
         if let name { panel.message = L("inside.panel", name) }
         guard panel.runModal() == .OK, let framework, let program = panel.url else { return }
+        // The opener has the rules for programs that are opened by themselves. In a chosen container it is that one's.
+        if container == nil, Opener.open([program]) { return }
         begins(program.lastPathComponent, phase: .window)
         run(framework.process(for: program, settings: settings, places: places, container: container), name: program.lastPathComponent)
     }

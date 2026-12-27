@@ -9,6 +9,9 @@ import Foundation
 public enum Opener {
     public static func place(in app: URL) -> URL { app.appending(path: "Contents/Frameworks/Mast.app") }
 
+    /// The programs and installer packages among files that a person dropped on the app.
+    public static func programs(in files: [URL]) -> [URL] { files.filter { $0.isFileURL && ["exe", "msi"].contains($0.pathExtension.lowercased()) } }
+
     @discardableResult
     public static func register(in app: URL, again: Bool = false) -> Bool {
         let opener = place(in: app)

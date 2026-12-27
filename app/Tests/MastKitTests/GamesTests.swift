@@ -87,6 +87,19 @@ import Testing
         #expect(MetalVR.isSetUp(root))
     }
 
+    @Test func takesProgramsAndPutsFilesWhereNothingIs() throws {
+        let files = ["/g/Game.EXE", "/g/PhysX.msi", "/g/read me.txt", "/g/exe"].map { URL(filePath: $0) }
+        #expect(Opener.programs(in: files + [URL(string: "https://example.com/a.exe")!]) == Array(files.prefix(2)))
+        let stand = try Stand(), new = try stand.file("new", "n"), place = new.deletingLastPathComponent().appending(path: "place")
+        try FileManager.default.createSymbolicLink(at: place, withDestinationURL: URL(filePath: "/nowhere at all"))
+        #expect(throws: POSIXError.self) { try Files.place(new, at: place) }
+        try FileManager.default.removeItem(at: place)
+        try Files.place(new, at: place)
+        #expect(Files.isFile(place) && !stand.has(new))
+        let other = try stand.file("other", "o")
+        #expect(throws: POSIXError.self) { try Files.place(other, at: place) }
+    }
+
     /// A container with nothing but Steam has only the 32-bit Program Files.
     @Test func putsItsFilesIntoAContainerOfSteamAlone() throws {
         let stand = try Stand(), kit = MetalVR(places: stand.places), root = try stand.folder("c")
