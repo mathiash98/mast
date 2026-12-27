@@ -106,21 +106,11 @@ pub fn RtlAddVectoredContinueHandler<S: Sys>(s: &S, first: u64, function: u64) -
     Ok(v)
 }
 pub fn RtlRemoveVectoredContinueHandler<S: Sys>(s: &S, handle: u64) -> Answer {
-    let mut link = crate::k_process::kept(s, CONTINUES);
-    while peek(link) != 0 && peek(link) != handle { link = peek(link); }
-    if peek(link) == 0 || handle == 0 { return Ok(0); }
-    poke(link, peek(handle));
-    give_back(handle);
-    Ok(1)
+    Ok(if crate::rtl::take_off(s, crate::k_process::kept(s, CONTINUES), handle) { 1 } else { 0 })
 }
 /// An exception's handler asked to go on: the continue handlers hear of it, up to one that says the same.
 pub fn going_on<S: Sys>(s: &S, pointers: u64) -> Result<(), Fault> {
-    let mut v = peek(crate::k_process::kept(s, CONTINUES));
-    while v != 0 {
-        let next = peek(v);
-        if s.call(peek(v + 16), &[pointers])? & 0xFFFFFFFF == 0xFFFFFFFF { break; }
-        v = next;
-    }
+    crate::rtl::ask_each(s, crate::k_process::kept(s, CONTINUES), pointers)?;
     Ok(())
 }
 

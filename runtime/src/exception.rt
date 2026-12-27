@@ -573,12 +573,7 @@ fn ask<S: Sys>(s: &S, r: u64, c: u64) -> Answer {
     poke(own + 0x28, 0);
     let code = peek32(r + R_CODE);
 
-    let mut v = s.p(VECTORED);
-    while v != 0 {
-        let next = peek(v);
-        if signed32(s.call(peek(v + 16), &[pointers])?) == 0xFFFFFFFFFFFFFFFF { return go_on(s, record, context); }
-        v = next;
-    }
+    if crate::rtl::ask_each(s, s.t(PROCESS) + VECTORED, pointers)? { return go_on(s, record, context); }
 
     let walk = scratch(s, CONTEXT_SIZE);
     copy(walk, context, CONTEXT_SIZE);

@@ -8,7 +8,7 @@
 use crate::effects::*;
 use crate::k_process::kept;
 use crate::module;
-use crate::own::{Wide, give_back, keep};
+use crate::own::{Wide, keep};
 use crate::process::guest_keep;
 use crate::state::*;
 use crate::status::*;
@@ -16,10 +16,10 @@ use crate::sync;
 
 /// Among the settings of `k_process`: where the section is.
 const SECTION: u64 = 1552;
-/// And the functions that hear of DLLs: the next, the function, and its context.
+/// And the functions that hear of DLLs: the next, one that `rtl::take_off` uses, the function, and its context.
 const HEARERS: u64 = 1560;
-const H_CALL: u64 = 8;
-const H_CONTEXT: u64 = 16;
+const H_CALL: u64 = 16;
+const H_CONTEXT: u64 = 24;
 
 fn section<S: Sys>(s: &S) -> Answer {
     let place = kept(s, SECTION);
@@ -105,12 +105,13 @@ pub fn tell<S: Sys>(s: &S, reason: u64, m: u64) -> Result<(), Fault> {
     s.w32(record + 4 * word, peek(m + module::SIZE))?;
     let mut h = peek(kept(s, HEARERS));
     let mut r = Ok(());
+    // One may take itself or another off the list.
+    crate::rtl::walk_begins(s);
     while h != 0 && r.is_ok() {
-        // One may take itself off the list.
-        let next = peek(h);
-        if let Err(e) = s.call(peek(h + H_CALL), &[reason, record, peek(h + H_CONTEXT)]) { r = Err(e); }
-        h = next;
+        if peek(h + H_CALL) != 0 { if let Err(e) = s.call(peek(h + H_CALL), &[reason, record, peek(h + H_CONTEXT)]) { r = Err(e); } }
+        h = peek(h);
     }
+    crate::rtl::walk_ends(s);
     crate::k_memory::free_guest(s, record);
     r
 }
@@ -118,7 +119,7 @@ pub fn tell<S: Sys>(s: &S, reason: u64, m: u64) -> Result<(), Fault> {
 pub fn LdrRegisterDllNotification<S: Sys>(s: &S, flags: u64, function: u64, context: u64, cookie: u64) -> Answer {
     if flags & 0xFFFFFFFF != 0 || function == 0 || cookie == 0 { return Ok(INVALID_PARAMETER); }
     s.span(cookie, s.word(cookie), WRITE)?;
-    let h = keep(24);
+    let h = keep(32);
     poke(h + H_CALL, function);
     poke(h + H_CONTEXT, context);
     // They are called in the order they came.
@@ -129,11 +130,5 @@ pub fn LdrRegisterDllNotification<S: Sys>(s: &S, flags: u64, function: u64, cont
     Ok(SUCCESS)
 }
 pub fn LdrUnregisterDllNotification<S: Sys>(s: &S, cookie: u64) -> Answer {
-    let mut link = kept(s, HEARERS);
-    while peek(link) != 0 {
-        let h = peek(link);
-        if h == cookie { poke(link, peek(h)); give_back(h); return Ok(SUCCESS); }
-        link = h;
-    }
-    Ok(DLL_NOT_FOUND)
+    Ok(if crate::rtl::take_off(s, kept(s, HEARERS), cookie) { SUCCESS } else { DLL_NOT_FOUND })
 }

@@ -178,12 +178,7 @@ fn ask<S: Sys>(s: &S, r: u64) -> Answer {
     poke32(pointers + 4, context);
     let code = peek32(record);
 
-    let mut v = s.p(VECTORED);
-    while v != 0 {
-        let next = peek(v);
-        if s.call(peek(v + 16), &[pointers])? & 0xFFFFFFFF == 0xFFFFFFFF { return go_on(s, record, context); }
-        v = next;
-    }
+    if crate::rtl::ask_each(s, s.t(PROCESS) + VECTORED, pointers)? { return go_on(s, record, context); }
 
     let inner = inner_handler(s, false);
     let mut frame = s.r32(s.t(TEB32))?;
