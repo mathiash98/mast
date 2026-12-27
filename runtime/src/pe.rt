@@ -150,9 +150,10 @@ const LAST_PAGE: u64 = 4096;
 /// file, before they were moved, so what is kept under it fits them.
 const HASHED: u64 = FACTS + 8 * FACT_COUNT;
 const HASH_SIZE: u64 = 32;
-/// "MASTIMG1", and what a file says that will never be whole.
+/// "MASTIMG1", what a file says that will never be whole, and one that a process is writing, whose number is in the upper half.
 const WHOLE: u64 = 0x31474D49_5453414D;
 const GIVEN_UP: u64 = 1;
+const WRITING: u64 = 2;
 /// What a smaller image takes isn't worth a file.
 const LEAST_SHARED: u64 = 0x40000;
 /// The disk keeps so much free.
@@ -162,6 +163,8 @@ const LEAST_FREE: u64 = 2 << 30;
 const I_NEXT: u64 = 0;
 const I_FILE: u64 = 8;
 const I_NAME: u64 = 16;
+/// Whether this process has pages of its own instead, as nobody will ever finish the file.
+const I_OWN: u64 = 34;
 const I_SIZE: u64 = 40;
 
 /// Whether an image's pages can be a file's: its sections follow each other without a gap, at multiples of a page.
@@ -189,7 +192,7 @@ pub fn shared_file<S: Sys>(s: &S, whole: u64, facts: u64) -> Option<(u64, bool)>
     poke8(name + 17, 0);
     let mut i = s.p(SHARED_IMAGES);
     while i != 0 {
-        if peek(i + I_NAME) == peek(name) && peek(i + I_NAME + 8) == peek(name + 8) { return Some((peek(i + I_FILE), true)); }
+        if peek(i + I_NAME) == peek(name) && peek(i + I_NAME + 8) == peek(name + 8) { return if peek8(i + I_OWN) != 0 { None } else { Some((peek(i + I_FILE), true)) }; }
         i = peek(i + I_NEXT);
     }
     let Ok((fd, there, _)) = s.share(name, whole + LAST_PAGE) else { return None; };
@@ -198,7 +201,13 @@ pub fn shared_file<S: Sys>(s: &S, whole: u64, facts: u64) -> Option<(u64, bool)>
     copy(i + I_NAME, name, 18);
     poke(i + I_NEXT, s.p(SHARED_IMAGES));
     s.set_p(SHARED_IMAGES, i);
+    if !there { put_state(s, fd, whole, WRITING | s.host_id() << 32); }
     Some((fd, there))
+}
+fn put_state<S: Sys>(s: &S, fd: u64, whole: u64, state: u64) {
+    let c = scratch(s, 8);
+    poke(c, state);
+    let _ = s.write(fd, c, 8, Some(whole));
 }
 /// Where the image of the file has to be, once another process has written all of it. None if that doesn't happen.
 pub fn shared_place<S: Sys>(s: &S, fd: u64, whole: u64, facts: u64) -> Option<u64> {
@@ -208,8 +217,15 @@ pub fn shared_place<S: Sys>(s: &S, fd: u64, whole: u64, facts: u64) -> Option<u6
         if s.read(fd, c, FACTS + 8 * FACT_COUNT, Some(whole)) != Ok(FACTS + 8 * FACT_COUNT) { return None; }
         let state = peek(c + STATE_OF);
         if state == WHOLE { break; }
+        // One that writes says so at once. If it was killed since, the others would wait at each of their starts.
+        let gone = if state & 0xFFFFFFFF == WRITING { !s.alive(state >> 32) } else { state == 0 && tries == 100 };
+        if gone { put_state(s, fd, whole, GIVEN_UP); }
         // Two seconds. It takes a tenth for 200 MB.
-        if state == GIVEN_UP || tries == 1000 { return None; }
+        if gone || state == GIVEN_UP || tries == 1000 {
+            let mut i = s.p(SHARED_IMAGES);
+            while i != 0 { if peek(i + I_FILE) == fd { poke8(i + I_OWN, 1); } i = peek(i + I_NEXT); }
+            return None;
+        }
         tries += 1;
         s.sleep(20000);
     }
@@ -235,9 +251,7 @@ pub fn give<S: Sys>(s: &S, fd: u64, size: u64, facts: u64, from: u64, base: u64)
 }
 /// The same when there is nothing to give.
 pub fn give_up<S: Sys>(s: &S, fd: u64, size: u64) {
-    let c = scratch(s, 8);
-    poke(c, GIVEN_UP);
-    let _ = s.write(fd, c, 8, Some(size));
+    put_state(s, fd, size, GIVEN_UP);
 }
 /// The process ends: the files that no other has go.
 pub fn ending<S: Sys>(s: &S) {

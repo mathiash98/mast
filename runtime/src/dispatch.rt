@@ -279,5 +279,8 @@ pub fn clock_page(t: u64, _page: u64) -> u64 { let s = Mac { thread: t }; crate:
 
 /// What a new thread runs, holding the runtime's lock, see `threads::run`.
 pub fn thread_main(t: u64) -> u64 { crate::threads::run(&Mac { thread: t }) }
+/// One of the calls that go by the heap's own lock, see `heap::quick`. The runtime's isn't held.
+pub fn heap(t: u64, which: u64) -> u64 { crate::heap::quick(&Mac { thread: t }, which) }
+
 /// Another thread asked this one to stop, see `threads::safepoint`.
 pub fn safepoint(t: u64) -> u64 { let s = Mac { thread: t }; let mark = s.t(SCRATCH); crate::threads::safepoint(&s); s.set_t(SCRATCH, mark); 0 }

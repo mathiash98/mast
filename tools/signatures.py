@@ -572,6 +572,11 @@ def real(f):
     return not f.guest
 
 
+# What Q_ALLOCATE and the numbers after it in runtime/src/heap.rt are.
+HEAP = {'rtl_RtlAllocateHeap': 4, 'rtl_RtlFreeHeap': 5, 'rtl_RtlReAllocateHeap': 6, 'rtl_RtlSizeHeap': 7,
+        'crt_malloc': 8, 'crt_free': 9, 'crt_calloc': 10, 'crt_realloc': 11}
+
+
 def assembly(functions):
     out = [HOLDER + '\n#include "host/state.h"\n#include "host/thunk.h"\n\n.text\n.p2align 2\n']
     used = sorted({f.kinds for f in functions if real(f) and f.status != 'stub' and not f.only32})
@@ -586,8 +591,9 @@ def assembly(functions):
             out.append('    .quad _mast_thunk_missing, 0x%X, Ln%d, 0x%X\n' % (result, f.id, 1 << 63 if error is None else error))
         else:
             # Which of those go without the runtime's lock, see `Lfree` in host/dispatch.s: the Mac's functions of one or two
-            # real numbers, double or single, and SwitchToThread. No error of a missing function looks like it.
-            free = 1 if f.kinds in ('Hd_d', 'Hdd_d') else 2 if f.kinds in ('Hf_f', 'Hff_f') else 3 if f.name == 'SwitchToThread' else 0
+            # real numbers, double or single, SwitchToThread, and those of the heaps, see `quick` in runtime/src/heap.rt. No error of a missing
+            # function looks like it.
+            free = 1 if f.kinds in ('Hd_d', 'Hdd_d') else 2 if f.kinds in ('Hf_f', 'Hff_f') else 3 if f.name == 'SwitchToThread' else HEAP.get(f.key, 0)
             out.append('    .quad _mast_thunk_%s, _%s, Ln%d, 0x%X\n' % (f.kinds, f.host or 'mast_' + f.key, f.id, free and 1 << 62 | free))
     # Of an ARM64 program, see shape_arm.
     out.append('.globl _mast_arm_shapes\n_mast_arm_shapes:\n    .quad 0\n')

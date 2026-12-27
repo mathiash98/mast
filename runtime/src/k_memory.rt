@@ -112,11 +112,8 @@ pub fn K32QueryWorkingSetEx<S: Sys>(s: &S, h: u64, list: u64, size: u64) -> Answ
     let p = s.span(list, 2 * word * count, WRITE)?;
     let mut i = 0u64;
     while i < count {
-        let value = match vm::query(s, s.rp(p + 2 * word * i)?) {
-            Some((_, _, _, _, state, protect, kind)) => if state != vm::MEM_COMMIT { 0 } else {
-                let shared = kind != vm::MEM_PRIVATE;
-                1 | (protect & 0x7FF) << 4 | if shared { 1 << 1 | 1 << 15 } else { 0 }
-            },
+        let value = match vm::page_kind(s, s.rp(p + 2 * word * i)?) {
+            Some((protect, kind)) => 1 | (protect & 0x7FF) << 4 | if kind != vm::MEM_PRIVATE { 1 << 1 | 1 << 15 } else { 0 },
             None => 0,
         };
         s.wp(p + 2 * word * i + word, value)?;
@@ -221,6 +218,13 @@ fn digest<S: Sys>(s: &S, at: u64) -> u64 {
     }
     if any == 0 { 0 } else { h | 1 }
 }
+/// For each of the pages from number `first` to `last` of a watched region a byte: 0 if it is as it was when the program got it. To read
+/// such a page would make the Mac give it memory. The caller gives the bytes back.
+fn used<S: Sys>(s: &S, r: u64, first: u64, last: u64) -> u64 {
+    let to = keep(last - first + 1);
+    s.touched(peek(r + W_BASE) + PAGE * first, PAGE * (last - first + 1), to);
+    to
+}
 /// GetWriteWatch: 0 if it could, with the pages that changed, as many as there is room for, and the size of a page.
 /// WRITE_WATCH_FLAG_RESET, 1, forgets them.
 pub fn GetWriteWatch<S: Sys>(s: &S, flags: u64, at: u64, size: u64, to: u64, count: u64, unit: u64) -> Answer {
@@ -232,25 +236,31 @@ pub fn GetWriteWatch<S: Sys>(s: &S, flags: u64, at: u64, size: u64, to: u64, cou
     if room != 0 { s.span(to, 8 * room, WRITE)?; }
     let (first, last) = ((at - peek(r + W_BASE)) / PAGE, (at + size - 1 - peek(r + W_BASE)) / PAGE);
     let (mut i, mut n) = (first, 0u64);
+    let used = used(s, r, first, last);
     while i <= last && n < room {
         let page = peek(r + W_BASE) + PAGE * i;
-        let now = digest(s, page);
+        let now = if peek8(used + i - first) == 0 { 0 } else { digest(s, page) };
         if now != peek(peek(r + W_DIGESTS) + 8 * i) {
-            s.w64(to + 8 * n, page)?;
+            // There is room for it, as was seen above.
+            let _ = s.w64(to + 8 * n, page);
             n += 1;
             if flags & 1 != 0 { poke(peek(r + W_DIGESTS) + 8 * i, now); }
         }
         i += 1;
     }
+    give_back(used);
     s.w64(count, n)?;
     Ok(0)
 }
 pub fn ResetWriteWatch<S: Sys>(s: &S, at: u64, size: u64) -> Answer {
     let r = watched(s, at, size);
     if r == 0 || size == 0 { fail(s, ERROR_BAD_PARAMETER)?; return Ok(0xFFFFFFFF); }
-    let mut i = (at - peek(r + W_BASE)) / PAGE;
+    let first = (at - peek(r + W_BASE)) / PAGE;
     let last = (at + size - 1 - peek(r + W_BASE)) / PAGE;
-    while i <= last { poke(peek(r + W_DIGESTS) + 8 * i, digest(s, peek(r + W_BASE) + PAGE * i)); i += 1; }
+    let used = used(s, r, first, last);
+    let mut i = first;
+    while i <= last { poke(peek(r + W_DIGESTS) + 8 * i, if peek8(used + i - first) == 0 { 0 } else { digest(s, peek(r + W_BASE) + PAGE * i) }); i += 1; }
+    give_back(used);
     Ok(0)
 }
 

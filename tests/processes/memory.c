@@ -4,6 +4,7 @@
 // memory.c: what processes share of an image is each one's own once it writes there, and what memory that a program gives back still is.
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Large enough that the image is shared, with pointers, which are moved with the image.
@@ -35,6 +36,7 @@ int main(int n, char **v) {
     typedef DWORD (WINAPI *Offer)(void *, SIZE_T, int);
     HMODULE k = GetModuleHandleA("kernel32.dll");
     is("the image as the file has it", whole());
+    if (n == 2) { puts("here"); fflush(stdout); Sleep(atoi(v[1])); return 0; }
     if (n > 2) {
         // A child: it writes all over its own, tells so, and looks again once the others have, too.
         HANDLE ready = OpenSemaphoreA(SEMAPHORE_ALL_ACCESS, 0, "memory.ready"), go = OpenEventA(SYNCHRONIZE, 0, "memory.go");

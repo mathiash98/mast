@@ -424,7 +424,7 @@ _mast_direct:
     cmp w16, #1
     b.eq Lfree
     b.lo 3f
-    // An export of Mast's that needs no lock either has bit 62 in its row, and 1 to 3 for what it is.
+    // An export of Mast's that needs no lock either has bit 62 in its row, and 1 to 11 for what it is.
     and w17, w8, #0x3FFFFFFF
     adrp x16, _mast_export_limit@PAGE
     ldr x16, [x16, _mast_export_limit@PAGEOFF]
@@ -518,9 +518,12 @@ Lnot_left:
     ldr x9, [x19, #CPU_NARROW]
     cbnz x9, Llocked
 1:  str x22, [x19, #THREAD_EXPORT]
-    // All of the thread's registers are there for who sees that it isn't in guest code.
+    // All of the thread's registers are there for who sees that it isn't in guest code. An export of Mast's takes a moment only: 2, so that
+    // who asks for them waits for its result.
+    lsr w9, w22, #31
+    lsl x9, x9, #1
     add x10, x19, #THREAD_IN_GUEST
-    stlr xzr, [x10]
+    stlr x9, [x10]
     tbnz w22, #31, Lpure
     mov x0, x19
     and w1, w22, #0x3FFFFFFF
@@ -532,6 +535,7 @@ Lfreed:
     dmb ish
     ldr x9, [x19, #THREAD_SAFEPOINT]
     cbnz x9, 1f
+Lunstopped:
     bl _x86_code_epoch
     ldr x10, [sp, #DIRECT_EPOCH]
     cmp x0, x10
@@ -562,8 +566,8 @@ Lmaybe_left:
     b.hi Lnot_left
     b Llocked
 
-// Mathematics, which only has registers to do with, and SwitchToThread. A result that isn't finite may be an error, which the
-// program hears of with the lock: the function is called again.
+// Mathematics, which only has registers to do with, SwitchToThread, and what the heaps do with a lock of their own. A result that isn't
+// finite may be an error, which the program hears of with the lock: the function is called again.
 Lpure:
     and w9, w22, #0x3FFFFFFF
     adrp x23, _mast_exports@PAGE
@@ -573,6 +577,7 @@ Lpure:
     ldr w23, [x23, #24]
     cmp w23, #3
     b.eq 2f
+    b.hi Lheap
     ldr d0, [x19, #XMM0]
     ldr d1, [x19, #XMM0 + 16]
     bl _mast_call_host
@@ -591,6 +596,28 @@ Lpure:
     mov x9, #1
     str x9, [x19, #RAX]
     b Lfreed
+Lheap:
+    mov x0, x19
+    mov w1, w23
+    bl _mast_heap
+    cmp x0, #2
+    b.eq Llocked
+    mov x21, x0
+    mov x9, #1
+    str x9, [x19, #THREAD_IN_GUEST]
+    dmb ish
+    ldr x9, [x19, #THREAD_SAFEPOINT]
+    cbnz x9, 3f
+    str x21, [x19, #RAX]
+    b Lunstopped
+    // It is asked to stop. Who does so may give it other registers, but not before the result is in them.
+3:  mov x9, #2
+    add x10, x19, #THREAD_IN_GUEST
+    stlr x9, [x10]
+    bl _mast_runtime_lock
+    str x21, [x19, #RAX]
+    str xzr, [x19, #THREAD_IN_GUEST]
+    b _mast_returned
 
 // From _mast_returned, with the runtime's lock held, and any safepoint passed.
 Ldirect_back:

@@ -56,7 +56,7 @@ const PLACES: u64 = 16;
 
 /// The host's counts, see `host/ui.m`: each processor's idle and whole time in ticks, how long transfers of the disk with an open file
 /// took together in ns, and the bytes that the graphics card uses.
-const UI_COUNTS: u64 = 66;
+pub const UI_COUNTS: u64 = 66;
 
 fn thing<S: Sys>(s: &S, h: u64, counter: bool) -> u64 {
     match object::get_held(s, h, object::HELD_QUERY) { Ok(o) => if (peek(o + Q_COUNTER) != 0) == counter { o } else { 0 }, Err(_) => 0 }

@@ -362,7 +362,7 @@ _mast_intel_end:
     cmp ecx, 1
     je 1f
     jb Llocked
-    // An export of Mast's that needs no lock either has bit 62 in its row, and 1 to 3 for what it is, but in a 32-bit program its
+    // An export of Mast's that needs no lock either has bit 62 in its row, and 1 to 11 for what it is, but in a 32-bit program its
     // arguments are on the stack.
     test r13, r13
     jnz Llocked
@@ -413,10 +413,10 @@ _mast_intel_end:
     mov rax, [rax + W_OWN + 0x58]
     mov gs:[0x58], rax
 3:  mov [rbx + THREAD_EXPORT], r14
-    mov qword ptr [rbx + THREAD_IN_GUEST], 0
     test r14d, r14d
     js Lpure
     mov rdi, rbx
+    mov qword ptr [rbx + THREAD_IN_GUEST], 0
     mov esi, r14d
     and esi, 0x3FFFFFFF
     call _mast_native_free
@@ -431,6 +431,8 @@ Lfreed:
 Lpure:
     mov r13d, [r15 + 24]
     cmp r13d, 3
+    ja Lheap
+    mov qword ptr [rbx + THREAD_IN_GUEST], 2
     je 2f
     mov r12, [r15 + 8]
     movsd xmm0, qword ptr [rbx + XMM0]
@@ -456,6 +458,27 @@ Lpure:
 2:  call _sched_yield
     mov qword ptr [rbx + RAX], 1
     jmp Lfreed
+// What the heaps do with a lock of their own. Who asks for the thread's registers waits for the result: 2, see host/dispatch.s.
+Lheap:
+    mov qword ptr [rbx + THREAD_IN_GUEST], 2
+    mov rdi, rbx
+    mov esi, r13d
+    call _mast_heap
+    cmp rax, 2
+    je Llocked
+    mov [rbx + I_HOST], rsp
+    mov qword ptr [rbx + THREAD_IN_GUEST], 1
+    mfence
+    cmp qword ptr [rbx + THREAD_SAFEPOINT], 0
+    jne 1f
+    mov [rbx + RAX], rax
+    jmp Lunlocked
+1:  mov r13, rax
+    mov qword ptr [rbx + THREAD_IN_GUEST], 2
+    call _mast_runtime_lock
+    mov [rbx + RAX], r13
+    mov qword ptr [rbx + THREAD_IN_GUEST], 0
+    jmp _mast_returned
 Llocked:
     // 2: it runs no guest code while it waits for the lock, see host/dispatch.s.
     mov qword ptr [rbx + THREAD_IN_GUEST], 2

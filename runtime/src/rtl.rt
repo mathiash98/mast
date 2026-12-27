@@ -238,7 +238,7 @@ pub fn RtlDestroyHeap<S: Sys>(s: &S, handle: u64) -> Answer {
     Ok(0)
 }
 pub fn RtlValidateHeap<S: Sys>(s: &S, handle: u64, _flags: u64, at: u64) -> Answer {
-    Ok(match heap::of(s, handle) { Some(h) => if at == 0 || heap::size(s, h, at) != None { 1 } else { 0 }, None => 0 })
+    Ok(match heap::of(s, handle) { Some(h) => if if at == 0 { heap::sound(s, h) } else { heap::size(s, h, at) != None } { 1 } else { 0 }, None => 0 })
 }
 
 pub fn RtlInitializeCriticalSection<S: Sys>(s: &S, at: u64) -> Answer { sync::section_new(s, at, 2000)?; Ok(SUCCESS) }

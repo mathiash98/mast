@@ -128,7 +128,7 @@ fn setting<S: Sys>(s: &S, scheme: u64, group: u64, setting: u64, battery: bool) 
     let at = scratch(s, 32);
     let i = which + if battery { 2 } else { 0 };
     // See `counts` in host/ui.m. A Mac without a battery has nothing for one.
-    if i >= s.ui(65, 4, at, 0, 0, 0, 0) { return Ok(None); }
+    if i >= s.ui(crate::pdh::UI_COUNTS, 4, at, 0, 0, 0, 0) { return Ok(None); }
     Ok(Some(peek(at + 8 * i)))
 }
 /// PowerReadACValue: a REG_DWORD. Without a buffer it tells the size.
