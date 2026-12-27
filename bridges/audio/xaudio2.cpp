@@ -109,6 +109,21 @@ public:
     virtual IXAudio2Voice *face() = 0;
 };
 
+// Calls the method of this number of an object of the program's, for the calls that come in each turn. In the arm64 build native code finds
+// a 64-bit program's method by a fault, which takes some 5 µs, and this doesn't. Elsewhere it says that the caller is to call.
+static bool told(void *object, size_t method, const char *types, std::initializer_list<uint64_t> more = {}) {
+#if defined(__aarch64__) && !defined(MAST_IOS)
+    if (host->narrow) return false;
+    uint64_t a[4] = { reinterpret_cast<uint64_t>(object) };
+    std::copy(more.begin(), more.end(), a + 1);
+    host->call_program((*static_cast<const mbi_addr *const *>(object))[method], types, a);
+    return true;
+#else
+    (void)object; (void)method; (void)types; (void)more;
+    return false;
+#endif
+}
+
 // A change that waits for CommitChanges, or for the engine's thread.
 struct Operation { UINT set; VoiceBase *voice; std::function<void()> what; };
 
@@ -653,7 +668,7 @@ public:
             uint64_t have = 0, need = static_cast<uint64_t>(step * n) + 1;
             for (auto &q : queue) { have += q.loops ? need : q.end - (&q == &queue.front() ? std::min(at, q.end) : q.first); if (have >= need) break; }
             UINT bytes = have >= need ? 0 : static_cast<UINT>(adpcm.block ? ((need - have + adpcm.samples - 1) / adpcm.samples) * adpcm.block : (need - have) * format.frame());
-            engine.call(l, [&] { if (engine.version) callback->OnVoiceProcessingPassStart(bytes); else reinterpret_cast<IXAudio20VoiceCallback *>(callback)->OnVoiceProcessingPassStart(); });
+            engine.call(l, [&] { if (told(callback, 0, engine.version ? "vpI" : "vp", { bytes })) return; if (engine.version) callback->OnVoiceProcessingPassStart(bytes); else reinterpret_cast<IXAudio20VoiceCallback *>(callback)->OnVoiceProcessingPassStart(); });
         }
         mix.assign(static_cast<size_t>(n) * channels, 0);
         uint32_t made = 0;
@@ -684,7 +699,7 @@ public:
         }
         if (made || !effects.empty()) finish(l);
         if (tails && queue.empty()) tails = false;
-        if (callback) engine.call(l, [&] { callback->OnVoiceProcessingPassEnd(); });
+        if (callback) engine.call(l, [&] { if (!told(callback, 1, "vp")) callback->OnVoiceProcessingPassEnd(); });
     }
     // One frame for the resampler, read many at a time.
     uint32_t chunk_at = 0, chunk_have = 0;
@@ -704,7 +719,7 @@ public:
 void Engine::turn(Lock &l) {
     uint64_t start = audio::now();
     auto all = callbacks;
-    if (!all.empty()) call(l, [&] { for (auto *c : all) c->OnProcessingPassStart(); });
+    if (!all.empty()) call(l, [&] { for (auto *c : all) if (!told(c, 0, "vp")) c->OnProcessingPassStart(); });
     if (!mastering) return;
     for (auto *v : voices) if (v->kind != VoiceBase::source) v->mix.assign(static_cast<size_t>(v->frames()) * v->channels, 0);
     // The voices of now, in the order that sound goes. One that goes meanwhile is waited for in `destroy`, or is not
@@ -724,7 +739,7 @@ void Engine::turn(Lock &l) {
     busy_time += took;
     least = least ? std::min(least, took) : took;
     most = std::max(most, took);
-    if (!all.empty()) call(l, [&] { for (auto *c : all) c->OnProcessingPassEnd(); });
+    if (!all.empty()) call(l, [&] { for (auto *c : all) if (!told(c, 1, "vp")) c->OnProcessingPassEnd(); });
 }
 
 // What both versions' interfaces do.

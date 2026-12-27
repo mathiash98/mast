@@ -659,7 +659,8 @@ static int is_door(uint64_t at) { return at - (uint64_t)mast_first_door < 8 * DO
 static uint64_t door(uint64_t function, uint64_t native, uint64_t second) {
     uint64_t *there = table_find(&by_door, function), number = there ? *there - 1 : door_count;
     if (!there) {
-        if (door_count == DOORS) { bridge_say("there are more functions between the program and its bridges than Mast has doors for"); return function; }
+        static int said;
+        if (door_count == DOORS) { if (!said++ && DOORED) bridge_say("there are more functions between the program and its bridges than Mast has doors for"); return function; }
         mast_doors[number][0] = native;
         mast_doors[number][1] = second;
         door_count++;
@@ -689,7 +690,8 @@ static uint64_t door_out(uint64_t at) {
 #else
 #define INTO "\x0f\x05\xc3\xcc\xcc\xcc\xcc\xcc"
 #endif
-#if defined(__x86_64__)
+#if !defined(MAST_IOS)
+// In the arm64 build native code can call an x86 program's function by its own address, but each such call is a fault, which takes some 5 µs.
 uint64_t bridge_door_in(uint64_t function) {
     if (!guests(function)) return function;
     os_unfair_lock_lock(&tables);
@@ -1078,6 +1080,8 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #if defined(__x86_64__)
             case 'p': if (!guests(v) || (page_of(v) & (PAGE_EXECUTE | PAGE_WRITE)) != PAGE_EXECUTE) break;  // or go on
             case 'c': v = door_in(v); break;
+#elif !defined(MAST_IOS)
+            case 'c': v = bridge_door_in(v); break;
 #endif
             }
             if (a->where == 0) { registers[a->at] = v; continue; }
@@ -1104,6 +1108,8 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #if defined(__x86_64__)
             case 'p': if (!guests(v) || (page_of(v) & (PAGE_EXECUTE | PAGE_WRITE)) != PAGE_EXECUTE) break;  // or go on
             case 'c': v = door_in(v); break;
+#elif !defined(MAST_IOS)
+            case 'c': v = bridge_door_in(v); break;
 #endif
             case 'f':
                 if (a->where == 1) registers[8 + a->at] = (uint32_t)real; else *(uint32_t *)(out + a->at) = (uint32_t)real;
@@ -1211,7 +1217,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             uint64_t *to = types->a[i].kind == 'p' || (types->a[i].kind == '{' && types->a[i].way != 'i') ? (uint64_t *)slot_of(t, types, stack, i) : NULL;
             if (to && !((uint64_t)to & 7) && guests((uint64_t)to) && (page_of((uint64_t)to) & (PAGE_READ | PAGE_WRITE)) == (PAGE_READ | PAGE_WRITE) && is_door(*to)) *to = door_out(*to);
         }
-    }
+    } else if (doors_in) result = door_out(result);     // and what is in memory is found out when the program calls it, see fetch
     switch (types->result) {
     case 'b': result = (uint32_t)(int32_t)(int8_t)result; break;
     case 'B': result = (uint8_t)result; break;
@@ -1378,6 +1384,9 @@ const mbi_interface *bridge_longer(uint64_t object, const mbi_interface *of, uin
 
 static uint64_t fetch(uint64_t t, uint64_t at) {
     if (guests(at)) return 0;
+    // A function of its own that a bridge gave back as it got it.
+    uint64_t own = door_out(at);
+    if (own != at) return own;
     if (mast_tape) mast_tape_engine(NULL);
     os_unfair_lock_lock(&tables);
     uint64_t *there = table_find(&by_function, at);
@@ -1901,7 +1910,7 @@ static mbi_addr host_export_for_program(const char *module, const char *name) {
     return 0;
 }
 static mbi_status host_describe_program_function(mbi_addr function, const char *text, const void *const *refs) {
-    function = BEHIND(function);
+    function = door_out(BEHIND(function));
     if (!guests(function)) return MBI_BAD_ARGUMENT;
     Scope *scope = CALLERS_SCOPE();
     os_unfair_lock_lock(&tables);
