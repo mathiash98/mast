@@ -16,7 +16,7 @@ PAGES = {"welcome": ("games", ""), "games": ("games", ""), "grid": ("games", "")
          "game": ("games", "1245620"), **{"game-" + g: ("games", "1245620") for g in ("graphics", "mullion", "screen", "system", "start", "this", "dlls", "variables", "caches")},
          "graphics": ("graphics", ""), "graphics-open": ("graphics", "folds"), "engines": ("engines", ""), "toolkit": ("toolkit", ""), "vr": ("vr", ""),
          "updates": ("updates", ""), **{"updates-" + u: ("updates", u) for u in ("newest", "found", "loading", "ready", "held", "installing", "updated", "none", "unsigned", "space")},
-         "storage": ("storage", ""), "settings": ("settings", ""), "settings-open": ("settings", "folds")}
+         "storage": ("storage", ""), "logs": ("logs", ""), "logs-watch": ("logs", "watch"), "settings": ("settings", ""), "settings-open": ("settings", "folds")}
 # The pages of a person who has only just begun: no launcher, no engine of Apple's.
 NEW = {"welcome", "ubisoft", "ubisoft-fetched"}
 
@@ -53,6 +53,10 @@ def stand(root, page, o):
         put(toolkit / "Resources/Info.plist", '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>4.0</string></dict></plist>')
         put(support / "MetalVR/bin/metalvrd", "#!/bin/sh\n"); (support / "MetalVR/bin/metalvrd").chmod(0o755)
         put(support / "MetalVR/lib/metalvr/VERSION", "MetalVR 0.4.0 (made up)")
+    if page.startswith("logs"):
+        put(support / "Logs/Watched/2026-12-27 06.30.00/Frostline.exe-4711.txt", "mast: LoadLibrary: no d3dx9_43.dll\nmast: the process ends with 0xC0000135\n")
+        put(support / "Logs/2026-12-26-194523-Kitebound.exe-862.mast.crash", "Mast's report of a program that stopped\n")
+        put(support / "Logs/ELDEN RING.exe-display.log", "06:30:00.120 a window of 1920x1080\n")
     settings = {"framework": str(framework), "started": page != "welcome", "openingAnimation": False, "automaticUpdates": False, "loadPictures": False, "appearance": "dark" if o.dark else "light", "theme": o.theme,
                 "language": o.language, "layout": "grid" if page == "grid" else "list", "shelf": page.split("-")[0] if page.split("-")[0] in ("epic", "ubisoft", "other") else "steam", "vr": {"on": False, "headset": o.headset, "client": ""}}
     put(support / "App/settings.json", json.dumps(settings))

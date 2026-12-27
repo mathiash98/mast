@@ -574,6 +574,7 @@ fn spawn<S: Sys>(s: &S, image: Wide, fds: u64, count: u64, kind: u64, steam: u64
     let program = scratch(s, 1032);
     let size = crate::bridge::mac_path(s, { let mut w = Buffer::new(s); w.wide(image); w.done().at }, program, 1025);
     let e = if size != 0 && size < 1025 { crate::choices::environment(s, e.at, program, false, false, steam, peek(given + 16)) } else { e.at };
+    let kind = if crate::choices::own_code(s, e) { kind | crate::launch::OWN_CODE } else { kind };
     // argv[0] is a name only: the path is the executable's own, or the one beside it for games.
     let path = helper(s, s.own_path().map_err(|_| NOT_SUPPORTED)?, kind);
     s.spawn(path, a.at, e, fds, count).map_err(from_host)

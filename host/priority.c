@@ -30,7 +30,7 @@ static void look(void) {
     as_on_mac = wanted && !strcmp(wanted, "mac");
 #endif
     uint32_t size = sizeof path;
-    game = !_NSGetExecutablePath(path, &size) && strstr(path, "/mast-host-game.app/") != NULL;
+    game = !_NSGetExecutablePath(path, &size) && (strstr(path, "/mast-host-game.app/") || strstr(path, "/mast-host-own-game.app/"));
 }
 
 // This thread's level: THREAD_PRIORITY_IDLE (-15) to THREAD_PRIORITY_TIME_CRITICAL (15), or 0x100 for a thread that

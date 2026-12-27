@@ -156,9 +156,10 @@ fn look<S: Sys>(s: &S, text: Piece, program: u64, game: bool) -> Found {
 /// `options` has the variables for the runtime itself in the same form, `arguments` what the command line gets, and `start` the
 /// program to start in place of the one that was named, a path from the game's folder on.
 /// `later` has the engines' texts of settings from Mast's own rules, which are joined with a person's rather than lost to them.
-struct Chosen<'a, S> { bridges: Piece, set: Buffer<'a, S>, options: Buffer<'a, S>, arguments: Piece, start: Piece, later: Buffer<'a, S>, ruling: bool }
+/// `logs`, `trace` and `detail` are for the next game alone, see `watched`.
+struct Chosen<'a, S> { bridges: Piece, set: Buffer<'a, S>, options: Buffer<'a, S>, arguments: Piece, start: Piece, later: Buffer<'a, S>, ruling: bool, logs: Piece, trace: Piece, detail: bool }
 impl<'a, S: Sys> Chosen<'a, S> {
-    fn new(s: &'a S) -> Chosen<'a, S> { Chosen { bridges: NOTHING, set: Buffer::new(s), options: Buffer::new(s), arguments: NOTHING, start: NOTHING, later: Buffer::new(s), ruling: false } }
+    fn new(s: &'a S) -> Chosen<'a, S> { Chosen { bridges: NOTHING, set: Buffer::new(s), options: Buffer::new(s), arguments: NOTHING, start: NOTHING, later: Buffer::new(s), ruling: false, logs: NOTHING, trace: NOTHING, detail: false } }
     fn option(&mut self, s: &'a S, name: &[u8], v: Piece, one: bool) {
         if v.size > LONGEST_VALUE { return; }
         if one {
@@ -200,6 +201,11 @@ impl<'a, S: Sys> Chosen<'a, S> {
             if let Some(v) = value(l, b"bridges") { if v.size != 0 && v.size <= LONGEST_VALUE { self.bridges = v; } continue; }
             if let Some(v) = value(l, b"arguments") { if v.size <= LONGEST_VALUE { self.arguments = v; } continue; }
             if let Some(v) = value(l, b"start") { self.start = v; continue; }
+            if wanted == NEXT {
+                if let Some(v) = value(l, b"logs") { if v.size != 0 && v.size <= 1000 && peek8(v.at) == 47 { self.logs = v; } continue; }
+                if let Some(v) = value(l, b"trace") { if v.size != 0 && v.size <= LONGEST_VALUE { self.trace = v; } continue; }
+                if let Some(v) = value(l, b"detail") { self.detail = is(v, b"yes"); continue; }
+            }
             let mut k = 0usize;
             while k < SINGLE.len() { if let Some(v) = value(l, SINGLE[k].0) { self.option(s, SINGLE[k].1, v, true); } k += 1; }
             k = 0;
@@ -465,6 +471,51 @@ fn file_of<S: Sys>(s: &S, given: u64) -> u64 {
     b.text(b"/Library/Application Support/Mast/choices.conf");
     b.ended()
 }
+/// Whether a program that starts with this environment may load a graphics runtime that the person added: code for the Mac which Mast
+/// didn't sign. Only the mast-host of `OWN_CODE` can do that. `scan` and `read_own` in host/bridge.c find the same ones.
+pub fn own_code<S: Sys>(s: &S, given: u64) -> bool {
+    let folder = variable(given, b"MAST_BRIDGE_FOLDER");
+    if folder != 0 && peek8(folder) != 0 { return true; }
+    let list = variable(given, b"MAST_BRIDGES");
+    if list == 0 { return false; }
+    let game = variable(given, b"MAST_GAME");
+    let home = if game != 0 { beside(s, game, b"Engines/") } else {
+        let file = variable(given, b"HOME");
+        if file == 0 { return false; }
+        let mut b = Buffer::new(s);
+        b.bytes(file, size_of_text(file));
+        b.text(b"/Library/Application Support/Mast/Engines/");
+        b.ended()
+    };
+    let size = size_of_text(list);
+    let mut from = 0u64;
+    while from < size {
+        let mut end = from;
+        while end < size && peek8(list + end) != 44 && peek8(list + end) != 32 { end += 1; }
+        if end - from > 5 && end - from <= 45 && starts(list + from, b"user/") && is_id(Piece { at: list + from + 5, size: end - from - 5 }) {
+            let mut b = Buffer::new(s);
+            b.bytes(home, size_of_text(home));
+            b.bytes(list + from + 5, end - from - 5);
+            b.text(b"/engine.conf");
+            let path = b.ended();
+            let text = read_file(s, path);
+            let mut at = 0u64;
+            while is_version_one(text, b"engine") && at < text.size {
+                let (l, next) = line(text, at);
+                if is(l, b"bridge yes") { return true; }
+                at = next;
+            }
+        }
+        from = end + 1;
+    }
+    false
+}
+/// Whether this names an engine of the person's: `a-z`, `0-9` and `-`.
+fn is_id(p: Piece) -> bool {
+    let mut i = 0u64;
+    while i < p.size { let c = peek8(p.at + i); if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45) { return false; } i += 1; }
+    p.size != 0
+}
 fn read_choices<S: Sys>(s: &S, file: u64) -> Piece { let t = read_file(s, file); if is_version_one(t, b"choices") { t } else { NOTHING } }
 
 /// The program that a person wants a game to start with in place of the one at `image`, whose path on the Mac is `program`. Only
@@ -512,6 +563,40 @@ pub fn instead<S: Sys>(s: &S, given: u64, program: u64, image: Wide, steam: u64,
     if crate::text::same(to, image) { None } else { Some(to) }
 }
 
+const DETAIL: [(&[u8], &[u8]); 6] = [(b"MULLION_TRACE_GPU", b"1"), (b"MULLION_TRACE_MEMORY", b"1"), (b"MULLION_TRACE_SHADER", b"1"), (b"MULLION_TRACE_PRESENT", b"1"),
+    (b"DXVK_LOG_LEVEL", b"info"), (b"VKD3D_DEBUG", b"warn")];
+/// Those with a place in the folder of logs.
+const DETAIL_AT: [(&[u8], &[u8]); 3] = [(b"MULLION_LOG_PATH", b""), (b"DXVK_LOG_PATH", b""), (b"VKD3D_LOG_FILE", b"/vkd3d.log")];
+/// Sets an engine's variable: the text at `before`, if any, and `value`.
+fn add_set<'a, S: Sys>(s: &'a S, c: &mut Chosen<'a, S>, name: &[u8], value: &[u8], before: u64) {
+    let mut b = Buffer::new(s);
+    b.text(name);
+    b.byte(61);
+    if before != 0 { b.bytes(before, size_of_text(before)); }
+    b.text(value);
+    let at = b.ended();
+    c.take_out(Piece { at, size: name.len() as u64 });
+    c.set.u64(at);
+}
+/// For a game that a person wants to know more of: where it and all that it starts write their logs and reports, and which calls to
+/// Windows they tell. A list that names no call still has what went wrong: DLLs and names that aren't there, exceptions, the program's
+/// own words for a debugger, and how it ended. What a person at a terminal has set stays.
+fn watched<S: Sys>(s: &S, c: &Chosen<S>, e: &mut Buffer<S>) {
+    if c.logs.size == 0 { return; }
+    let list = if c.trace.size != 0 { c.trace } else { let mut b = Buffer::new(s); b.byte(45); let at = b.ended(); Piece { at, size: 1 } };
+    let how = { let mut b = Buffer::new(s); b.text(if c.detail { b"detail" } else { b"usual" }); let at = b.ended(); Piece { at, size: size_of_text(at) } };
+    let all: [(&[u8], Piece); 4] = [(b"MAST_LOGS", c.logs), (b"MAST_TRACE_FILES", c.logs), (b"MAST_TRACE", list), (b"MAST_WATCH", how)];
+    let mut k = 0usize;
+    while k < all.len() {
+        let mut b = Buffer::new(s);
+        b.text(all[k].0);
+        b.byte(61);
+        b.bytes(all[k].1.at, all[k].1.size);
+        let kept = b.ended();
+        e.u64(kept);
+        k += 1;
+    }
+}
 /// The environment of the host's process for a program that is about to start, from the one at `given`. `program` is its path
 /// on the Mac. `first` says that nothing of Mast runs it yet, and `game` that it looks like a game then. `steam` is the text of
 /// Steam's number for what it starts, or 0, and `resources` the path of the framework's folder of that name.
@@ -578,6 +663,16 @@ pub fn environment<S: Sys>(s: &S, given: u64, program: u64, first: bool, game: b
         b.bytes(c.bridges.at, c.bridges.size);
         let next = b.ended();
         e.u64(next);
+        watched(s, &c, &mut e);
+    }
+    // The engines' words for a detailed log. A game that a watched one starts has them too: the rest it has from that one.
+    let watch = variable(e.at, b"MAST_WATCH");
+    if watch != 0 && starts(watch, b"detail\0") {
+        let folder = variable(e.at, b"MAST_LOGS");
+        let mut k = 0usize;
+        while k < DETAIL.len() { add_set(s, &mut c, DETAIL[k].0, DETAIL[k].1, 0); k += 1; }
+        k = 0;
+        while folder != 0 && k < DETAIL_AT.len() { add_set(s, &mut c, DETAIL_AT[k].0, DETAIL_AT[k].1, folder); k += 1; }
     }
     if c.bridges.size != 0 {
         let mut b = Buffer::new(s);

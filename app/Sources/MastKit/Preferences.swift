@@ -147,7 +147,7 @@ public struct Preferences: Sendable, Equatable, Codable {
     /// file doesn't say whether somebody did, so an older file gets the new default once.
     var defaults = 1
     public var more = More()
-    /// An engine for the next game alone. It goes when a game has had it.
+    /// What is for the next game alone. It goes when a game has had it. Each change is a new choice, see `NextGame.number`.
     public var next: NextGame?
     public var games: [String: GameChoice] = [:]
     /// Games that aren't Steam's, in the order in which they were added.
@@ -177,6 +177,9 @@ public struct Preferences: Sendable, Equatable, Codable {
     /// The launcher whose games were shown last.
     public var shelf = "steam"
     public var vr = VRSettings()
+
+    public var nextEngine: Engine? { get { next?.engine } set { if newValue != next?.engine { next = .made(engine: newValue, watch: next?.watch) } } }
+    public var nextWatch: Watch? { get { next?.watch } set { if newValue != next?.watch { next = .made(engine: next?.engine, watch: newValue) } } }
 
     public init() {}
 

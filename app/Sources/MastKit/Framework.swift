@@ -29,6 +29,10 @@ public struct Framework: Sendable, Equatable {
     public var command: URL { folder.appending(path: "Helpers/mast") }
     public var readsChoices: Bool { features["choices"] == 1 }
     public var readsEngines: Bool { features["engines"] == 1 }
+    /// Whether an engine of the person's can be a graphics runtime for the Mac.
+    public var readsRuntimes: Bool { features["runtimes"] == 1 }
+    /// Whether it writes down what the next game does.
+    public var watches: Bool { features["watch"] == 1 }
     /// The words for what a game is told and how it is shown.
     public var readsOptions: Bool { features["options"] == 1 }
     /// Mast's own rules for games, and the apps that are made when a person asks for them.

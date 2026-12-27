@@ -39,6 +39,7 @@ struct EnginesPage: View {
         Page(title: L("engines.title"), text: L("engines.text")) {
             if let framework = model.framework, !framework.readsEngines { Note(title: L("honest.engine"), text: L("honest.engine.text")) }
             if !model.own.isEmpty { VStack(spacing: 10) { ForEach(model.own) { OwnEngineView(engine: $0) } } }
+            if model.own.contains(where: \.isRuntime), model.framework?.readsRuntimes == false { Note(title: L("honest.engine"), text: L("honest.engine.text")) }
             Part(title: L("engines.new"), text: L("engines.new.text")) {
                 Field(title: L("engines.name"), text: $name)
                 DropFrame(title: L("engines.dlls"), text: files.isEmpty ? L("engines.dlls.text") : files.map(\.lastPathComponent).joined(separator: ", "), press: pick) { add($0) }
@@ -48,6 +49,7 @@ struct EnginesPage: View {
                     }
                     Toggle(isOn: $override) { Words(title: L("engines.override"), text: L("engines.override.text")) }.toggleStyle(SkeletonToggle()).padding(14)
                 }
+                if !files.isEmpty { Note(title: L("engines.trust"), text: L("engines.trust.text")) }
                 if let problem { Note(title: L("trouble.title"), text: problem) }
                 if busy { Loading(text: L("engines.copying")) } else {
                     Button(L("engines.make")) { make() }.buttonStyle(SkeletonButton(kind: .main)).disabled(files.isEmpty || name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -89,7 +91,7 @@ struct OwnEngineView: View {
 
     var body: some View {
         let chosen = model.settings.engine == .own(engine.id)
-        Fold(id: "engine \(engine.id)", title: engine.name, text: engine.missing.isEmpty ? L("engine.own") : L("engine.own.missing", engine.missing.joined(separator: ", ")), note: chosen ? L("engines.chosen") : nil) {
+        Fold(id: "engine \(engine.id)", title: engine.name, text: engine.missing.isEmpty ? L(engine.isRuntime ? "engine.runtime" : "engine.own") : L("engine.own.missing", engine.missing.joined(separator: ", ")), note: chosen ? L("engines.chosen") : nil) {
             Table {
                 if !chosen {
                     Row(title: L("graphics.all"), text: L("graphics.all.text")) {
@@ -110,8 +112,10 @@ struct OwnEngineView: View {
                             HStack {
                                 Text(verbatim: dll).font(Face.mono).foregroundStyle(paint.ink)
                                 Spacer()
-                                Button(L("remove")) { change { try $0.remove(dll, narrow: narrow, from: &$1) } }.buttonStyle(SkeletonButton(kind: .quiet))
-                                    .accessibilityLabel(Text(verbatim: "\(L("remove")) \(dll)"))
+                                if !engine.isRuntime {
+                                    Button(L("remove")) { change { try $0.remove(dll, narrow: narrow, from: &$1) } }.buttonStyle(SkeletonButton(kind: .quiet))
+                                        .accessibilityLabel(Text(verbatim: "\(L("remove")) \(dll)"))
+                                }
                             }
                         }
                     }
@@ -125,7 +129,9 @@ struct OwnEngineView: View {
                 }
                 .toggleStyle(SkeletonToggle()).padding(14)
                 Buttons {
-                    Button(L("engines.add")) { let urls = pickDLLs(); if !urls.isEmpty { change { try $0.add(urls, to: &$1) } } }.buttonStyle(SkeletonButton())
+                    if !engine.isRuntime {
+                        Button(L("engines.add")) { let urls = pickDLLs(); if !urls.isEmpty { change { try $0.add(urls, to: &$1) } } }.buttonStyle(SkeletonButton())
+                    }
                     Button(L("rename")) { name = name == nil ? engine.name : nil }.buttonStyle(SkeletonButton())
                     Button(L(sure ? "engines.sure" : "engines.delete")) {
                         if sure { Task { problem = await model.delete(engine) } } else { sure = true }
@@ -317,7 +323,7 @@ struct SettingsPage: View {
             Part(title: L("help.title")) {
                 EarlyNote()
                 Table {
-                    Row(title: L("report.title"), text: L("report.text")) { Button(L("report.button")) { model.saveReport() }.buttonStyle(SkeletonButton()) }
+                    Row(title: L("section.logs"), text: L("logs.text")) { Button(L("show")) { model.open(.logs) }.buttonStyle(SkeletonButton()) }
                     Row(title: L("stop.title"), text: L("stop.text")) { SureButton(title: L("stop.button"), sure: L("stop.sure")) { model.stopPrograms() }.disabled(model.framework == nil) }
                 }
             }

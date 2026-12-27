@@ -7,7 +7,7 @@
 # DLLs that a bridge has as files. `host/build.sh` comes first.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-here=tests/bridge out=$PWD/build/tests/bridge
+here=tests/bridge out=${OUT:-$PWD/build/tests/bridge}
 rm -rf "$out" && mkdir -p "$out"/{bridges/echo,bridges/broken,program,own}
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 
@@ -112,4 +112,36 @@ if [ -f "$core" ]; then
 fi
 no_bridge() { ! MAST_BRIDGES=none in_folder "$out/program" "$mast" run shipped.exe 7 2> /dev/null; }
 check "no bridge, no DLL" no_bridge
+# A graphics runtime that a person added in the app: `bridge yes` in its engine.conf, chosen as user/ID. Nobody signed this one, and the
+# choices say which program gets it. The hosts for it are the only ones that load it.
+unset MAST_BRIDGE_FOLDER
+support=$out/support && mkdir -p "$support/Engines/theirs/Runtime" "$support/Engines/dlls"
+cp "$out/bridges/echo/libecho.dylib" LICENSE "$support/Engines/theirs/Runtime/"
+codesign --force --sign - "$support/Engines/theirs/Runtime/libecho.dylib"
+printf 'library libecho.dylib\ndll mbiecho.dll mbiother.dll kernel32.dll\norder 50\nnarrow yes\n' > "$support/Engines/theirs/Runtime/bridge.conf"
+printf 'engine 1\nname Theirs\nfolder %s\noverride yes\nbridge yes\n' "$support/Engines/theirs/Runtime" > "$support/Engines/theirs/engine.conf"
+choose() { printf 'choices 1\nlibrary %s\ngame\nbridges %s\n' "$out" "$1" > "$support/choices.conf"; }
+theirs() { MAST_CHOICES="$support/choices.conf" in_folder "$out/$1" "$mast" run shipped.exe "$2"; }
+choose user/theirs
+check "a runtime that a person added" theirs program 7
+check "it comes before the program's own DLL" theirs own 7
+sed -i '' 's/^override yes/override no/' "$support/Engines/theirs/engine.conf"
+check "without the word override the program's comes first" theirs own 3
+none() { ! MAST_CHOICES="$support/choices.conf" in_folder "$out/program" "$mast" run shipped.exe 7 > /dev/null 2>&1; }
+choose Mullion
+check "none of it for who chose another" none
+
+# The next game alone is watched: it and what it starts write into one folder, and the one after it doesn't.
+watch() { printf 'choices 1\nlibrary %s\ngame\nnext %s\nlogs %s\n%s' "$out" "$1" "$out/logs/run $1" "$2" > "$support/choices.conf"; }
+watch 41 ''
+in_folder "$out/own" env MAST_CHOICES="$support/choices.conf" "$mast" run shipped.exe 3 || true
+one=$(ls "$out/logs/run 41/"shipped.exe-*.txt 2> /dev/null | head -1)
+check "a watched game has its file" test -s "${one:-/none}"
+check "with how it ended" grep -q 'the process ends with 0x' "${one:-/none}"
+rm -rf "$out/logs/run 41"
+in_folder "$out/own" env MAST_CHOICES="$support/choices.conf" "$mast" run shipped.exe 3 || true
+check "the one after it isn't watched" test ! -e "$out/logs/run 41"
+watch 42 $'trace *\ndetail yes\n'
+in_folder "$out/own" env MAST_CHOICES="$support/choices.conf" "$mast" run shipped.exe 3 || true
+check "with the calls that were asked for" grep -rq ' from 0' "$out/logs/run 42"
 [ "$failed" = 0 ] && echo "bridge: passed" || { echo "bridge: $failed failed"; exit 1; }

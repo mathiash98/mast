@@ -10,7 +10,14 @@
 #include <string.h>
 
 typedef struct { int32_t x, y; } Two;
+#ifdef __arm64ec__
+// x86-64 gives such a structure by its address. Clang 23 does so from ARM64EC code only if it is told.
+typedef const struct Bytes { uint8_t r, g, b; } *Three;
+#define THREE(a, b, c) (&(struct Bytes){ a, b, c })
+#else
 typedef struct { uint8_t r, g, b; } Three;
+#define THREE(a, b, c) (Three){ a, b, c }
+#endif
 typedef struct { int32_t a, b, c; } Twelve;
 typedef struct { uint64_t a, b; } Sixteen;
 typedef struct { uint64_t a, b, c; } Large;
@@ -50,6 +57,7 @@ IMPORT void Patch(void);
 IMPORT double CallTyped(Typed, int32_t);
 IMPORT int64_t CallPlain(Plain, void *, int64_t);
 IMPORT int64_t CallOnThread(Plain, void *);
+IMPORT uint32_t OwnCode(void);
 IMPORT uint64_t ExportOnThread(const char *, const char *);
 IMPORT uint64_t CallLater(Plain, void *, HANDLE);
 IMPORT HANDLE MakeEvent(void);
@@ -117,7 +125,7 @@ int main(void) {
     CHECK(Half(5) == 2.5f);
     CHECK(Small(0x1FF) == -1 && Small(0x17F) == 127);
     Nothing();
-    int64_t s = Structures((Two){ 1, 2 }, (Three){ 1, 2, 3 }, (Twelve){ 1, 2, 3 }, (Sixteen){ 1, 2 }, (Large){ 1, 2, 3 }, (Two){ 3, 4 }, (Sixteen){ 2, 3 });
+    int64_t s = Structures((Two){ 1, 2 }, THREE(1, 2, 3), (Twelve){ 1, 2, 3 }, (Sixteen){ 1, 2 }, (Large){ 1, 2, 3 }, (Two){ 3, 4 }, (Sixteen){ 2, 3 });
     CHECK(s == 21 + 600 + 6000 + 300000 + 60000000 + 7000000000 + 500000000000, "%lld", (long long)s);
     float r = Reals((Vector){ 1, 2, 3, 4 }, (Pair){ 5, 6 }, 7, (Vector){ 8, 9, 10, 11 });
     CHECK(r == 1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 + 121, "%g", r);
@@ -204,6 +212,7 @@ int main(void) {
     own_count = 0;
     total = 0;
     CHECK(CallOnThread(plain, &total) == 4 * 9900 && total == 4 * 4950, "%lld", (long long)total);
+    CHECK(OwnCode() == 42);
     CHECK(own_count == 0, "threads share their storage");
     for (int i = 0; i < 100 && detached < 4; i++) Sleep(10);
     CHECK(attached == 4 && detached == 4, "%ld %ld", (long)attached, (long)detached);

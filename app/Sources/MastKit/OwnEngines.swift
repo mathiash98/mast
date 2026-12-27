@@ -38,7 +38,7 @@ public enum LibraryKind: Sendable, Equatable {
     }
 }
 
-/// An engine of the person's own: Windows DLLs in a folder, with an `engine.conf`, see app/CORE.md.
+/// An engine of the person's own: Windows DLLs in a folder, or a graphics runtime for the Mac, with an `engine.conf`, see app/CORE.md.
 public struct OwnEngine: Sendable, Identifiable, Equatable {
     public let id: String
     public var name: String
@@ -47,25 +47,31 @@ public struct OwnEngine: Sendable, Identifiable, Equatable {
     public var override: Bool
     public var program: [String]
     public var narrow: [String]
+    /// The Mac library of a graphics runtime, whose folder has a `bridge.conf` that says which DLLs it stands for. Then `program` and
+    /// `narrow` are from that file, and not DLLs in the folder.
+    public var library: String?
+    public var isRuntime: Bool { library != nil }
 
     public static func isID(_ id: String) -> Bool {
         (1...40).contains(id.utf8.count) && id.utf8.allSatisfy { (0x61...0x7A).contains($0) || (0x30...0x39).contains($0) || $0 == 0x2D }
     }
 
     public var file: LineFile {
-        LineFile([.init("engine", "1"), .init("name", name), .init("folder", folder.path), .init("override", override ? "yes" : "no")]
-            + program.map { .init("program", $0) } + narrow.map { .init("narrow", $0) })
+        let head: [LineFile.Line] = [.init("engine", "1"), .init("name", name), .init("folder", folder.path), .init("override", override ? "yes" : "no")]
+        if isRuntime { return LineFile(head + [.init("bridge", "yes")]) }
+        return LineFile(head + program.map { .init("program", $0) } + narrow.map { .init("narrow", $0) })
     }
 
     /// The DLLs that are named and aren't in the folder any more.
     public var missing: [String] {
-        program.filter { !Files.isFile(folder.appending(path: "x64/\($0)")) } + narrow.filter { !Files.isFile(folder.appending(path: "x86/\($0)")) }
+        if let library { return [library, "bridge.conf"].filter { !Files.isFile(folder.appending(path: $0)) } }
+        return program.filter { !Files.isFile(folder.appending(path: "x64/\($0)")) } + narrow.filter { !Files.isFile(folder.appending(path: "x86/\($0)")) }
     }
 }
 
 public struct OwnEngines: Sendable {
     public enum Refusal: Error, Equatable, Sendable {
-        case macLibrary(String), notADLL(String), arm(String), core(String), nothing, name, path, copy(String)
+        case macLibrary(String), runtime(String), notADLL(String), arm(String), core(String), nothing, name, path, copy(String)
     }
 
     let places: Places
@@ -92,6 +98,11 @@ public struct OwnEngines: Sendable {
     public func read(_ id: String) -> OwnEngine? {
         guard OwnEngine.isID(id), let file = LineFile(contentsOf: home(id).appending(path: "engine.conf")), file.first("engine") == "1",
               let folder = file.first("folder"), folder.hasPrefix("/") else { return nil }
+        if file.first("bridge") == "yes" {
+            let place = URL(filePath: folder), conf = Runtime(place)
+            return OwnEngine(id: id, name: file.first("name") ?? id, folder: place, override: file.first("override") == "yes",
+                             program: conf?.program ?? [], narrow: conf?.narrow ?? [], library: conf?.library ?? "bridge.conf")
+        }
         let good = { (name: String) in !name.contains("/") && !name.contains("\\") && name.hasSuffix(".dll") }
         return OwnEngine(id: id, name: file.first("name") ?? id, folder: URL(filePath: folder), override: file.first("override") == "yes",
                          program: file.all("program").filter(good), narrow: file.all("narrow").filter(good))
@@ -137,11 +148,57 @@ public struct OwnEngines: Sendable {
         let place = folder.map { $0.appending(path: id) } ?? home(id).appending(path: "Programs")
         var engine = OwnEngine(id: id, name: name, folder: place, override: override, program: [], narrow: [])
         guard LineFile.canHold(place.path) else { throw Refusal.path }
+        if let runtime = try Self.runtime(in: given) {
+            (engine.library, engine.program, engine.narrow) = (runtime.library, runtime.program, runtime.narrow)
+            do {
+                try Self.copyRuntime(runtime.folder, to: place)
+                try save(engine)
+            } catch {
+                // Nothing was in this place before.
+                try? FileManager.default.removeItem(at: place)
+                try? FileManager.default.removeItem(at: home(id))
+                throw error
+            }
+            return engine
+        }
         do { try add(given, to: &engine) } catch {
             if !FileManager.default.fileExists(atPath: home(id).appending(path: "engine.conf").path) { try? FileManager.default.removeItem(at: home(id)) }
             throw error
         }
         return engine
+    }
+
+    /// The graphics runtime among what a person gave, or nil if there is none: a folder with a `bridge.conf`, that file itself, or a
+    /// folder with one such folder in it. More than one, or one that this Mast can't load, is refused.
+    static func runtime(in given: [URL], for build: Build = .running) throws -> Runtime? {
+        var folders: [URL] = []
+        for url in given {
+            if url.lastPathComponent == "bridge.conf" { folders.append(url.deletingLastPathComponent()); continue }
+            guard Files.isFolder(url) else { continue }
+            let all = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            while let next = all?.nextObject() as? URL {
+                if (all?.level ?? 0) > 3 { all?.skipDescendants(); continue }
+                if next.lastPathComponent == "bridge.conf" { folders.append(next.deletingLastPathComponent()) }
+            }
+        }
+        folders = folders.map(Files.real).unique
+        guard let folder = folders.first else { return nil }
+        guard folders.count == 1, let runtime = Runtime(folder), let library = runtime.library, !runtime.program.isEmpty || !runtime.narrow.isEmpty,
+              Build.all(in: folder.appending(path: library)).contains(build) else { throw Refusal.runtime(folder.lastPathComponent) }
+        return runtime
+    }
+
+    /// All of the folder, as a runtime can have more libraries, shaders and settings beside its own. The mark that macOS gives to what was
+    /// loaded from the web doesn't go along: with it macOS wouldn't open the library, and the person said on the app's page that they
+    /// trust it.
+    static func copyRuntime(_ from: URL, to: URL) throws {
+        do {
+            try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Files.copyWhole(from, to: to)
+        } catch { throw Refusal.copy(from.lastPathComponent) }
+        removexattr(to.path, "com.apple.quarantine", XATTR_NOFOLLOW)
+        let all = FileManager.default.enumerator(at: to, includingPropertiesForKeys: nil)
+        while let next = all?.nextObject() as? URL { removexattr(next.path, "com.apple.quarantine", XATTR_NOFOLLOW) }
     }
 
     public func add(_ given: [URL], to engine: inout OwnEngine) throws {
@@ -187,6 +244,15 @@ public struct OwnEngines: Sendable {
         if Files.real(place) == Files.real(engine.folder) { return }
         var changed = engine
         changed.folder = place
+        if engine.isRuntime {
+            try Self.copyRuntime(engine.folder, to: place)
+            try save(changed)
+            let old = engine.folder
+            engine = changed
+            // It may be a folder that somebody named by hand, so it isn't gone for good.
+            try? discard(old)
+            return
+        }
         let all = engine.program.map { "x64/\($0)" } + engine.narrow.map { "x86/\($0)" }
         for inside in Set(all.map { String($0.prefix(3)) }) {
             try FileManager.default.createDirectory(at: place.appending(path: inside), withIntermediateDirectories: true)
@@ -200,4 +266,23 @@ public struct OwnEngines: Sendable {
 
     /// Puts the engine in the Trash. DLLs in a folder that the person chose stay there.
     public func delete(_ engine: OwnEngine) throws { try discard(home(engine.id)) }
+}
+
+/// A folder with a graphics runtime for the Mac, by its `bridge.conf`: the interface is include/mbi.h, and docs/graphics.md says how one
+/// is made.
+struct Runtime {
+    let folder: URL
+    let library: String?
+    let program: [String], narrow: [String]
+
+    init?(_ folder: URL) {
+        guard let file = LineFile(contentsOf: folder.appending(path: "bridge.conf")) else { return nil }
+        self.folder = folder
+        library = file.first("library").flatMap { $0.isEmpty || $0.contains("/") || $0.hasPrefix(".") ? nil : $0 }
+        func names(_ word: String) -> [String] {
+            file.all(word).flatMap { $0.split(separator: " ").map { $0.lowercased() } }.filter { $0.hasSuffix(".dll") && !$0.contains("/") && !OwnEngines.isCore($0) }.unique.sorted()
+        }
+        program = names("dll")
+        narrow = file.first("narrow") == "yes" ? program : names("narrow").filter(program.contains)
+    }
 }

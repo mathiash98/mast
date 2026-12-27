@@ -127,9 +127,9 @@ struct GraphicsPage: View {
                     SystemRows(general: nil, options: options, set: option)
                     if let framework = model.framework, !framework.readsOptions, options != Options() { Note(title: L("honest.engine"), text: L("honest.options.text")) }
                 }
-                fold("once", L("once.title"), L("once.text"), changed: [model.settings.next != nil]) {
+                fold("once", L("once.title"), L("once.text"), changed: [model.settings.nextEngine != nil]) {
                     Chips(label: L("once.title"), options: [.init(id: "", title: L("once.none"))] + model.choices.map { .init(id: $0.id, title: model.name($0), enabled: model.problem($0) == nil) },
-                          selected: model.settings.next?.engine.id ?? "") { id in model.settings.next = Engine(id: id).map { NextGame(engine: $0) } }
+                          selected: model.settings.nextEngine?.id ?? "") { id in model.settings.nextEngine = Engine(id: id) }
                 }
                 if let last = model.lastGame, model.framework?.tellsLastGame == true {
                     Fold(id: "last", title: L("last.title"), text: [URL(filePath: last.program).lastPathComponent, last.got].compactMap { $0 }.joined(separator: " · ")) { lastPart(last) }
@@ -164,7 +164,7 @@ struct GraphicsPage: View {
 
     /// The chosen engine, or Mullion for as long as that one can't be used.
     private var drawing: Engine {
-        let engine = model.settings.next?.engine ?? model.settings.engine
+        let engine = model.settings.nextEngine ?? model.settings.engine
         if case .own = engine, model.framework?.readsEngines != true { return .mullion }
         return model.problem(engine) == nil ? engine : .mullion
     }

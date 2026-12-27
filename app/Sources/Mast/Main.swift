@@ -89,6 +89,7 @@ enum Picture {
         case "long":
             model.picker = PickerRequest(options: (1...30).map { .init(id: String($0), title: "Tool \($0).exe", text: "tools") }, selected: "3", frame: CGRect(x: 690, y: 400, width: 264, height: 28)) { _ in }
         case "next": model.settings.next = NextGame(engine: .d3dMetal)
+        case "watch": model.settings.nextWatch = Watch(calls: .usual, engine: true)
         case "running": model.said = L("cache.cleared", Int64(48 << 20).asSize) + " " + L("cache.running", "FROSTLINE.exe")
         case "metalsharp": model.open(.metalSharp)
         case "crossover": model.open(.crossOver)

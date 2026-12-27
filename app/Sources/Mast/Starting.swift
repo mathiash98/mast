@@ -144,4 +144,5 @@ struct EarlyNote: View {
         }
     }
     static let issues = URL(string: "https://github.com/metalsharp/mast/issues")!
+    static let newIssue = URL(string: "https://github.com/metalsharp/mast/issues/new/choose")!
 }

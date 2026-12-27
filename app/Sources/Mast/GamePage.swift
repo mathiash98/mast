@@ -85,7 +85,8 @@ struct GamePage: View {
                     Button(L("library.add")) { model.addToSteam(library) }.buttonStyle(SkeletonButton())
                 }
             }
-            if let next = model.settings.next { Note(title: L("once.waits", model.name(next.engine)), text: L("once.waits.text")) }
+            if let next = model.settings.nextEngine { Note(title: L("once.waits", model.name(next)), text: L("once.waits.text")) }
+            if model.settings.nextWatch != nil { Note(title: L("watch.waits"), text: L("watch.waits.text")) }
             if let rule = model.rule(game) {
                 if rule.offline, choice.rules != false, model.settings.rules { Note(title: L("rule.offline"), text: L("rule.offline.text")) }
                 else if rule.antiCheat { Note(title: L("rule.anticheat"), text: L("rule.anticheat.text")) }
@@ -233,7 +234,7 @@ struct StoragePage: View {
             Part(title: L("folders.title")) {
                 Table {
                     Row(title: L("folder.mast"), text: L("folder.mast.text")) { Button(L("folder.open")) { model.show(model.places.support) }.buttonStyle(SkeletonButton()) }
-                    Row(title: L("folder.logs"), text: L("folder.logs.text")) { Button(L("folder.open")) { model.show(model.places.logs) }.buttonStyle(SkeletonButton()) }
+                    Row(title: L("section.logs"), text: L("logs.text")) { Button(L("show")) { model.open(.logs) }.buttonStyle(SkeletonButton()) }
                 }
             }
         }

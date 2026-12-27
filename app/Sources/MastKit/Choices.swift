@@ -44,7 +44,13 @@ public enum Choices {
         }
         if let next = settings.next {
             lines.append(.init("next", String(next.number)))
-            lines.append(.init("bridges", next.engine.bridges))
+            if let engine = next.engine { lines.append(.init("bridges", engine.bridges)) }
+            let folder = Logs.folder(next.number, in: logs).path
+            if let watch = next.watch, canName(folder) {
+                lines.append(.init("logs", folder))
+                if let list = watch.list { lines.append(.init("trace", list)) }
+                if watch.engine { lines.append(.init("detail", "yes")) }
+            }
         }
         return LineFile(lines)
     }

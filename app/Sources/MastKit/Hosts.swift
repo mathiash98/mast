@@ -24,7 +24,7 @@ public enum Hosts {
         let count = Int(proc_listallpids(&ids, Int32(ids.count * MemoryLayout<pid_t>.size)))
         return ids.prefix(max(count, 0)).filter { $0 > 0 }.compactMap { id in
             guard let path = path(of: id), path.contains("/Helpers/mast-host") else { return nil }
-            return Host(id: id, game: path.contains("/mast-host-game.app/"), files: files(of: id))
+            return Host(id: id, game: path.contains("/mast-host-game.app/") || path.contains("/mast-host-own-game.app/"), files: files(of: id))
         }
     }
 

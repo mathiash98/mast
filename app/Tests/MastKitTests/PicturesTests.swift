@@ -65,7 +65,7 @@ import Testing
 
 @Suite struct ReportTests {
     @Test func leavesThePersonOut() throws {
-        #expect(Report.clean("/Users/kim/Library kim Kimono Kim-x", home: "/Users/kim", user: "kim") == "~/Library … Kimono …-x")
+        #expect(Cleaner(home: "/Users/kim", user: "kim", others: []).clean("/Users/kim/Library kim Kimono Kim-x") == "~/Library … Kimono …-x")
         let stand = try Stand()
         try stand.file("Support/choices.conf", "choices 1\nlibrary \(NSHomeDirectory())/Games\n")
         let text = Report.text(app: "0.1", framework: nil, places: stand.places)

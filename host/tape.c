@@ -560,8 +560,23 @@ static int clocks_keep(u64 page, uint64_t now) {
     return kept;
 }
 #endif
+static _Atomic uint64_t written;
+// ARM64EC code reads the page without anybody who hears of it, so a thread writes the times from the start of such a process on. It does
+// that as often as Windows with a program that asks for a fine clock, or nearly.
+static void *show_time(void *page) {
+    pthread_setname_np("Windows' clocks");
+    for (;;) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
+        if (now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks((u64)page);
+        usleep(4000);
+    }
+    return NULL;
+}
+void mast_show_time(u64 page) {
+    pthread_t t;
+    if (!pthread_create(&t, NULL, show_time, (void *)page)) pthread_detach(t);
+}
 u64 x86_host_clock_page(u64 state, u64 page) {
-    static _Atomic uint64_t written;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
     if (!mast_tape && last) {
 #if defined(__aarch64__)
@@ -1772,6 +1787,8 @@ void mast_tape_start(u64 *arguments) {
     char own[2048];
     uint32_t room = sizeof own;
     if (!_NSGetExecutablePath(own, &room) && strstr(own, "/mast-host-arm")) { say("an ARM64 program can't be recorded: it runs without a tape"); return; }
+    // This one may have an ARM64 program too, and what the runtime does isn't Mast's to repeat.
+    if (strstr(own, "/mast-host-own")) { say("a program with a graphics runtime of your own can't be recorded: it runs without a tape"); return; }
     // A process that the program starts has a tape of its own beside the first one.
     char path[2048];
     int child = 0;

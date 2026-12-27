@@ -145,12 +145,15 @@ public struct More: Sendable, Equatable, Codable {
     }
 }
 
-/// An engine for one game: the first that starts after this was chosen.
+/// What is for one game alone, the first that starts after this was chosen: an engine, and what is written down of it.
 public struct NextGame: Sendable, Equatable, Codable {
-    public var engine: Engine
+    public var engine: Engine?
+    public var watch: Watch?
     /// Tells this choice from earlier ones, so that the core uses it once.
     public var number: Int64
-    public init(engine: Engine, number: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) { self.engine = engine; self.number = number }
+    public init(engine: Engine? = nil, watch: Watch? = nil, number: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) { self.engine = engine; self.watch = watch; self.number = number }
+    /// Neither says anything: then there is no choice.
+    static func made(engine: Engine?, watch: Watch?) -> NextGame? { engine == nil && watch == nil ? nil : NextGame(engine: engine, watch: watch) }
 }
 
 extension Array where Element: Hashable {

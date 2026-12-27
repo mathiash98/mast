@@ -35,7 +35,7 @@ struct MastApp: App {
             CommandGroup(replacing: .toolbar) {}
             CommandGroup(replacing: .help) {
                 Button(L("trouble.report")) { NSWorkspace.shared.open(EarlyNote.issues) }
-                Button(L("report.button")) { model.saveReport() }
+                Button(L("report.button")) { model.open(.logs) }
             }
         }
     }
@@ -119,6 +119,7 @@ struct Root: View {
         case .vr: HeadsetPage()
         case .updates: UpdatesPage()
         case .storage: StoragePage()
+        case .logs: LogsPage()
         case .settings: if let old = model.old { OldPage(app: old) } else { SettingsPage() }
         }
     }

@@ -50,8 +50,9 @@ const char *mast_host_home(const char *root) {
     snprintf(from, sizeof from, "%s/Helpers", real);
     snprintf(to, sizeof to, "%s/Helpers", made);
     int good = !mkdir(made, 0755) && !mkdir(to, 0755);
-    static const char *const apps[] = {"mast-host.app", "mast-host-game.app", "mast-host-arm.app", "mast-host-arm-game.app"};
-    for (int i = 0; good && i < 4; i++) {
+    static const char *const apps[] = {"mast-host.app", "mast-host-game.app", "mast-host-arm.app", "mast-host-arm-game.app",
+        "mast-host-own.app", "mast-host-own-game.app"};
+    for (int i = 0; good && i < (int)(sizeof apps / sizeof *apps); i++) {
         snprintf(from, sizeof from, "%s/Helpers/%s", real, apps[i]);
         snprintf(to, sizeof to, "%s/Helpers/%s", made, apps[i]);
         // The build for Rosetta 2 has none for ARM64 programs.

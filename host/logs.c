@@ -46,10 +46,19 @@ static void open_log(void) {
     if (!folder || !*folder) return;
     char name[256], path[2048];
     program_name(name, sizeof name);
+    // A process that a game starts has the arguments of the first one, but this of its own.
+    const char *watch = getenv("MAST_WATCH"), *game = getenv("MAST_GAME_PROGRAM");
+    if (watch && game && *game) { snprintf(name, sizeof name, "%s", strrchr(game, '/') ? strrchr(game, '/') + 1 : game); }
+    if (watch && *folder == '/') { snprintf(path, sizeof path, "%s", folder); folders(path); }
     snprintf(path, sizeof path, "%s/%s-%d.txt", folder, name, getpid());
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-    if (fd >= 0) log_fd = fd;
+    if (fd < 0) return;
+    log_fd = fd;
+    // What the engines and macOS say goes to standard error, where nobody sees a game's that Steam started.
+    if (watch) dup2(fd, 2);
 }
+// For a game that a person wants to know more of, see `watched` in runtime/src/choices.rt: from its start on.
+__attribute__((constructor)) static void watch(void) { if (getenv("MAST_WATCH")) pthread_once(&log_once, open_log); }
 // One line of Mast's.
 int64_t mast_log(const void *at, int64_t size) {
     pthread_once(&log_once, open_log);

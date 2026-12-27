@@ -131,6 +131,16 @@ import Testing
         let inside = try stand.file("lib/A Game/bin/game.exe", "x"), outside = try stand.file("lib/A Game 2/game.exe", "x")
         #expect(Choices.environment(for: s, program: inside, logs: Self.logs)["MAST_BRIDGES"] == "Mullion")
         s.next = nil
+        // What is written down of the next game goes with an engine for it, or without one.
+        s.nextWatch = Watch(calls: .all, engine: true)
+        let watched = Choices.file(for: s, logs: stand.places.logs)
+        #expect(watched.first("trace") == "*" && watched.first("detail") == "yes" && watched.first("logs")?.hasPrefix(stand.places.logs.path + "/Watched/") == true)
+        #expect(watched.lines.suffix(from: watched.lines.firstIndex { $0.word == "next" }!).allSatisfy { $0.word != "bridges" })
+        s.nextEngine = .dxvk
+        s.nextWatch = nil
+        #expect(s.next?.engine == .dxvk && s.next?.watch == nil)
+        s.nextEngine = nil
+        #expect(s.next == nil)
         #expect(Choices.environment(for: s, program: inside, logs: Self.logs)["MAST_BRIDGES"] == "D3DMetal")
         #expect(Choices.environment(for: s, program: outside, logs: Self.logs)["MAST_BRIDGES"] == "DXVK,MetalVulkan")
         try stand.file("Support/next-used.conf", "next-used 1\nnumber 42\nprogram /x\n")
@@ -258,6 +268,44 @@ import Testing
         #expect(engine.missing == ["d3d11.dll"])
         try engines.delete(engine)
         #expect(engines.list().isEmpty && stand.has(trash.appending(path: engine.id)) && stand.has(engine.folder))
+    }
+
+    /// The first bytes of a Mac library for both builds.
+    private static let macLibrary = Data([0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 2] + [1, 0, 0, 12] + [UInt8](repeating: 0, count: 16) + [1, 0, 0, 7] + [UInt8](repeating: 0, count: 16))
+
+    @Test func takesAGraphicsRuntimeForTheMac() throws {
+        let stand = try Stand()
+        let trash = try stand.folder("trash")
+        let engines = OwnEngines(places: stand.places) { try FileManager.default.moveItem(at: $0, to: trash.appending(path: $0.lastPathComponent)) }
+        try stand.file("in/Theirs/bridge.conf", "# theirs\nlibrary libtheirs.dylib\ndll d3d11.dll dxgi.dll\ndll kernel32.dll\nnarrow yes\n")
+        let library = try stand.file("in/Theirs/libtheirs.dylib", Self.macLibrary)
+        try stand.file("in/Theirs/shaders/one.metallib", "x")
+        // As something that was loaded from the web.
+        #expect(setxattr(library.path, "com.apple.quarantine", "0081;0;x;", 9, 0, 0) == 0)
+        var engine = try engines.make(name: "Theirs", folder: nil, from: [stand.root.appending(path: "in")])
+        #expect(engine.isRuntime && engine.library == "libtheirs.dylib" && engine.program == ["d3d11.dll", "dxgi.dll"] && engine.narrow == engine.program && engine.missing.isEmpty)
+        #expect(engines.list() == [engine])
+        let text = try String(contentsOf: stand.places.engines.appending(path: "theirs/engine.conf"), encoding: .utf8)
+        #expect(text == "engine 1\nname Theirs\nfolder \(engine.folder.path)\noverride yes\nbridge yes\n")
+        #expect(stand.has(engine.folder.appending(path: "shaders/one.metallib")))
+        #expect(getxattr(engine.folder.appending(path: "libtheirs.dylib").path, "com.apple.quarantine", nil, 0, 0, 0) < 0)
+        // The person's own copy is as it was.
+        #expect(getxattr(library.path, "com.apple.quarantine", nil, 0, 0, 0) == 9)
+        try engines.move(&engine, to: stand.folder("Elsewhere"))
+        #expect(engine.missing.isEmpty && engine.folder.path.hasSuffix("Elsewhere/theirs") && engines.list() == [engine])
+        try FileManager.default.removeItem(at: engine.folder.appending(path: "libtheirs.dylib"))
+        #expect(engine.missing == ["libtheirs.dylib"])
+    }
+
+    @Test func refusesARuntimeThatCannotBeLoaded() throws {
+        let stand = try Stand(), engines = OwnEngines(places: stand.places)
+        for (name, conf, library) in [("none", "library a.dylib\ndll d3d11.dll\n", nil), ("outside", "library ../a.dylib\ndll d3d11.dll\n", Self.macLibrary), ("nothing", "library a.dylib\n", Self.macLibrary),
+                                      ("core", "library a.dylib\ndll ntdll.dll\n", Self.macLibrary), ("text", "library a.dylib\ndll d3d11.dll\n", Data("no library".utf8))] as [(String, String, Data?)] {
+            try stand.file("\(name)/bridge.conf", conf)
+            if let library { try stand.file("\(name)/a.dylib", library) }
+            #expect(throws: OwnEngines.Refusal.runtime(name)) { try engines.make(name: "x", folder: nil, from: [stand.root.appending(path: name)]) }
+        }
+        #expect(Files.names(in: stand.places.engines).isEmpty)
     }
 
     @Test func iDsAreSafe() {

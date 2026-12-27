@@ -7,7 +7,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Section: String, CaseIterable, Identifiable {
-    case games, graphics, engines, toolkit, vr, updates, storage, settings
+    case games, graphics, engines, toolkit, vr, updates, storage, logs, settings
     var id: String { rawValue }
     @MainActor var title: String { L("section.\(rawValue)") }
 }
@@ -49,6 +49,11 @@ final class Model {
     var vr = Headsets()
     private(set) var toolkit = Toolkit.State.absent
     private(set) var lastGame: LastGame?
+    /// What the page Logs shows: the files, the report that was made last with what is in it, and what a program needs.
+    private(set) var logs: [Logs.Entry] = []
+    private(set) var report: (zip: URL, names: [String])?
+    private(set) var reporting = false
+    private(set) var needs: [String]?
     /// Where Steam is installed.
     private(set) var steams: [URL] = []
     /// The game whose page is open.
@@ -310,6 +315,7 @@ final class Model {
         } catch let refusal as OwnEngines.Refusal {
             return switch refusal {
             case .macLibrary(let name): L("refusal.mac", name)
+            case .runtime(let name): L("refusal.runtime", name, Build.running.rawValue)
             case .notADLL(let name): L("refusal.notdll", name)
             case .arm(let name): L("refusal.arm", name)
             case .core(let name): L("refusal.core", name)
@@ -327,7 +333,7 @@ final class Model {
         // Games that had it get Mast's own again.
         var changed = settings
         if changed.engine == .own(engine.id) { changed.engine = .mullion }
-        if changed.next?.engine == .own(engine.id) { changed.next = nil }
+        if changed.nextEngine == .own(engine.id) { changed.nextEngine = nil }
         for (app, choice) in changed.games where choice.engine == .own(engine.id) {
             changed.games[app]?.engine = nil
             if changed.games[app]?.isEmpty == true { changed.games[app] = nil }
@@ -494,15 +500,58 @@ final class Model {
         }
     }
 
-    func saveReport() {
+    private func cleaner() -> Cleaner { Cleaner(volumes: Cleaner.volumes(places)) }
+
+    /// Makes the zip where the person says. They look into it and give it to somebody themself.
+    func saveReport(program: URL?, words: String) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Mast.txt"
-        panel.allowedContentTypes = [.plainText]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let app = appVersion, framework = framework, places = places
+        panel.nameFieldStringValue = Report.name()
+        panel.allowedContentTypes = [.zip]
+        panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let zip = panel.url else { return }
+        let app = appVersion, framework = framework, places = places, cleaner = cleaner()
+        (reporting, report) = (true, nil)
         Task {
-            do { try await Command.aside { _ = try Files.write(Data(Report.text(app: app, framework: framework, places: places).utf8), to: url) } } catch { trouble = L("trouble.save") }
+            do {
+                let names = try await Command.aside { try Report.make(zip, app: app, framework: framework, places: places, program: program, words: words, cleaner: cleaner) }
+                report = (zip, names)
+            } catch { trouble = L("trouble.save") }
+            reporting = false
         }
+    }
+
+    /// `mast check`: what the program needs of Windows, and what of it Mast hasn't.
+    func lookIntoProgram(_ program: URL?) {
+        guard let program, let framework else { return }
+        let command = framework.command.path, cleaner = cleaner()
+        reporting = true
+        Task {
+            let said = try? await Command.aside { try Command.run(command, ["check", program.path]) }
+            needs = said.map { cleaner.clean(String(decoding: $0.output, as: UTF8.self) + $0.errors).split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
+            reporting = false
+        }
+    }
+
+    func lookForLogs() async {
+        let all = Logs(places: places)
+        if let found = try? await Command.aside({ all.list() }), found != logs { logs = found }
+    }
+    func end(of log: Logs.Entry) async -> [String] {
+        let url = log.url, cleaner = cleaner()
+        return (try? await Command.aside { Logs.end(of: url, cleaner: cleaner) }) ?? []
+    }
+    func clearLogs() {
+        let all = Logs(places: places)
+        Task {
+            _ = try? await Command.aside { all.clear() }
+            await lookForLogs()
+        }
+    }
+
+    func pickProgram() -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "exe"), UTType(filenameExtension: "msi")].compactMap { $0 }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     func show(_ folder: URL) {

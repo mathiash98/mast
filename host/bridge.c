@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "host/arm.h"
+#include "host/ec.h"
 #include "host/bridge-parts.h"
 #include "host/calls.h"
 #include "host/tape.h"
@@ -111,15 +112,12 @@ char bridge_unknown[1024];
 
 static int same_name(const char *a, const char *b) { return strcasecmp(a, b) == 0; }
 
-static void read_bridge(const char *folder, const char *name) {
+// Reads the bridge.conf in the bridge's folder, or gives 0 if there is none.
+static int read_conf(Bridge *b) {
     char path[1200];
-    snprintf(path, sizeof path, "%s/%s/bridge.conf", folder, name);
+    snprintf(path, sizeof path, "%s/bridge.conf", b->folder);
     FILE *f = fopen(path, "r");
-    if (!f) return;
-    Bridge *b = calloc(1, sizeof *b);
-    snprintf(b->name, sizeof b->name, "%s", name);
-    snprintf(b->folder, sizeof b->folder, "%s/%s", folder, name);
-    b->order = 50;
+    if (!f) return 0;
     char line[2048];
     while (fgets(line, sizeof line, f)) {
         char *hash = strchr(line, '#');
@@ -153,6 +151,14 @@ static void read_bridge(const char *folder, const char *name) {
         }
     }
     fclose(f);
+    return 1;
+}
+static void read_bridge(const char *folder, const char *name) {
+    Bridge *b = calloc(1, sizeof *b);
+    snprintf(b->name, sizeof b->name, "%s", name);
+    snprintf(b->folder, sizeof b->folder, "%s/%s", folder, name);
+    b->order = 50;
+    if (!read_conf(b)) { free(b); return; }
     Bridge **at = &bridges;
     while (*at && (*at)->order <= b->order) at = &(*at)->next;
     b->next = *at;
@@ -181,6 +187,17 @@ static int of_core(const char *dll) {
 }
 // An engine that a person made in the app of DLLs of their own: Engines/ID/engine.conf in Mast's folder, see app/CORE.md. Only one that is
 // chosen is read. A DLL of it that can't be used isn't among its DLLs, so the next bridge gives that one.
+// With `bridge yes` it is a graphics runtime for the Mac that a person added, a bridge as include/mbi.h has it: its folder has the
+// bridge.conf and the library. That is loaded as any bridge, in the mast-host that may load it, see OWN_CODE in runtime/src/launch.rt.
+static void without_core(const char *name, char **list, int *count) {
+    int kept = 0;
+    for (int i = 0; i < *count; i++) {
+        if (!of_core(list[i])) { list[kept++] = list[i]; continue; }
+        bridge_say("%s of the engine %s isn't used: it is one of Mast's own, which no engine takes the place of", list[i], name);
+        tell_problem(list[i], "it is one of Mast's own, which no engine takes the place of");
+    }
+    *count = kept;
+}
 static void read_own(const char *id) {
     static int own_count;
     char path[1200], name[64];
@@ -199,7 +216,7 @@ static void read_own(const char *id) {
     snprintf(b->name, sizeof b->name, "%s", name);
     b->shipped = 1;
     char line[2400];
-    int version = 0;
+    int version = 0, native = 0;
     while (fgets(line, sizeof line, f)) {
         size_t n = strlen(line);
         while (n && strchr(" \r\n", line[n - 1])) line[--n] = 0;
@@ -210,6 +227,8 @@ static void read_own(const char *id) {
         else if (!version) break;
         else if (!strcmp(line, "folder") && value[0] == '/') snprintf(b->folder, sizeof b->folder, "%s", value);
         else if (!strcmp(line, "override")) b->shipped = strcmp(value, "yes") != 0;
+        else if (!strcmp(line, "bridge")) native = !strcmp(value, "yes");
+        else if (native) continue;
         else if (!strcmp(line, "program") || !strcmp(line, "narrow")) {
             int narrow = line[0] == 'n';
             if (narrow != bridge_narrow || strchr(value, '/') || strchr(value, '\\')) continue;
@@ -225,7 +244,19 @@ static void read_own(const char *id) {
         }
     }
     fclose(f);
-    b->own = ++own_count;
+    if (native) {
+        // What the person chose about the game's own DLLs counts, not what the runtime's file says.
+        int shipped = b->shipped;
+        if (!b->folder[0] || !read_conf(b) || !b->library[0]) {
+            bridge_say("the engine %s isn't used: its folder has no bridge.conf with a library", name);
+            tell_problem(name, "its folder has no bridge.conf with a library");
+            free(b);
+            return;
+        }
+        b->shipped = shipped;
+        without_core(name, b->dlls, &b->dll_count);
+        without_core(name, b->narrow_dlls, &b->narrow_count);
+    } else b->own = ++own_count;
     b->next = bridges;
     bridges = b;
 }
@@ -1253,10 +1284,12 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             uint64_t at = arrays[i] + 8 * k;
             had[i][k] = k < lengths[i] && guests(at) && (page_of(at) & PAGE_READ) ? *(uint64_t *)at : 0;
         }
+    int side = mast_ec_to(EC_OUTSIDE);
 #if defined(__x86_64__)
     if (types->windows) mast_windows_invoke(n->function, registers, room, types->stack); else
 #endif
     mast_native_invoke(n->function, registers, room, types->stack);
+    mast_ec_back(side);
     uint64_t result = registers[0];
 #ifndef MAST_IOS
     if (matters) calls_end(&crossing, passed);
@@ -1333,7 +1366,9 @@ static inline __attribute__((always_inline)) uint64_t call_direct(uint64_t t, Na
     Crossing crossing;
     int matters = calls_matter(n->call);
     if (matters) calls_begin(&crossing, n, v);
+    int side = mast_ec_to(EC_OUTSIDE);
     uint64_t result = ((uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))n->function)(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    mast_ec_back(side);
     if (matters) calls_end(&crossing, v);
     if (doors_in) result = door_out(result);
     FIELD(t, RAX) = types->result == 'i' || types->result == 'I' ? (uint32_t)result : result;
@@ -1437,6 +1472,7 @@ static int see_newer(uint64_t t, uint64_t at) {
     os_unfair_lock_unlock(&tables);
     int seen = 0;
     mast_runtime_unlock();
+    int side = mast_ec_to(EC_OUTSIDE);
     for (size_t i = 0; i < count && !seen; i++) {
         void *it = NULL;
         // IUnknown's: QueryInterface 0 and Release 2.
@@ -1444,6 +1480,7 @@ static int see_newer(uint64_t t, uint64_t at) {
         if ((uint64_t)it == object) { see_object(object, newer[i], NULL); seen = 1; }
         ((uint32_t (*)(void *))(*(void ***)it)[2])(it);
     }
+    mast_ec_back(side);
     free(newer);
     mast_runtime_lock();
     return seen;
@@ -1794,8 +1831,10 @@ void mast_from_native(uint64_t function, uint64_t *registers) {
 // On a guest's thread, or when this is that stack already, it is a plain call.
 static void on_big_stack(void (*function)(void *), void *argument) {
     uint64_t here = (uint64_t)__builtin_frame_address(0);
+    int side = mast_ec_to(EC_INSIDE);
     if (!big_stack || (here >= (uint64_t)big_stack && here < (uint64_t)big_stack + BIG_STACK)) function(argument);
     else mast_on_stack((char *)big_stack + BIG_STACK - 64, function, argument);
+    mast_ec_back(side);
 }
 
 int bridge_enter(void (*function)(void *), void *argument) {
@@ -1828,6 +1867,7 @@ static void detached(void *value) {
     // is the stack that this runs on then, and it stays.
     uint64_t here = (uint64_t)__builtin_frame_address(0);
     if (here >= (uint64_t)a->stack && here < (uint64_t)a->stack + BIG_STACK) return;
+    mast_ec_back(EC_INSIDE);
     mast_on_stack((char *)a->stack + BIG_STACK - 64, end_thread, NULL);
     munmap(a->stack, BIG_STACK);
     free(a);
@@ -1861,8 +1901,7 @@ static uint64_t attach(void) {
 // other fault ends the process as it would without this.
 static void on_fault(int number, siginfo_t *info, void *context) {
     ucontext_t *u = context;
-    if (x86_fault(context)) return;
-    if (bridge_arm && mast_arm_signal(number, info, context)) return;
+    if (x86_fault(context) || (bridge_arm ? mast_arm_signal(number, info, context) : mast_ec_signal(number, info, context))) return;
     uint64_t pc = arm_thread_state64_get_pc(u->uc_mcontext->__ss);
     // An ARM64 program's function that native code called by its own address runs as native code does, without a TEB. The
     // first stub that it calls can't find its way then, and goes it from here, see _mast_arm_entry.
@@ -1871,12 +1910,27 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
     }
-    // In an ARM64 program's process it may be such a function itself that wants its TEB, which is no jump.
-    if (guests(pc) && page_of(pc) & PAGE_EXECUTE && (!bridge_arm || (uint64_t)info->si_addr == pc)) {
+#if defined(__arm64__) && !defined(MAST_IOS)
+    // The same of an ARM64EC function, on a thread that the Mac had before the process had such code: for others see mast_ec_side. It calls
+    // other code by a helper.
+    if (pc == (uint64_t)mast_ec_call && (uint64_t)info->si_addr == EC_TEB_THREAD) {
+        arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_from_native);
+        return;
+    }
+#endif
+    // Where a program has ARM64 code it may be such a function itself that wants its TEB, which is no jump.
+    if (guests(pc) && (page_of(pc) & PAGE_EXECUTE || mast_ec_at(pc)) && (!(bridge_arm || mast_ec_here) || (uint64_t)info->si_addr == pc)) {
         u->uc_mcontext->__ss.__x[16] = pc;
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
     }
+#if defined(__arm64__) && !defined(MAST_IOS)
+    if (!guests(pc) && (uint64_t)info->si_addr == pc && mast_ec_bound()) {
+        u->uc_mcontext->__ss.__x[16] = pc;
+        arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_free);
+        return;
+    }
+#endif
     char line[256];
     Dl_info at = {0};
     dladdr((void *)pc, &at);
@@ -1893,9 +1947,11 @@ static void on_fault(int number, siginfo_t *info, void *context) {
 typedef struct { uint64_t t, what, a, b, c, d, result; } Asking;
 static void asked(void *at) {
     Asking *q = at;
+    int side = mast_ec_to(EC_INSIDE);
     mast_runtime_lock();
     q->result = mast_bridge_ask(q->t, q->what, q->a, q->b, q->c, q->d);
     mast_runtime_unlock();
+    mast_ec_back(side);
 }
 // Whether this thread's own stack is too small for the runtime: the Mac gives a thread half a megabyte.
 static int small_stack(void) {
@@ -2665,7 +2721,8 @@ uint64_t mast_bridge(uint64_t t, uint64_t what, uint64_t a, uint64_t b, uint64_t
     // The records of bridges' own threads don't have it. The process says it, not what the thread runs now: a 64-bit program can have some
     // 32-bit code, as AION 2's protection does.
     if (t && FIELD(t, THREAD_PROCESS) && FIELD(FIELD(t, THREAD_PROCESS), PROCESS_NARROW)) bridge_narrow = 1;
-    if (t && FIELD(t, THREAD_ARM)) bridge_arm = 1;
+    // Not of an x86-64 program with ARM64EC code, ARM_MIXED: to its functions it is as any other for x86-64.
+    if (t && FIELD(t, THREAD_ARM) == 1) bridge_arm = 1;
     switch (what) {
     case BRIDGE_HAS:
         pthread_once(&scanned, scan);

@@ -257,6 +257,7 @@ struct Glyph: Shape {
                 p.move(to: CGPoint(x: 5.5, y: 12)); p.addLine(to: CGPoint(x: 8, y: 9)); p.addLine(to: CGPoint(x: 10.5, y: 12))
             case .updates: box(1.5, 1.5, 13, 13); line(8, 11.8, 8, 4.4); line(4.8, 7.4, 8, 4.2); line(11.2, 7.4, 8, 4.2)
             case .storage: box(1.5, 1.5, 13, 5); box(1.5, 9.5, 13, 5); line(4, 4, 6.5, 4); line(4, 12, 6.5, 12)
+            case .logs: box(2.5, 1.5, 11, 13); line(5, 5, 11, 5); line(5, 8, 11, 8); line(5, 11, 8.5, 11)
             case .settings: line(1.5, 4, 8, 4); ring(10, 4, 2); line(12, 4, 14.5, 4); line(1.5, 12, 4, 12); ring(6, 12, 2); line(8, 12, 14.5, 12)
             }
         }.offsetBy(dx: r.minX, dy: r.minY)
