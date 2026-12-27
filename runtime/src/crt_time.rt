@@ -151,6 +151,24 @@ fn iso(year: u64, of_year: u64, week: u64) -> (u64, u64) {
     if thursday >= size(year) { return ((thursday - size(year)) / 7 + 1, year + 1); }
     (thursday / 7 + 1, year)
 }
+/// Whether the fields that a letter of strftime's format takes are what they can be, as bits: a program may leave out the others. The day
+/// of the year isn't looked at.
+fn usable(p: u64, letter: u64) -> bool {
+    let f = |i: u64| -> u64 { peek32(p + 4 * i) };
+    let year = signed32(f(5)).wrapping_add(1900) < 10000;
+    match letter {
+        97 | 65 | 119 | 117 | 85 | 87 => f(6) < 7,
+        98 | 104 | 66 | 109 => f(4) < 12,
+        67 | 121 | 89 => year,
+        71 | 103 | 86 => year && f(6) < 7,
+        100 | 101 => f(3) > 0 && f(3) < 32,
+        72 | 73 | 112 => f(2) < 24,
+        77 => f(1) < 60,
+        83 => f(0) < 61,
+        122 => in_range(p),
+        _ => true,
+    }
+}
 fn expand<S: Sys>(s: &S, b: &mut Buffer<S>, f: Wide, p: u64) -> bool {
     let v = |i: u64| -> u64 { peek32(p + 4 * i) };
     let year = signed32(v(5)).wrapping_add(1900);
@@ -167,6 +185,7 @@ fn expand<S: Sys>(s: &S, b: &mut Buffer<S>, f: Wide, p: u64) -> bool {
         let two = if short { 1 } else { 2 };
         let c = f.get(i);
         i += 1;
+        if !usable(p, c) { return false; }
         match c {
             97 => b.wide(three(s, day_name(v(6) % 7))),
             65 => b.ascii(day_name(v(6) % 7)),
@@ -228,7 +247,6 @@ fn strf<S: Sys>(s: &S, to: u64, room: u64, f: Wide, at: u64, unit: u64) -> Answe
     crt_text::put(s, to, unit, 0)?;
     if at == 0 { return invalid(s, EINVAL, 0); }
     let p = s.span(at, 36, READ)?;
-    if !in_range(p) { return invalid(s, EINVAL, 0); }
     let mut b = Buffer::new(s);
     if !expand(s, &mut b, f, p) { return invalid(s, EINVAL, 0); }
     let w = b.done();
