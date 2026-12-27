@@ -550,6 +550,8 @@ pub fn proc<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, combo_list: b
         }
         0x14 => Ok(1),
         0x05 => { update_bar(s, w, l); redraw(s, w); Ok(0) }
+        // WM_DESTROY: WM_DELETEITEM for each, while the parent is there.
+        0x02 => { clear(s, w, l, true); Ok(0) }
         0x30 => {
             controls::set_font(s, w, wp, lp);
             if !owner_draw(w) { poke(l + L_ITEM_H, (controls::line_height(s, w) + 2) as u64); }
