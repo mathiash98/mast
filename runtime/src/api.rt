@@ -8658,6 +8658,7 @@ pub fn winpads_MastRtPads(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; l
 pub fn winfacts_MastRtNetwork(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::winfacts::MastRtNetwork(&s, a0); finish(&s, m, r) }
 pub fn winqueue_MastRtQueue(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::winqueue::MastRtQueue(&s, a0); finish(&s, m, r) }
 pub fn winqueue_MastRtQueueProc(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::winqueue::MastRtQueueProc(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn wintoast_MastRtToast(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::wintoast::MastRtToast(&s, a0); finish(&s, m, r) }
 pub fn fontsub_WinUsb_Initialize(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fontsub::WinUsb_Initialize(&s, a0, a1); finish(&s, m, r) }
 pub fn small_WlanOpenHandle(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::small::WlanOpenHandle(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn small_WlanFreeMemory(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::small::WlanFreeMemory(&s, a0); finish(&s, m, r) }

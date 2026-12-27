@@ -23,7 +23,7 @@ const TAKEN: u64 = 32;
 ///   g and v structures of 16 and 32 bytes   o where a pointer or a text goes   a a list of pointers, whose count is before it
 ///   A where a list of pointers goes that the program frees, after where its count goes   m room for pointers, whose count is before
 ///   it, and after it where the number of them goes
-const SHAPES: [&[u8]; 95] = [
+const SHAPES: [&[u8]; 132] = [
     b"o", // IActivationFactory
     b"n,v,n", // IGamepad
     b"nn", // IGamepad2
@@ -119,11 +119,50 @@ const SHAPES: [&[u8]; 95] = [
     b"o", // IDispatcherQueueShutdownStartingEventArgs
     b"", // IBufferByteAccess, see `shape`
     b"", // IMemoryBufferByteAccess
+    b"o,o,o,no,no,nn,q,nn,q", // IMediaDeviceStatics
+    b"o,n", // IDefaultAudioDeviceChangedEventArgs
+    b"no,go,no", // IDeviceAccessInformationStatics
+    b"nn,q,n", // IDeviceAccessInformation
+    b"nno", // IUIViewSettingsInterop
+    b"n", // IUIViewSettings
+    b"nno", // IInputPaneInterop
+    b"nn,q,nn,q,n", // IInputPane
+    b"n,n", // IInputPane2
+    b"o,o,o,no,o,no,no,nno,no,no,no,no,o,nno,nno,no,nno", // IXmlDocument
+    b"o,n,n,o,o,o,o,o,o,o,o,n,o,nno,nno,no,no,no,o,o,o,,n", // IXmlNode
+    b"o,o,n", // IXmlNodeSerializer
+    b"no,no,nno,nno", // IXmlNodeSelector
+    b"n,nn,no", // IXmlDocumentIO
+    b"o,no,nn,n,no,no,no,no,nnn,nno,nn,no,nno", // IXmlElement
+    b"o,n,o,n", // IXmlAttribute
+    b"no", // IXmlText
+    b"o,n,n,nno,n,nn,nn,nnn", // IXmlCharacterData
+    b"", // IXmlCDataSection
+    b"", // IXmlComment
+    b"o,o,n", // IXmlProcessingInstruction
+    b"o,o,o", // IXmlDocumentType
+    b"", // IXmlDocumentFragment
+    b"n,no", // IXmlNodeList
+    b"n,no,no,no,no,nno,nno,no", // IXmlNamedNodeMap
+    b"o,no,no", // IToastNotificationManagerStatics
+    b"o", // IToastNotificationManagerStatics2
+    b"o", // IToastNotificationManagerStatics5
+    b"o,no,o,o", // IToastNotificationManagerForUser
+    b"no", // IToastNotificationFactory
+    b"o,n,o,nn,q,nn,q,nn,q", // IToastNotification
+    b"n,o,n,o,n,n", // IToastNotification2
+    b"n,n,n,n,n,o", // IToastNotifier
+    b"n,nn,nnn,nn,n,,n", // IToastNotificationHistory
+    b"o", // IToastActivatedEventArgs
+    b"n", // IToastDismissedEventArgs
+    b"", // IMMNotificationClient, see `shape`
 ];
 fn shape(o: u64, i: u64, slot: u64) -> &'static [u8] {
     // Those that aren't made from IInspectable have one method each.
     if i == I_BUFFER_BYTES { return b"o"; }
     if i == I_MEMORY_BYTES { return b"on"; }
+    // A PROPERTYKEY has 20 bytes.
+    if i == I_SOUND_WATCH { return match slot { 3 => b"nn", 4 | 5 => b"n", 6 => b"nnn", _ => b"nnnnnn" }; }
     if i == I_WEAK_SOURCE { return b"o"; }
     if i == I_WEAK { return b"no"; }
     match slot { 3 => return b"no", 4 => return b"o", 5 => return b"n", _ => {} }
@@ -157,6 +196,8 @@ pub fn call<S: Sys>(s: &S, slot: u64, at: u64) -> Answer {
     let p = s.r32(at)?;
     // Of something else than an object of Mast's it can't be known how much is on the stack.
     let Some((o, i)) = called(s, p)? else { return Ok(E_UNEXPECTED); };
+    // How much there is room for is asked of the list as it is now.
+    if i == I_VIEW && (peek(o + TYPE) == T_XML_LIST || peek(o + TYPE) == T_XML_MAP) { crate::winxml::refresh(s, o)?; }
     let kinds = shape(o, i, slot);
     let mark = room_mark(s);
     let mut a = [0u64; 7];

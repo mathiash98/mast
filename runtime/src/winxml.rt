@@ -1,0 +1,438 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Windows.Data.Xml.Dom: the documents that a notification is made of. The nodes and what is done with them are those of MSXML, in
+//! `xmldom`: an object here leads to MSXML's object of its node, which knows it, so a node has one object here too.
+//! Partial: no files and addresses, entity references, or settings for loading.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::own::{Buffer, Wide, ascii};
+use crate::state::*;
+use crate::winbase::boxed;
+use crate::winclasses::*;
+use crate::winids::*;
+use crate::winrt::{new_string, text};
+use crate::xml::{self, ATTR, ATTRIBUTE, CDATA, CHANGES, CHILD, COMMENT, DOCTYPE, DOCUMENT, ELEMENT, ERROR, FRAGMENT, HOLDERS, LAST_CHILD, NAME, PARENT, PROCESSING, PROHIBIT, SPACE, SPACES, TEXT, TOP, TREE, VALUE, XPATH, wide_at};
+use crate::xmldom::{self, TWIN};
+
+const NOTHING: Wide = Wide { at: 0, count: 0 };
+/// MSXML's object of the node.
+const X_OBJECT: u64 = OWN;
+const X_SIZE: u64 = OWN + 8;
+/// A list that is of a node's children or attributes, as they are now, has MSXML's object of that node, and the changes of the document
+/// when it was filled.
+const X_PARENT: u64 = 0x68;
+const X_STAMP: u64 = 0x70;
+const X_LIST_SIZE: u64 = 0x78;
+/// Which PropertyType a text is.
+const E_STRING: u64 = 12;
+
+fn type_for(kind: u64) -> u64 {
+    match kind {
+        ELEMENT => T_XML_ELEMENT, ATTR => T_XML_ATTRIBUTE, TEXT => T_XML_TEXT, CDATA => T_XML_CDATA, COMMENT => T_XML_COMMENT, PROCESSING => T_XML_PI,
+        DOCUMENT => T_XML_DOCUMENT, DOCTYPE => T_XML_DOCTYPE, _ => T_XML_FRAGMENT,
+    }
+}
+/// The object of a node, with a reference for the caller, or 0.
+fn object_of<S: Sys>(s: &S, n: u64) -> Answer {
+    let m = xmldom::object_for(s, n);
+    if m == 0 { return Ok(0); }
+    let twin = peek(m + TWIN);
+    if twin != 0 { release(s, m)?; add_ref(s, twin)?; return Ok(twin); }
+    let o = made(s, type_for(peek(n + xml::KIND)), 0, X_SIZE);
+    if o == 0 { release(s, m)?; return Ok(0); }
+    poke(o + X_OBJECT, m);
+    poke(m + TWIN, o);
+    Ok(o)
+}
+pub fn gone<S: Sys>(s: &S, o: u64, t: u64) -> Result<(), Fault> {
+    if t == T_XML_LIST || t == T_XML_MAP { drop_items(s, o)?; release(s, peek(o + X_PARENT))?; return Ok(()); }
+    let m = peek(o + X_OBJECT);
+    poke(m + TWIN, 0);
+    release(s, m)?;
+    Ok(())
+}
+/// The node of an object of these classes.
+pub fn node(o: u64) -> u64 { peek(peek(o + X_OBJECT) + DATA) }
+/// The node of an object that the program gives, by any of its interfaces, or 0 for one that isn't Mast's.
+fn node_of<S: Sys>(s: &S, p: u64) -> Answer {
+    if p == 0 { return Ok(0); }
+    let Some((o, _)) = called(s, p)? else { return Ok(0); };
+    let t = peek(o + TYPE);
+    Ok(if t >= T_XML_DOCUMENT && t <= T_XML_FRAGMENT { node(o) } else { 0 })
+}
+/// A new document, of a text if there is one.
+pub fn new_document<S: Sys>(s: &S, w: Wide) -> Answer {
+    let t = xml::new_tree();
+    poke(t + PROHIBIT, 1);
+    poke(t + XPATH, 1);
+    if w.count != 0 { xml::read(s, t, w); }
+    let o = object_of(s, peek(t + TOP))?;
+    if o == 0 { xml::drop_tree(t); }
+    Ok(o)
+}
+/// Gives the program a node's object, or a null pointer where there is none, which is no failure.
+fn give<S: Sys>(s: &S, to: u64, n: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    if n == 0 { return give_none(s, to); }
+    let o = object_of(s, n)?;
+    give_object(s, to, o)
+}
+/// The same for a method that gives any node, which is by the interface that they all have.
+fn give_any<S: Sys>(s: &S, to: u64, n: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    if n == 0 { return give_none(s, to); }
+    let o = object_of(s, n)?;
+    give_object(s, to, as_node(o))
+}
+/// An object's pointer as IXmlNode, with the same reference.
+fn as_node(o: u64) -> u64 { if o == 0 { 0 } else { o + part_place(offers(o, IIDS[(I_XML_NODE - 1) as usize])) } }
+/// A text as an object, or null where there is none.
+fn give_box<S: Sys>(s: &S, to: u64, w: Wide) -> Answer {
+    if w.count == 0 { return give_none(s, to); }
+    let h = new_string(s, w);
+    let o = boxed(s, E_STRING, h);
+    give_object(s, to, o)
+}
+/// The text in an object that the program gives, which is none for null. None is something else than a text.
+fn unboxed<S: Sys>(s: &S, p: u64) -> Result<Option<Wide>, Fault> {
+    if p == 0 { return Ok(Some(NOTHING)); }
+    let o = of_type(s, p, T_VALUE)?;
+    if o == 0 || peek(o + crate::winclasses::KIND) != E_STRING { return Ok(None); }
+    Ok(Some(text(s, peek(o + OWN))?))
+}
+
+// Lists.
+
+/// A list of a node's children or attributes, or of nodes that were found: their addresses one after the other.
+fn give_list<S: Sys>(s: &S, to: u64, t: u64, of: u64, found: Wide) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let o = made(s, t, E_NODE, X_LIST_SIZE);
+    if o == 0 { return give_object(s, to, 0); }
+    if of != 0 {
+        poke(o + X_PARENT, xmldom::object_for(s, of));
+        refresh(s, o)?;
+    } else {
+        room_for(o, found.count);
+        let mut i = 0u64;
+        while i < found.count { let n = object_of(s, peek(found.at + 8 * i))?; set_item(o, i, as_node(n)); i += 1; }
+    }
+    give_object(s, to, o)
+}
+/// Brings a list of a node's children or attributes up to date.
+pub fn refresh<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
+    let m = peek(o + X_PARENT);
+    if m == 0 { return Ok(()); }
+    let n = peek(m + DATA);
+    let stamp = peek(peek(n + TREE) + CHANGES) + 1;
+    if peek(o + X_STAMP) == stamp { return Ok(()); }
+    drop_items(s, o)?;
+    let first = peek(n + if peek(o + TYPE) == T_XML_MAP { ATTRIBUTE } else { CHILD });
+    let (mut c, mut count) = (first, 0u64);
+    while c != 0 { count += 1; c = peek(c + xml::AFTER); }
+    room_for(o, count);
+    c = first;
+    count = 0;
+    while c != 0 { let v = object_of(s, c)?; set_item(o, count, as_node(v)); count += 1; c = peek(c + xml::AFTER); }
+    poke(o + X_STAMP, stamp);
+    Ok(())
+}
+/// Length and Item: past the end there is null.
+fn list<S: Sys>(s: &S, o: u64, slot: u64, a: &[u64]) -> Answer {
+    refresh(s, o)?;
+    let count = peek(o + V_COUNT);
+    if slot == 6 { return give32(s, a[0], count); }
+    let i = a[0] & 0xFFFFFFFF;
+    if a[1] == 0 { return Ok(E_POINTER); }
+    let v = if i < count { peek(peek(o + V_ITEMS) + 8 * i) } else { 0 };
+    add_ref(s, v)?;
+    give64(s, a[1], v)
+}
+fn map<S: Sys>(s: &S, o: u64, slot: u64, a: &[u64]) -> Answer {
+    let e = peek(peek(o + X_PARENT) + DATA);
+    match slot {
+        6 | 7 => list(s, o, slot, a),
+        8 => { let w = text(s, a[0])?; give_any(s, a[1], xml::attribute(e, w)) }
+        9 | 13 => {
+            let n = node_of(s, a[0])?;
+            if n == 0 { return Ok(E_INVALIDARG); }
+            if xmldom::set_attribute(e, n).is_none() { return Ok(E_FAIL); }
+            give_any(s, a[1], n)
+        }
+        10 => { let w = text(s, a[0])?; taken(s, xml::attribute(e, w), a[1], true) }
+        11 | 12 => {
+            let Some(space) = unboxed(s, a[0])? else { return Ok(E_INVALIDARG); };
+            let w = text(s, a[1])?;
+            let n = xmldom::qualified(s, e, w, space);
+            if slot == 11 { give_any(s, a[2], n) } else { taken(s, n, a[2], true) }
+        }
+        _ => Ok(E_NOTIMPL),
+    }
+}
+/// Takes an attribute from its element and gives it.
+fn taken<S: Sys>(s: &S, n: u64, to: u64, any: bool) -> Answer {
+    if n == 0 { return give_none(s, to); }
+    // Its object first: a node that none leads to goes with its document only.
+    let r = if any { give_any(s, to, n)? } else { give(s, to, n)? };
+    if !failed(r) { xml::take_out(n); }
+    Ok(r)
+}
+
+// Nodes.
+
+pub fn call<S: Sys>(s: &S, o: u64, i: u64, slot: u64, a: &[u64]) -> Answer {
+    if i == I_XML_LIST { return list(s, o, slot, a); }
+    if i == I_XML_MAP { return map(s, o, slot, a); }
+    let n = node(o);
+    match i {
+        I_XML_NODE => node_call(s, n, slot, a),
+        I_XML_SERIALIZER => match slot {
+            6 => { let mut b = Buffer::new(s); xml::write(&mut b, n, false); let w = b.done(); give_text(s, a[0], w) }
+            7 => { let w = inner(s, n); give_text(s, a[0], w) }
+            8 => { let w = text(s, a[0])?; Ok(xmldom::put_all(n, w)) }
+            _ => Ok(E_NOTIMPL),
+        },
+        I_XML_SELECTOR => select(s, n, slot, a),
+        I_XML_IO => if slot == 6 || slot == 7 { load(s, n, a[0]) } else { Ok(E_NOTIMPL) },
+        I_XML_DOCUMENT => document(s, n, slot, a),
+        I_XML_ELEMENT => element(s, n, slot, a),
+        I_XML_ATTRIBUTE => match slot {
+            6 => give_text(s, a[0], wide_at(n + NAME)),
+            7 => give_bool(s, a[0], true),
+            8 => give_text(s, a[0], wide_at(n + VALUE)),
+            9 => { let w = text(s, a[0])?; xml::set_wide(n + VALUE, w); Ok(S_OK) }
+            _ => Ok(E_NOTIMPL),
+        },
+        I_XML_CHARACTERS => characters(s, n, slot, a),
+        I_XML_TEXT => {
+            if slot != 6 { return Ok(E_NOTIMPL); }
+            let (w, at) = (wide_at(n + VALUE), a[0] & 0xFFFFFFFF);
+            if at > w.count { return Ok(E_INVALIDARG); }
+            let rest = xml::named(peek(n + TREE), peek(n + xml::KIND), NOTHING, w.from(at));
+            put_part(s, n, at, w.count - at, NOTHING);
+            if peek(n + PARENT) != 0 { xml::put_in(peek(n + PARENT), rest, peek(n + xml::AFTER)); }
+            if a[1] == 0 { return Ok(E_POINTER); }
+            let o = object_of(s, rest)?;
+            give_object(s, a[1], if o == 0 { 0 } else { o + part_place(offers(o, IIDS[(I_XML_TEXT - 1) as usize])) })
+        }
+        I_XML_PI => match slot {
+            6 => give_text(s, a[0], wide_at(n + NAME)),
+            7 => give_text(s, a[0], wide_at(n + VALUE)),
+            8 => { let w = text(s, a[0])?; xml::set_wide(n + VALUE, w); Ok(S_OK) }
+            _ => Ok(E_NOTIMPL),
+        },
+        I_XML_DOCTYPE => if slot == 6 { give_text(s, a[0], wide_at(n + NAME)) } else { give_none(s, a[0]) },
+        _ => Ok(E_NOTIMPL),
+    }
+}
+/// A node's text with that of all below it, as it stands there.
+pub fn inner<S: Sys>(s: &S, n: u64) -> Wide { if xmldom::has_value(peek(n + xml::KIND)) { wide_at(n + VALUE) } else { xml::raw_text(s, n) } }
+fn load<S: Sys>(s: &S, n: u64, from: u64) -> Answer {
+    let t = peek(n + TREE);
+    let w = text(s, from)?;
+    // What nobody has an object of goes at once.
+    if peek(t + HOLDERS) == 1 { xml::purge(t); }
+    if xml::read(s, t, w) { return Ok(S_OK); }
+    let e = peek(t + ERROR);
+    Ok(if failed(e) { e } else { E_FAIL })
+}
+/// SelectSingleNode and SelectNodes. The latter two are given what the prefixes in the path stand for, for this once.
+fn select<S: Sys>(s: &S, n: u64, slot: u64, a: &[u64]) -> Answer {
+    let t = peek(n + TREE);
+    let own = slot == 8 || slot == 9;
+    if slot > 9 { return Ok(E_NOTIMPL); }
+    let to = if own { a[2] } else { a[1] };
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let w = text(s, a[0])?;
+    let before = wide_at(t + SPACES);
+    if own {
+        let Some(spaces) = unboxed(s, a[1])? else { return Ok(E_INVALIDARG); };
+        poke(t + SPACES, spaces.at);
+        poke(t + SPACES + 8, spaces.count);
+    }
+    let found = crate::xpath::select(s, t, n, w);
+    poke(t + SPACES, before.at);
+    poke(t + SPACES + 8, before.count);
+    let Some(found) = found else { return Ok(E_FAIL); };
+    if slot == 7 || slot == 9 { return give_list(s, to, T_XML_LIST, 0, found); }
+    give_any(s, to, if found.count == 0 { 0 } else { peek(found.at) })
+}
+fn node_call<S: Sys>(s: &S, n: u64, slot: u64, a: &[u64]) -> Answer {
+    let kind = peek(n + xml::KIND);
+    let free = kind != ATTR;
+    match slot {
+        6 => {
+            if !xmldom::has_value(kind) { return give_none(s, a[0]); }
+            // An empty value is one.
+            let h = new_string(s, wide_at(n + VALUE));
+            let o = boxed(s, E_STRING, h);
+            give_object(s, a[0], o)
+        }
+        7 => {
+            let Some(w) = unboxed(s, a[0])? else { return Ok(E_INVALIDARG); };
+            if !xmldom::has_value(kind) { return Ok(E_FAIL); }
+            xml::set_wide(n + VALUE, w);
+            Ok(S_OK)
+        }
+        8 => give32(s, a[0], kind),
+        9 => { let w = xmldom::name_of(s, n); give_text(s, a[0], w) }
+        10 => give_any(s, a[0], if free { peek(n + PARENT) } else { 0 }),
+        11 => give_list(s, a[0], T_XML_LIST, n, NOTHING),
+        12 => give_any(s, a[0], peek(n + CHILD)),
+        13 => give_any(s, a[0], peek(n + LAST_CHILD)),
+        14 => give_any(s, a[0], if free { peek(n + xml::BEFORE) } else { 0 }),
+        15 => give_any(s, a[0], if free { peek(n + xml::AFTER) } else { 0 }),
+        16 => if kind == ELEMENT { give_list(s, a[0], T_XML_MAP, n, NOTHING) } else { give_none(s, a[0]) },
+        17 => give_bool(s, a[0], peek(n + CHILD) != 0),
+        18 => give(s, a[0], if kind == DOCUMENT { 0 } else { peek(peek(n + TREE) + TOP) }),
+        19 | 20 => {
+            let (new, old) = (node_of(s, a[0])?, node_of(s, a[1])?);
+            if new == 0 || (a[1] != 0 || slot == 20) && (old == 0 || peek(old + PARENT) != n || peek(old + xml::KIND) == ATTR) { return Ok(E_INVALIDARG); }
+            if a[2] == 0 { return Ok(E_POINTER); }
+            if slot == 19 { if new != old && !xmldom::put_among(n, new, old) { return Ok(E_FAIL); } return give_any(s, a[2], new); }
+            let next = peek(old + xml::AFTER);
+            if new != old {
+                xml::take_out(old);
+                if !xmldom::put_among(n, new, if next == new { peek(new + xml::AFTER) } else { next }) { xml::put_in(n, old, next); return Ok(E_FAIL); }
+            }
+            give_any(s, a[2], old)
+        }
+        21 => {
+            let c = node_of(s, a[0])?;
+            if c == 0 || peek(c + PARENT) != n || peek(c + xml::KIND) == ATTR { return Ok(E_INVALIDARG); }
+            if a[1] == 0 { return Ok(E_POINTER); }
+            xml::take_out(c);
+            give_any(s, a[1], c)
+        }
+        22 => {
+            let c = node_of(s, a[0])?;
+            if c == 0 { return Ok(E_INVALIDARG); }
+            if a[1] == 0 { return Ok(E_POINTER); }
+            if !xmldom::put_among(n, c, 0) { return Ok(E_FAIL); }
+            give_any(s, a[1], c)
+        }
+        23 => { let c = xmldom::cloned(n, a[0] & 0xFF != 0); give_any(s, a[1], c) }
+        24 => { let w = xml::space_of(s, n); give_box(s, a[0], w) }
+        25 => { let w = wide_at(n + NAME); give_box(s, a[0], if kind == ELEMENT || kind == ATTR { w.from(xml::own_part(w)) } else { NOTHING }) }
+        26 => give_box(s, a[0], if kind == ELEMENT || kind == ATTR { xml::prefix(wide_at(n + NAME)) } else { NOTHING }),
+        27 => { xmldom::normalize(s, n); Ok(S_OK) }
+        _ => Ok(E_NOTIMPL),
+    }
+}
+/// Makes a node of a document's that is in no place yet.
+fn fresh<S: Sys>(s: &S, t: u64, kind: u64, name: Wide, value: Wide, space: Wide, to: u64) -> Answer {
+    if (kind == ELEMENT || kind == ATTR || kind == PROCESSING) && !xmldom::good_name(name) { return Ok(E_INVALIDARG); }
+    let n = xml::named(t, kind, name, value);
+    if space.count != 0 { xml::set_wide(n + SPACE, space); }
+    give(s, to, n)
+}
+fn document<S: Sys>(s: &S, n: u64, slot: u64, a: &[u64]) -> Answer {
+    let t = peek(n + TREE);
+    match slot {
+        6 => give(s, a[0], xmldom::child_of_kind(t, DOCTYPE)),
+        8 => give(s, a[0], xmldom::child_of_kind(t, ELEMENT)),
+        9 => { let w = text(s, a[0])?; fresh(s, t, ELEMENT, w, NOTHING, NOTHING, a[1]) }
+        10 => fresh(s, t, FRAGMENT, NOTHING, NOTHING, NOTHING, a[0]),
+        11 => { let w = text(s, a[0])?; fresh(s, t, TEXT, NOTHING, w, NOTHING, a[1]) }
+        12 => { let w = text(s, a[0])?; fresh(s, t, COMMENT, NOTHING, w, NOTHING, a[1]) }
+        13 => { let (name, w) = (text(s, a[0])?, text(s, a[1])?); fresh(s, t, PROCESSING, name, w, NOTHING, a[2]) }
+        14 => { let w = text(s, a[0])?; fresh(s, t, ATTR, w, NOTHING, NOTHING, a[1]) }
+        16 => by_name(s, n, a[0], a[1]),
+        17 => { let w = text(s, a[0])?; fresh(s, t, CDATA, NOTHING, w, NOTHING, a[1]) }
+        18 => give_text(s, a[0], wide_at(t + xml::URL)),
+        19 | 20 => {
+            let Some(space) = unboxed(s, a[0])? else { return Ok(E_INVALIDARG); };
+            let w = text(s, a[1])?;
+            fresh(s, t, if slot == 19 { ATTR } else { ELEMENT }, w, NOTHING, space, a[2])
+        }
+        // Which attribute is an identifier only a document type could say.
+        21 => give_none(s, a[1]),
+        22 => {
+            let from = node_of(s, a[0])?;
+            if from == 0 || peek(from + xml::KIND) == DOCUMENT || peek(from + xml::KIND) == DOCTYPE { return Ok(E_INVALIDARG); }
+            let c = xml::copied(t, from, a[1] & 0xFF != 0);
+            give_any(s, a[2], c)
+        }
+        _ => Ok(E_NOTIMPL),
+    }
+}
+fn by_name<S: Sys>(s: &S, n: u64, name: u64, to: u64) -> Answer {
+    let w = text(s, name)?;
+    let found = xmldom::elements(s, n, w);
+    give_list(s, to, T_XML_LIST, 0, found)
+}
+fn put_value<S: Sys>(s: &S, n: u64, a: u64, space: Wide, name: u64, value: u64) -> Answer {
+    let (name, w) = (text(s, name)?, text(s, value)?);
+    if a != 0 { xml::set_wide(a + VALUE, w); return Ok(S_OK); }
+    if !xmldom::good_name(name) { return Ok(E_INVALIDARG); }
+    let a = xml::named(peek(n + TREE), ATTR, name, w);
+    if space.count != 0 { xml::set_wide(a + SPACE, space); }
+    xml::put_attribute(n, a);
+    Ok(S_OK)
+}
+fn element<S: Sys>(s: &S, n: u64, slot: u64, a: &[u64]) -> Answer {
+    match slot {
+        6 => give_text(s, a[0], wide_at(n + NAME)),
+        7 => { let w = text(s, a[0])?; let at = xml::attribute(n, w); give_text(s, a[1], if at == 0 { NOTHING } else { wide_at(at + VALUE) }) }
+        8 => { let w = text(s, a[0])?; put_value(s, n, xml::attribute(n, w), NOTHING, a[0], a[1]) }
+        9 => { let w = text(s, a[0])?; let at = xml::attribute(n, w); if at != 0 { xml::take_out(at); } Ok(S_OK) }
+        10 => { let w = text(s, a[0])?; give(s, a[1], xml::attribute(n, w)) }
+        11 | 17 => {
+            let at = node_of(s, a[0])?;
+            if at == 0 { return Ok(E_INVALIDARG); }
+            // It gives the one that was there before.
+            let Some(was) = xmldom::set_attribute(n, at) else { return Ok(E_FAIL); };
+            give(s, a[1], was)
+        }
+        12 => {
+            let at = node_of(s, a[0])?;
+            if at == 0 || peek(at + xml::KIND) != ATTR || peek(at + PARENT) != n { return Ok(E_INVALIDARG); }
+            taken(s, at, a[1], false)
+        }
+        13 => by_name(s, n, a[0], a[1]),
+        14 | 15 | 16 | 18 => {
+            let Some(space) = unboxed(s, a[0])? else { return Ok(E_INVALIDARG); };
+            let w = text(s, a[1])?;
+            let at = xmldom::qualified(s, n, w.from(xml::own_part(w)), space);
+            match slot {
+                14 => put_value(s, n, at, space, a[1], a[2]),
+                15 => give_text(s, a[2], if at == 0 { NOTHING } else { wide_at(at + VALUE) }),
+                16 => { if at != 0 { xml::take_out(at); } Ok(S_OK) }
+                _ => give(s, a[2], at),
+            }
+        }
+        _ => Ok(E_NOTIMPL),
+    }
+}
+/// Puts a text in place of `count` units from a place on, of which there are as many.
+fn put_part<S: Sys>(s: &S, n: u64, from: u64, count: u64, w: Wide) {
+    let has = wide_at(n + VALUE);
+    let mut b = Buffer::new(s);
+    b.wide(has.first(from));
+    b.wide(w);
+    b.wide(has.from(from + count));
+    let w = b.done();
+    xml::set_wide(n + VALUE, w);
+}
+fn characters<S: Sys>(s: &S, n: u64, slot: u64, a: &[u64]) -> Answer {
+    let has = wide_at(n + VALUE);
+    let from = a[0] & 0xFFFFFFFF;
+    let count = { let c = a[1] & 0xFFFFFFFF; let left = if from < has.count { has.count - from } else { 0 }; if c < left { c } else { left } };
+    if (slot == 9 || slot >= 11) && from > has.count { return Ok(E_INVALIDARG); }
+    match slot {
+        6 => give_text(s, a[0], has),
+        7 => { let w = text(s, a[0])?; xml::set_wide(n + VALUE, w); Ok(S_OK) }
+        8 => give32(s, a[0], has.count),
+        9 => give_text(s, a[2], has.from(from).first(count)),
+        10 => { let w = text(s, a[0])?; put_part(s, n, has.count, 0, w); Ok(S_OK) }
+        11 => { let w = text(s, a[1])?; put_part(s, n, from, 0, w); Ok(S_OK) }
+        12 => { put_part(s, n, from, count, NOTHING); Ok(S_OK) }
+        13 => { let w = text(s, a[2])?; put_part(s, n, from, count, w); Ok(S_OK) }
+        _ => Ok(E_NOTIMPL),
+    }
+}
+
+/// A document of a text of the runtime's own.
+pub fn of_text<S: Sys>(s: &S, t: &[u8]) -> Answer { let w = ascii(s, t); new_document(s, w) }

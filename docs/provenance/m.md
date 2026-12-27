@@ -1132,6 +1132,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastRtPads` | wintypes.dll | implemented | `runtime/src/winpads.rt` | no page of its own | – | Waits | Waits |
 | `MastRtQueue` | wintypes.dll | implemented | `runtime/src/winqueue.rt` | no page of its own | – | Waits | Waits |
 | `MastRtQueueProc` | wintypes.dll | implemented | `runtime/src/winqueue.rt` | no page of its own | – | Waits | Waits |
+| `MastRtToast` | wintypes.dll | implemented | `runtime/src/wintoast.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_EnumRunning` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_GetObject` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |
 | `MastRunning_GetTimeOfLastChange` | ole32.dll | implemented | `runtime/src/moniker.rt` | no page of its own | – | Waits | Waits |

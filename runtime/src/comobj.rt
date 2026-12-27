@@ -673,6 +673,7 @@ fn prepare_rt<S: Sys>(s: &S, m: u64, b: u64) {
     poke(b + crate::winclasses::STARTS + 8, crate::module::own(s, m, b"MastRtNetwork"));
     poke(b + crate::winclasses::STARTS + 16, crate::module::own(s, m, b"MastRtQueue"));
     poke(b + crate::winclasses::STARTS + 24, crate::module::own(s, m, b"MastRtQueueProc"));
+    poke(b + crate::winclasses::STARTS + 32, crate::module::own(s, m, b"MastRtToast"));
 }
 fn prepare_ins<S: Sys>(s: &S, m: u64, b: u64) {
     fill_class(s, m, b, INS_ENGINE, &crate::inseng::METHODS);

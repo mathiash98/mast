@@ -1009,8 +1009,11 @@ static HRESULT ActivateAudioInterfaceAsync(const WCHAR *path, const GUID &iid, m
     Device d;
     std::string name = narrow(path);
     for (char &c : name) c = static_cast<char>(toupper(c));
+    // The name of a device's interface, as MediaDevice gives it, has the device's own name between two number signs.
+    std::u16string id = path;
+    if (size_t at = name.find("MMDEVAPI#"); at != std::string::npos) id = id.substr(at + 9, id.find(u'#', at + 9) - at - 9);
     // DEVINTERFACE_AUDIO_RENDER and _CAPTURE are the default devices.
-    bool found = name == "{E6327CAD-DCEC-4949-AE8A-991E976A79D2}" ? audio::default_device(false, d) : name == "{2EEF81BE-33FA-4800-9670-1CD474972C3F}" ? audio::default_device(true, d) : device_of(path, d);
+    bool found = name == "{E6327CAD-DCEC-4949-AE8A-991E976A79D2}" ? audio::default_device(false, d) : name == "{2EEF81BE-33FA-4800-9670-1CD474972C3F}" ? audio::default_device(true, d) : device_of(id.c_str(), d);
     auto *a = new Activation;
     void *made = nullptr;
     a->result = found ? AudioDevice(d).Activate(iid, 0, parameters, { &made }) : E_NOTFOUND;

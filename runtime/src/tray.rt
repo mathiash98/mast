@@ -113,7 +113,7 @@ fn notify<S: Sys>(s: &S, what: u64, data: u64, narrow: bool) -> Answer {
     if new {
         if window::IsWindow(s, h)? == 0 { return fail(s, 1400); }
         let mut number = 1u64;
-        while nth(s, number) != 0 { number += 1; }
+        while nth(s, number) != 0 || crate::wintoast::has(s, number) { number += 1; }
         if number > MOST { return Ok(0); }
         icon = keep(ICON_SIZE);
         poke(icon + WINDOW, h & 0xFFFFFFFF);
@@ -144,9 +144,17 @@ fn notify<S: Sys>(s: &S, what: u64, data: u64, narrow: bool) -> Answer {
         let (body, head) = (text(s, data + info, 256, narrow)?, text(s, data + title, 64, narrow)?);
         // NIIF_NOSOUND.
         let silent = s.r32(data + kind)? & 0x10 != 0;
-        s.ui(UI_TRAY, NOTICE, peek(icon + NUMBER), if silent { 1 } else { 0 }, pack(s, head), pack(s, body), 0);
+        notice(s, peek(icon + NUMBER), silent, head, body);
     }
     Ok(1)
+}
+/// One of the Mac's notifications under an icon's number, in place of the last one. Without a text it is taken away.
+pub fn notice<S: Sys>(s: &S, number: u64, silent: bool, title: Wide, body: Wide) { s.ui(UI_TRAY, NOTICE, number, if silent { 1 } else { 0 }, pack(s, title), pack(s, body), 0); }
+/// The last number that neither an icon nor a notification has, or 0.
+pub fn free_number<S: Sys>(s: &S) -> u64 {
+    let mut n = MOST;
+    while n != 0 && (nth(s, n) != 0 || crate::wintoast::has(s, n)) { n -= 1; }
+    n
 }
 /// A text as one number for the host: the address of a pair of its place and length, which lives as long as the call.
 fn pack<S: Sys>(s: &S, t: Wide) -> u64 {
@@ -171,7 +179,7 @@ pub fn Shell_NotifyIconGetRect<S: Sys>(s: &S, which: u64, to: u64) -> Answer {
 /// What the host tells of an icon: its number, what happened, and where the mouse was.
 pub fn event<S: Sys>(s: &S, number: u64, what: u64, x: u64, y: u64) {
     let icon = nth(s, number);
-    if icon == 0 { return; }
+    if icon == 0 { crate::wintoast::event(s, number, what); return; }
     let w = window::any(s, peek(icon + WINDOW));
     // The window is gone, and the program didn't take its icon away: Windows does when the mouse comes to it.
     if w == 0 { remove(s, icon); return; }

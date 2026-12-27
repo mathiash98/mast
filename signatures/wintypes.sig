@@ -61,3 +61,6 @@ MastRtNetwork u32(ptr) implemented -
 module winqueue
 MastRtQueue u32(ptr) implemented -
 MastRtQueueProc i64(handle,u32,u64,i64) implemented -
+
+module wintoast
+MastRtToast u32(ptr) implemented -

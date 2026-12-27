@@ -8684,6 +8684,7 @@ mast_winpads_MastRtPads runtime::api::winpads_MastRtPads ii>i
 mast_winfacts_MastRtNetwork runtime::api::winfacts_MastRtNetwork ii>i
 mast_winqueue_MastRtQueue runtime::api::winqueue_MastRtQueue ii>i
 mast_winqueue_MastRtQueueProc runtime::api::winqueue_MastRtQueueProc iiiii>i
+mast_wintoast_MastRtToast runtime::api::wintoast_MastRtToast ii>i
 mast_fontsub_WinUsb_Initialize runtime::api::fontsub_WinUsb_Initialize iii>i
 mast_small_WlanOpenHandle runtime::api::small_WlanOpenHandle iiiii>i
 mast_small_WlanFreeMemory runtime::api::small_WlanFreeMemory ii>i

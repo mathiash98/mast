@@ -6,6 +6,9 @@
 #include <winsock2.h>
 #include "winrt.h"
 #include <iphlpapi.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
 struct Size { float w, h; };
 struct Color { UINT8 a, r, g, b; };
@@ -37,7 +40,7 @@ static void test_version() {
 static void test_api() {
     P f; OK(factory(L"Windows.Foundation.Metadata.ApiInformation", I_API, f)); bool b = false;
     auto type = [&](const wchar_t *t) { b = false; OK(call(f, 6, (Text)T(t), &b)); return b; };
-    CHECK(type(L"Windows.Gaming.Input.Gamepad")); CHECK(type(L"Windows.System.DispatcherQueue")); CHECK(!type(L"Windows.UI.ViewManagement.UIViewSettings")); CHECK(!type(L"Windows.Phone.UI.Input.HardwareButtons")); CHECK(!type(L""));
+    CHECK(type(L"Windows.Gaming.Input.Gamepad")); CHECK(type(L"Windows.System.DispatcherQueue")); CHECK(!type(L"Windows.UI.ViewManagement.ApplicationView")); CHECK(!type(L"Windows.Phone.UI.Input.HardwareButtons")); CHECK(!type(L""));
     // What it says is there can be had, and what isn't can't.
     for (const wchar_t *t : { L"Windows.Foundation.Uri", L"Windows.Media.SystemMediaTransportControls", L"Windows.UI.Notifications.ToastNotificationManager", L"Windows.Storage.Streams.Buffer" }) { P o; IS(type(t), SUCCEEDED(factory(t, FACTORY, o))); }
     auto member = [&](int slot, const wchar_t *t, const wchar_t *m) { b = false; OK(call(f, slot, (Text)T(t), (Text)T(m), &b)); return b; };
@@ -101,5 +104,34 @@ static void test_absent() {
     OK(factory(L"Windows.Graphics.Capture.GraphicsCaptureSession", I_CAPTURE, c)); CHECK(!get<bool>(c, 6));
 }
 
-static const Test tests[] = { { "settings", test_settings }, { "version", test_version }, { "api", test_api }, { "device", test_device }, { "languages", test_languages }, { "network", test_network }, { "absent", test_absent } };
+// The default sound devices have the names of their interfaces, with MMDevice's own in the middle.
+static void test_sound() {
+    P f; OK(factory(L"Windows.Media.Devices.MediaDevice", I_SOUNDS, f)); IMMDeviceEnumerator *e = NULL; OK(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void **)&e)); if (!e) return;
+    for (int input = 0; input < 2; input++) {
+        const wchar_t *kind = input ? L"{2eef81be-33fa-4800-9670-1cd474972c3f}" : L"{e6327cad-dcec-4949-ae8a-991e976a79d2}"; CHECK(words(f, input ? 6 : 7).find(kind) != std::wstring::npos);
+        IMMDevice *d = NULL; OK(e->GetDefaultAudioEndpoint(input ? eCapture : eRender, eConsole, &d)); if (!d) continue; wchar_t *id = NULL; OK(d->GetId(&id)); std::wstring want = std::wstring(L"\\\\?\\SWD#MMDEVAPI#") + id + L"#" + kind; CoTaskMemFree(id); release(d);
+        WORDS_ARE(words(f, input ? 9 : 10, 0), want.c_str()); WORDS_ARE(words(f, input ? 9 : 10, 1), want.c_str()); Text none = NULL; IS(call(f, 10, 5, &none), E_INVALIDARG);
+        // Such a name opens the device.
+        struct Done : IActivateAudioInterfaceCompletionHandler, IAgileObject {
+            LONG count = 1; HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID i, void **to) override { *to = i == __uuidof(IAgileObject) ? (void *)static_cast<IAgileObject *>(this) : (void *)static_cast<IActivateAudioInterfaceCompletionHandler *>(this); AddRef(); return S_OK; }
+            ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&count); }
+            ULONG STDMETHODCALLTYPE Release() override { return InterlockedDecrement(&count); }
+            HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override { SetEvent(event); return S_OK; }
+        };
+        auto activate = (HRESULT (WINAPI *)(const wchar_t *, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *, IActivateAudioInterfaceAsyncOperation **))(void *)GetProcAddress(LoadLibraryW(L"mmdevapi.dll"), "ActivateAudioInterfaceAsync");
+        CHECK(activate != NULL); if (!activate) continue; Done &done = *new Done; IActivateAudioInterfaceAsyncOperation *o = NULL; OK(activate(want.c_str(), __uuidof(IAudioClient), NULL, &done, &o)); IS(WaitForSingleObject(done.event, 5000), 0); HRESULT r = E_FAIL; IUnknown *c = NULL; OK(o->GetActivateResult(&r, &c)); OK(r); CHECK(c != NULL); release(c); release(o);
+    }
+    CHECK(words(f, 8).find(L"{65e8773d-8f56-11d0-a3b9-00a0c9223196}") != std::wstring::npos); release(e);
+    INT64 a = 0, b = 0; Handler &h = kept_handler(); OK(call(f, 11, &h, &a)); OK(call(f, 13, &h, &b)); CHECK(a && b && a != b); OK(call(f, 12, a)); OK(call(f, 14, b)); IS(h.count, 1);
+    P x, i; OK(factory(L"Windows.Devices.Enumeration.DeviceAccessInformation", I_ACCESSES, x)); OK(call(x, 8, 1, i.to())); OBJECT(i, L"Windows.Devices.Enumeration.DeviceAccessInformation"); IS(get<int>(i, 8), 1); OK(call(x, 8, 4, i.to())); IS(get<int>(i, 8), 0); IS(call(x, 8, 9, i.to()), E_INVALIDARG); INT64 t = 0; OK(call(x, 8, 1, i.to())); OK(call(i, 6, &h, &t)); CHECK(t); OK(call(i, 7, t));
+}
+// What a desktop program gets for its window. This one isn't shown.
+static void test_window() {
+    HWND w = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 10, 10, HWND_MESSAGE, NULL, NULL, NULL); CHECK(w != NULL);
+    P f, v, p; OK(factory(L"Windows.UI.ViewManagement.UIViewSettings", I_VIEWS, f)); OK(call(f, 6, w, &I_VIEW_SETTINGS, v.to())); OBJECT(v, L"Windows.UI.ViewManagement.UIViewSettings"); IS(get<int>(v, 6), 0); IS(call(f, 6, w, &I_URI, v.to()), E_NOINTERFACE); CHECK(!v.p); CHECK(FAILED(call(f, 6, (HWND)0x7FFF0, &I_VIEW_SETTINGS, v.to())));
+    OK(factory(L"Windows.UI.ViewManagement.InputPane", I_PANES, f)); OK(call(f, 6, w, &I_PANE2, p.to())); OBJECT(p, L"Windows.UI.ViewManagement.InputPane"); CHECK(!get<bool>(p, 6)); P q; OK(q.ask(p, I_PANE)); struct { float x, y, w, h; } r = { 1, 1, 1, 1 }; OK(call(q, 10, &r)); CHECK(!r.x && !r.y && !r.w && !r.h); DestroyWindow(w);
+}
+
+static const Test tests[] = { { "settings", test_settings }, { "version", test_version }, { "api", test_api }, { "device", test_device }, { "languages", test_languages }, { "network", test_network }, { "absent", test_absent }, { "sound", test_sound }, { "window", test_window } };
 MAIN_RT(tests)

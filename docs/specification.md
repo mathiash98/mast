@@ -697,7 +697,7 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | **Video** | Media Foundation and DirectShow play; nothing is written or captured | ◐ |
 | **Speech** | Speaks with the Mac's voices. Doesn't listen | ◐ |
 | **.NET Framework** | Mono, by a `mscoree.dll` of Mast's own | ● |
-| **WinRT** | Strings, classes that a program brings, and 33 of Windows' own for 64-bit programs: controllers, boxes and maps, addresses, facts of the system, buffers and dispatcher queues | ◐ |
+| **WinRT** | Strings, classes that a program brings, and 40 of Windows' own: controllers, boxes and maps, addresses, facts of the system, buffers, dispatcher queues, XML and notifications | ◐ |
 | **.NET 5 and later** | On Microsoft's runtime, once that is installed | ● |
 | **WebView2** | Its runtime installs and its engine starts. No program with a page in it was tried | ◐ |
 
@@ -1023,7 +1023,7 @@ What these programs needed is of use to others too:
 
 ### Windows Runtime classes
 
-`RoGetActivationFactory` finds 33 classes that are Windows' own, in `wintypes.dll`, for ARM64, x86-64 and 32-bit programs. Games and engines ask
+`RoGetActivationFactory` finds 40 classes that are Windows' own, in `wintypes.dll`, for ARM64, x86-64 and 32-bit programs. Games and engines ask
 for them and do without where they aren't there. **For every other class the answer is as before, `REGDB_E_CLASSNOTREG`**. In a 32-bit
 program a method takes its arguments off the stack itself, so `winthin.rt` has the shape of each.
 
@@ -1031,26 +1031,32 @@ program a method takes its arguments off the stack itself, so `winthin.rt` has t
 | --- | --- | --- |
 | `Windows.Gaming.Input` | `Gamepad`, `RawGameController`, `UINavigationController` | The controllers that XInput has, up to four. Those that are there already are announced to a new handler, later ones within a tenth of a second. The motors in the triggers keep their value and don't turn |
 | | `ArcadeStick`, `FlightStick`, `RacingWheel` | Empty lists. Such devices are there for DirectInput and HID |
+| `Windows.Data.Xml.Dom` | `XmlDocument` | With its nodes, on the same trees as MSXML. Not from or to files, addresses and buffers |
+| `Windows.Devices.Enumeration` | `DeviceAccessInformation` | Says that a program may use a device. Whether the Mac allows the microphone shows when it is opened |
 | `Windows.Foundation` | `PropertyValue`, `Uri`, `WwwFormUrlDecoder`, `Deferral`, `MemoryBuffer` | A box gives only the type that it is of: no conversions |
 | `Windows.Foundation.Collections` | `PropertySet`, `ValueSet`, `StringMap` | With events, views and iterators, which keep what was there when they were made |
 | `Windows.Foundation.Metadata` | `ApiInformation` | Says of a class or a member whether it is in this table. A contract, which is a whole version of Windows, never is |
 | `Windows.Globalization` | `Language`, `ApplicationLanguages` | The override of the language lasts as long as the process |
 | `Windows.Graphics.Capture` | `GraphicsCaptureSession` | Only `IsSupported`: no |
+| `Windows.Media.Devices` | `MediaDevice` | The default devices, with the names that `ActivateAudioInterfaceAsync` takes, and the events of their change |
 | `Windows.Networking` | `HostName`, `NetworkInformation` | One profile, the way to the internet, without limits of cost. No usage, proxies or endpoint pairs |
 | `Windows.Security` | `KeyCredentialManager`, `UserConsentVerifier` | Only the question whether they are there: no |
 | | `EasClientDeviceInformation` | What the registry has of the machine |
 | `Windows.Storage.Streams` | `Buffer`, `DataReader`, `DataWriter`, `InMemoryRandomAccessStream` | All in memory. A reader or a writer over a stream of the program's own making is refused |
 | `Windows.System` | `DispatcherQueue`, `DispatcherQueueController` | With timers, deferrals and an end in the documented order, on the program's thread or one of its own. `CreateDispatcherQueueController` is in `coremessaging.dll` |
 | | `AnalyticsInfo`, `GlobalizationPreferences` | `Windows.Desktop`, and the version that every other function gives |
+| `Windows.UI.Notifications` | `ToastNotificationManager`, `ToastNotification` | Mac notifications with the document's texts, in silence if it says so. `Activated` has the document's `launch` text. See below |
 | `Windows.UI.ViewManagement` | `UISettings`, `AccessibilitySettings` | The colours of a light theme. They don't change while a program runs |
+| | `UIViewSettings`, `InputPane` | For a window's handle: mouse mode, and a keyboard on the screen that is never there |
 
 An operation such as `StoreAsync` has ended when the program gets it, and calls the program's handler at once.
 
 **Left out:**
 
-- `UIViewSettings` and `SystemMediaTransportControls`. A desktop program gets them through an interface with a window's handle, whose
-  identifier is neither in Microsoft's documentation nor in its metadata.
-- Notifications (`ToastNotificationManager`, with `XmlDocument`), files, devices, `HttpClient`, media, composition and XAML.
+- `SystemMediaTransportControls`, which would need the Mac's Now Playing.
+- Of notifications: pictures, buttons, inputs, progress and a time to show them at. The Mac doesn't say that a person put one away, so each
+  that goes by itself is `TimedOut`, after ten seconds. A click after that isn't told, and doesn't start a program that has ended.
+- Files, devices, `HttpClient`, media, composition and XAML.
 
 The identifiers, the order of the methods and their types are from the metadata that Microsoft publishes, `tests/winrt` has them again, and
 what the methods do is from its documentation. `tests/winrt/run.sh` tests every class, `tests/arm/suites.sh winrt` with ARM64 programs.

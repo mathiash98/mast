@@ -1,0 +1,155 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The Windows Runtime's classes for sound devices and what a window gets: MediaDevice, whose devices are those of
+//! MMDeviceEnumerator, DeviceAccessInformation, UIViewSettings and InputPane.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::own::{Buffer, Wide};
+use crate::state::*;
+use crate::winclasses::*;
+use crate::winids::*;
+use crate::winrt::{WindowsDeleteString, WindowsDuplicateString, new_string};
+
+/// MMDeviceEnumerator and IMMDeviceEnumerator.
+const DEVICES: (u64, u64) = (0x467CE52FBCDE0395, 0x2E69919257C43D8E);
+const IDEVICES: (u64, u64) = (0x4F359614A95664D2, 0xE61736B68DDE46A7);
+/// The classes of the devices' interfaces, as a text has them: to hear with, to speak into, and cameras.
+const RENDER: &[u8] = b"{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+const CAPTURE: &[u8] = b"{2eef81be-33fa-4800-9670-1cd474972c3f}";
+const VIDEO: &[u8] = b"{65e8773d-8f56-11d0-a3b9-00a0c9223196}";
+
+pub fn gone<S: Sys>(s: &S, o: u64, t: u64) -> Result<(), Fault> { if t == T_SOUND_DEFAULT { WindowsDeleteString(s, peek(o + OWN))?; } Ok(()) }
+
+/// The enumerator with a reference, or 0 where the program has none.
+fn enumerator<S: Sys>(s: &S) -> Answer {
+    let r = room(s, 48);
+    if r == 0 { return Ok(0); }
+    put_guid(s, r, DEVICES)?;
+    put_guid(s, r + 16, IDEVICES)?;
+    s.w64(r + 32, 0)?;
+    // CLSCTX_ALL's servers in the process.
+    let e = crate::classes::CoCreateInstance(s, r, 0, 1, r + 16, r + 32)?;
+    let o = if failed(e) { 0 } else { s.r64(r + 32)? };
+    free(s, r);
+    Ok(o)
+}
+/// A device's name for the Windows Runtime: that of its interface, which has MMDevice's in the middle.
+fn full<S: Sys>(s: &S, id: Wide, input: bool) -> Wide {
+    let mut b = Buffer::new(s);
+    b.ascii(b"\\\\?\\SWD#MMDEVAPI#");
+    b.wide(id);
+    b.ascii(b"#");
+    b.ascii(if input { CAPTURE } else { RENDER });
+    b.done()
+}
+/// GetDefaultAudioCaptureId and GetDefaultAudioRenderId. AudioDeviceRole is Default 0 and Communications 1, ERole eConsole 0 and
+/// eCommunications 2. Without such a device the text is empty.
+fn default_id<S: Sys>(s: &S, input: bool, role: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let role = match role & 0xFFFFFFFF { 0 => 0u64, 1 => 2, _ => return Ok(E_INVALIDARG) };
+    let e = enumerator(s)?;
+    if e == 0 { return Ok(S_OK); }
+    let r = room(s, 8);
+    if r == 0 { release(s, e)?; return Ok(E_OUTOFMEMORY); }
+    s.w64(r, 0)?;
+    let got = invoke(s, e, 4, &[if input { 1 } else { 0 }, role, r])?;
+    let d = s.r64(r)?;
+    release(s, e)?;
+    let mut answer = S_OK;
+    if !failed(got) && d != 0 {
+        s.w64(r, 0)?;
+        let got = invoke(s, d, 5, &[r])?;
+        let p = s.r64(r)?;
+        if !failed(got) && p != 0 { let id = s.wide(p)?; let w = full(s, id, input); answer = give_text(s, to, w)?; free(s, p); }
+        release(s, d)?;
+    }
+    free(s, r);
+    Ok(answer)
+}
+/// What DeviceInformation finds devices of a kind with.
+fn selector<S: Sys>(s: &S, class: &[u8], to: u64) -> Answer {
+    let mut b = Buffer::new(s);
+    b.ascii(b"System.Devices.InterfaceClassGuid:=\"");
+    b.ascii(class);
+    b.ascii(b"\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True");
+    let w = b.done();
+    give_text(s, to, w)
+}
+/// Somebody listens: from now on the enumerator tells `T_SOUND_WATCH`, for as long as the process lasts.
+fn watch<S: Sys>(s: &S) -> Result<(), Fault> {
+    let r = facts(s);
+    if peek(r + R_SOUND_WATCH) != 0 { return Ok(()); }
+    let e = enumerator(s)?;
+    if e == 0 { return Ok(()); }
+    let w = made(s, T_SOUND_WATCH, 0, OWN);
+    if w != 0 { poke(r + R_SOUND_WATCH, w); invoke(s, e, 6, &[w])?; }
+    // The enumerator stays with it.
+    Ok(())
+}
+/// IMMNotificationClient, of which only OnDefaultDeviceChanged matters: which way, the role, the device's name.
+pub fn told<S: Sys>(s: &S, slot: u64, a: &[u64]) -> Answer {
+    if slot != 6 { return Ok(S_OK); }
+    let (input, role) = (a[0] & 0xFFFFFFFF == 1, a[1] & 0xFFFFFFFF);
+    if role != 0 && role != 2 { return Ok(S_OK); }
+    let o = made(s, T_SOUND_DEFAULT, if input { 1 } else { 0 }, OWN + 16);
+    if o == 0 { return Ok(S_OK); }
+    if a[2] != 0 { let id = s.wide(a[2])?; let w = full(s, id, input); poke(o + OWN, new_string(s, w)); }
+    poke(o + OWN + 8, role / 2);
+    raise(s, facts(s) + R_SOUNDS, if input { 2 } else { 1 }, 0, o)?;
+    release(s, o)?;
+    Ok(S_OK)
+}
+/// GetForWindow of the classes that are a window's: any of its interfaces.
+fn for_window<S: Sys>(s: &S, t: u64, a: &[u64]) -> Answer {
+    if a[2] == 0 || a[1] == 0 { return Ok(E_POINTER); }
+    s.w64(a[2], 0)?;
+    if crate::window::IsWindow(s, a[0])? == 0 { return Ok(of_win32(1400)); }
+    let o = made(s, t, 0, OWN);
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    let class = offers(o, guid(s, a[1])?);
+    if class == NO_CLASS { release(s, o)?; return Ok(E_NOINTERFACE); }
+    give64(s, a[2], o + part_place(class))
+}
+pub fn call<S: Sys>(s: &S, o: u64, i: u64, slot: u64, a: &[u64]) -> Answer {
+    match (i, slot) {
+        (I_SOUNDS, 6) => selector(s, CAPTURE, a[0]),
+        (I_SOUNDS, 7) => selector(s, RENDER, a[0]),
+        (I_SOUNDS, 8) => selector(s, VIDEO, a[0]),
+        (I_SOUNDS, 9) => default_id(s, true, a[0], a[1]),
+        (I_SOUNDS, 10) => default_id(s, false, a[0], a[1]),
+        (I_SOUNDS, 11) | (I_SOUNDS, 13) => {
+            let (h, answer) = listen(s, facts(s) + R_SOUNDS, if slot == 11 { 2 } else { 1 }, a[0], a[1])?;
+            if h != 0 { watch(s)?; }
+            Ok(answer)
+        }
+        (I_SOUNDS, 12) | (I_SOUNDS, 14) => unlisten(s, facts(s) + R_SOUNDS, a[0]),
+        (I_SOUND_DEFAULT, 6) => WindowsDuplicateString(s, peek(o + OWN), a[0]),
+        (I_SOUND_DEFAULT, 7) => give32(s, a[0], peek(o + OWN + 8)),
+        // By a device's name or its class's identifier nothing is known of it; by the kind of device, AudioCapture 1 and AudioRender 2 are.
+        (I_ACCESSES, 6) | (I_ACCESSES, 7) => { let n = made(s, T_ACCESS, 0, OWN); give_object(s, a[1], n) }
+        (I_ACCESSES, 8) => {
+            let k = a[0] & 0xFFFFFFFF;
+            if k > 6 { return Ok(E_INVALIDARG); }
+            let n = made(s, T_ACCESS, k, OWN);
+            give_object(s, a[1], n)
+        }
+        (I_ACCESS, 6) => listen_never(s, a[0], a[1]),
+        (I_ACCESS, 7) => Ok(S_OK),
+        // DeviceAccessStatus: sound is Allowed, as it is for a desktop program, and the Mac asks the person for the microphone when it is
+        // opened. Of anything else it is Unspecified.
+        (I_ACCESS, 8) => { let k = peek(o + KIND); give32(s, a[0], if k == 1 || k == 2 { 1 } else { 0 }) }
+        (I_VIEWS, 6) => for_window(s, T_VIEW_SETTINGS, a),
+        // A mouse, and no touch screen.
+        (I_VIEW_SETTINGS, 6) => give32(s, a[0], 0),
+        (I_PANES, 6) => for_window(s, T_PANE, a),
+        // There is no keyboard on the screen: it covers nothing, never comes, and can't be made to.
+        (I_PANE, 6) | (I_PANE, 8) => listen_never(s, a[0], a[1]),
+        (I_PANE, 7) | (I_PANE, 9) => Ok(S_OK),
+        (I_PANE, 10) => { if a[0] == 0 { return Ok(E_POINTER); } s.w64(a[0], 0)?; s.w64(a[0] + 8, 0)?; Ok(S_OK) }
+        (I_PANE2, 6) | (I_PANE2, 7) => give_bool(s, a[0], false),
+        _ => Ok(E_NOTIMPL),
+    }
+}
