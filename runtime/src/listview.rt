@@ -1477,7 +1477,10 @@ fn edit_label<S: Sys>(s: &S, w: u64, l: u64, i: u64) -> u64 {
     // The edit is there before the parent is asked, which may limit it or change its text, and shows after.
     let r = label_rect(s, w, l, i);
     let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
-    let text = window::room_text(s, text_of(s, w, l, i, 0), false);
+    // Asked for once, as the program may be who knows it.
+    let label = text_of(s, w, l, i, 0);
+    let told = window::room_text(s, label, ansi);
+    let text = if ansi { window::room_text(s, label, false) } else { told };
     // WS_CHILD | WS_BORDER | ES_AUTOHSCROLL, and centred and multiline in icon view.
     let style = 0x40000000 | 0x800000 | 0x80 | if view(w, l) == 0 { 1 | 4 } else { 0 };
     let width = if report(w, l) { r.width() } else { let v = r.width() + 40; if v < 80 { 80 } else { v } };
@@ -1492,8 +1495,7 @@ fn edit_label<S: Sys>(s: &S, w: u64, l: u64, i: u64) -> u64 {
     fill(lv, 0, 88);
     poke32(lv, LVIF_TEXT | LVIF_PARAM | LVIF_STATE);
     poke32(lv + 4, i);
-    let t = text_of(s, w, l, i, 0);
-    poke(lv + 24, window::room_text(s, t, ansi));
+    poke(lv + 24, told);
     poke(lv + 40, if owner_data(w) { 0 } else { peek(item(l, i) + I_PARAM) });
     let refused = common::send_notify(s, w, 0, nm).unwrap_or(0) & 0xFFFFFFFF != 0;
     window::room_back(s, mark);

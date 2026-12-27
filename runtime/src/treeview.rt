@@ -922,7 +922,10 @@ fn edit_label<S: Sys>(s: &S, w: u64, t: u64, n: u64) -> u64 {
     let i = index_of(t, n);
     let (_, _, _, lr) = parts(s, w, t, n, row_top(s, w, t, i));
     let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
-    let initial = window::room_text(s, text_of(s, w, t, n), false);
+    // Asked for once, as the program may be who knows it.
+    let label = text_of(s, w, t, n);
+    let told = window::room_text(s, label, ansi);
+    let initial = if ansi { window::room_text(s, label, false) } else { told };
     let width = { let v = lr.width() + 40; let c = window::client_rect(w); if lr.l + v > c.r { if c.r - lr.l > 40 { c.r - lr.l } else { 40 } } else { v } };
     // WS_CHILD | WS_BORDER | ES_AUTOHSCROLL.
     let e = window::CreateWindowExW(s, 0, name, initial, 0x40000000 | 0x800000 | 0x80, lr.l as u64, lr.t as u64, width as u64, lr.height() as u64, handle(w), 0, peek(w + window::W_INSTANCE), 0).unwrap_or(0);
@@ -937,8 +940,7 @@ fn edit_label<S: Sys>(s: &S, w: u64, t: u64, n: u64) -> u64 {
     poke32(tv, TVIF_HANDLE | TVIF_TEXT | TVIF_PARAM | TVIF_STATE);
     poke(tv + 8, id(n));
     poke32(tv + 16, peek(n + N_STATE));
-    let text = text_of(s, w, t, n);
-    poke(tv + 24, window::room_text(s, text, ansi));
+    poke(tv + 24, told);
     poke(tv + 48, peek(n + N_PARAM));
     let refused = common::send_notify(s, w, 0, nm).unwrap_or(0) & 0xFFFFFFFF != 0;
     window::room_back(s, mark);
