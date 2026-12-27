@@ -510,7 +510,11 @@ pub const PLACES_AT: u64 = 0x890;
 pub const SHARED_MOVED: u64 = 0x898;
 /// No handle's place below this one is free, see `object::open`.
 pub const HANDLE_FREE: u64 = 0x8A0;
-pub const PROCESS_SIZE: u64 = 0x8A8;
+/// The memory of `cell`, how many cells were ever used, and the first free one's number, plus 1.
+pub const CELLS: u64 = 0x8A8;
+pub const CELLS_USED: u64 = 0x8B0;
+pub const CELL_FREE: u64 = 0x8B8;
+pub const PROCESS_SIZE: u64 = 0x8C0;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

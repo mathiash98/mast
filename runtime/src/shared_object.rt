@@ -133,6 +133,7 @@ pub fn given<S: Sys>(s: &S, o: u64) -> Option<(u64, u64)> {
         let none = scratch(s, 24);
         crate::own::fill(none, 0, 24);
         if !attach(s, o, fd, none) { s.close(fd); return None; }
+        crate::cell::let_go(s, o);
         let page = peek(o + O_PAGE);
         poke(page + P_KIND, peek(o + TYPE));
         store(s, o);
@@ -161,9 +162,10 @@ pub fn taken<S: Sys>(s: &S, kind: u64, fd: u64, host: u64) -> u64 {
     o
 }
 
-/// Takes the page's lock and its state, before the object is looked at or changed. Nothing for an object of this
-/// process alone. With `wait` false it only tries, and tells whether it could.
+/// Takes the page's lock and its state, before the object is looked at or changed, or that of its `cell` for one of this process
+/// alone. Whoever reads or changes the state of an event, a mutex or a semaphore does it between this and `end`. With `wait` false it only tries, and tells whether it could.
 pub fn begin<S: Sys>(s: &S, o: u64, wait: bool) -> bool {
+    crate::cell::begin(s, o);
     if !shared(o) || peek(o + O_HELD) != 0 { return true; }
     if !s.lock_word(peek(o + O_PAGE) + P_LOCK, wait) { return false; }
     poke(o + O_HELD, 1);
@@ -172,6 +174,7 @@ pub fn begin<S: Sys>(s: &S, o: u64, wait: bool) -> bool {
 }
 /// Puts its state back and lets go of the lock.
 pub fn end<S: Sys>(s: &S, o: u64) {
+    crate::cell::end(s, o);
     if !shared(o) || peek(o + O_HELD) == 0 { return; }
     store(s, o);
     poke(o + O_HELD, 0);
@@ -208,6 +211,7 @@ fn store<S: Sys>(s: &S, o: u64) {
 
 /// When its last reference goes.
 pub fn closed<S: Sys>(s: &S, o: u64) {
+    crate::cell::let_go(s, o);
     if shared(o) { detach(s, o); }
 }
 fn detach<S: Sys>(s: &S, o: u64) {

@@ -69,6 +69,7 @@ pub fn set_up<S: Sys>(s: &S) -> Result<(), u64> {
     // For the program's side of the clock and of WakeByAddress*, see `signatures/guest.s`.
     poke(b + OWN_IN_PEB, s.counter_scale());
     if s.narrow() { poke(b + 0x3000 + OWN_IN_PEB, s.counter_scale()); crate::narrow_process::set_up(s); }
+    crate::cell::set_up(s);
     s.set_p(PARAMETERS, guest_keep(s, 0x440));
     poke(b + 0x20, s.p(PARAMETERS));
     s.set_p(INPUT_PAGE, text::OEM);

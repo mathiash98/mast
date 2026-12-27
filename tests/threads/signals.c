@@ -349,12 +349,115 @@ static void looked_at(void) {
     CloseHandle(p); CloseHandle(both[0]); CloseHandle(both[1]);
 }
 
+// Eight threads on the same few objects, by calls that Mast does without its lock and by those that need it, while handles close and
+// others come. What was put in must come out: each signal once, and a mutex keeps two numbers equal.
+enum { WORKERS = 8, OBJECTS = 4 };
+static HANDLE counts[OBJECTS], turns[OBJECTS], flags[OBJECTS];
+static volatile LONG given[OBJECTS], got[OBJECTS], first[OBJECTS], second[OBJECTS], sets[OBJECTS], wakes[OBJECTS], bad;
+static int rounds = 20000;
+static unsigned any(unsigned *s) { *s = *s * 1664525 + 1013904223; return *s >> 8; }
+static DWORD WINAPI crowd(void *me) {
+    unsigned s = (unsigned)(INT_PTR)me * 7919 + 1;
+    for (int i = 0; i < rounds; i++) {
+        int k = any(&s) % OBJECTS, j = any(&s) % OBJECTS;
+        LONG n = 1 + any(&s) % 3;
+        switch (any(&s) % 11) {
+        case 0: case 1: InterlockedExchangeAdd(&given[k], n); if (!ReleaseSemaphore(counts[k], n, i & 1 ? NULL : &n)) InterlockedIncrement(&bad); break;
+        case 2: if (WaitForSingleObject(counts[k], 0) == WAIT_OBJECT_0) InterlockedIncrement(&got[k]); break;
+        case 3: if (WaitForSingleObject(counts[k], 1) == WAIT_OBJECT_0) InterlockedIncrement(&got[k]); break;
+        case 4: case 5: {
+            // Once more by its owner, and a look at it by the others at any time.
+            DWORD r = WaitForSingleObject(turns[k], i & 1 ? 0 : INFINITE);
+            if (r == WAIT_TIMEOUT) break;
+            if (r != WAIT_OBJECT_0) InterlockedIncrement(&bad);
+            first[k]++;
+            if (i & 2) { if (WaitForSingleObject(turns[k], 0) != WAIT_OBJECT_0) InterlockedIncrement(&bad); if (!ReleaseMutex(turns[k])) InterlockedIncrement(&bad); }
+            second[k]++;
+            if (first[k] != second[k]) InterlockedIncrement(&bad);
+            if (!ReleaseMutex(turns[k])) InterlockedIncrement(&bad);
+            break;
+        }
+        case 6: {
+            HANDLE all[2] = { counts[k], turns[j] };
+            if (WaitForMultipleObjects(2, all, TRUE, any(&s) % 2) != WAIT_OBJECT_0) break;
+            InterlockedIncrement(&got[k]);
+            first[j]++; second[j]++;
+            if (first[j] != second[j]) InterlockedIncrement(&bad);
+            if (!ReleaseMutex(turns[j])) InterlockedIncrement(&bad);
+            break;
+        }
+        case 7: {
+            DWORD r = WaitForMultipleObjects(OBJECTS, counts, FALSE, 0);
+            if (r < OBJECTS) InterlockedIncrement(&got[r]);
+            break;
+        }
+        case 8: InterlockedIncrement(&sets[k]); SetEvent(flags[k]); break;
+        case 9: if (WaitForSingleObject(flags[k], any(&s) % 2) == WAIT_OBJECT_0) InterlockedIncrement(&wakes[k]); break;
+        case 10: {
+            // New ones get the place of those that closed.
+            HANDLE e = CreateEventW(NULL, i & 1, FALSE, NULL), again, m = CreateSemaphoreW(NULL, 1, 2, NULL);
+            if (WaitForSingleObject(e, 0) != WAIT_TIMEOUT || !SetEvent(e)) InterlockedIncrement(&bad);
+            DuplicateHandle(GetCurrentProcess(), e, GetCurrentProcess(), &again, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            CloseHandle(e);
+            if (WaitForSingleObject(again, 0) != WAIT_OBJECT_0 || WaitForSingleObject(again, 0) != (i & 1 ? WAIT_OBJECT_0 : WAIT_TIMEOUT)) InterlockedIncrement(&bad);
+            if (!ResetEvent(again) || WaitForSingleObject(again, 0) != WAIT_TIMEOUT) InterlockedIncrement(&bad);
+            if (ReleaseSemaphore(m, 2, NULL) || GetLastError() != ERROR_TOO_MANY_POSTS || !ReleaseSemaphore(m, 1, NULL)) InterlockedIncrement(&bad);
+            if (SetEvent(m) || ReleaseMutex(again) || ReleaseSemaphore(again, 1, NULL)) InterlockedIncrement(&bad);
+            CloseHandle(again); CloseHandle(m);
+            break;
+        }
+        }
+    }
+    return 0;
+}
+// Two threads that wake each other by turns: a wake that is lost ends it.
+static HANDLE ping, pong;
+static DWORD WINAPI answers(void *unused) { (void)unused; for (int i = 0; i < rounds; i++) if (WaitForSingleObject(ping, 20000) || !SetEvent(pong)) { InterlockedIncrement(&bad); break; } return 0; }
+static DWORD WINAPI keeps(void *m) { return WaitForSingleObject(m, INFINITE) || WaitForSingleObject(m, INFINITE); }
+static void crowded(void) {
+    HANDLE h[WORKERS];
+    memset((void *)given, 0, sizeof given); memset((void *)got, 0, sizeof got); memset((void *)sets, 0, sizeof sets); memset((void *)wakes, 0, sizeof wakes);
+    bad = 0;
+    for (int i = 0; i < OBJECTS; i++) { counts[i] = CreateSemaphoreW(NULL, 0, 0x7FFFFFFF, NULL); turns[i] = CreateMutexW(NULL, FALSE, NULL); flags[i] = CreateEventW(NULL, FALSE, FALSE, NULL); }
+    for (int i = 0; i < WORKERS; i++) h[i] = start(crowd, i);
+    CHECK(WaitForMultipleObjects(WORKERS, h, TRUE, 100000) == WAIT_OBJECT_0);
+    for (int i = 0; i < WORKERS; i++) CloseHandle(h[i]);
+    CHECK(!bad);
+    for (int i = 0; i < OBJECTS; i++) {
+        while (WaitForSingleObject(counts[i], 0) == WAIT_OBJECT_0) got[i]++;
+        CHECK(given[i] == got[i]);
+        CHECK(first[i] == second[i]);
+        CHECK(wakes[i] <= sets[i] && wakes[i] > 0);
+        CHECK(WaitForSingleObject(turns[i], 0) == WAIT_OBJECT_0 && ReleaseMutex(turns[i]) && !ReleaseMutex(turns[i]) && GetLastError() == ERROR_NOT_OWNER);
+        CloseHandle(counts[i]); CloseHandle(turns[i]); CloseHandle(flags[i]);
+    }
+    ping = CreateEventW(NULL, FALSE, FALSE, NULL); pong = CreateEventW(NULL, FALSE, FALSE, NULL);
+    h[0] = start(answers, 0);
+    for (int i = 0; i < rounds; i++) if (!SetEvent(ping) || WaitForSingleObject(pong, 20000)) { bad++; break; }
+    ended(h, 1);
+    CHECK(!bad);
+    CloseHandle(ping); CloseHandle(pong);
+
+    // A mutex that is had more often than fits in its word, and one whose owner ended with it.
+    HANDLE m = CreateMutexW(NULL, TRUE, NULL);
+    int n = 1;
+    while (n < 600 && WaitForSingleObject(m, 0) == WAIT_OBJECT_0) n++;
+    CHECK(n == 600);
+    while (n && ReleaseMutex(m)) n--;
+    CHECK(n == 0 && !ReleaseMutex(m) && GetLastError() == ERROR_NOT_OWNER);
+    h[0] = start(keeps, (INT_PTR)m);
+    ended(h, 1);
+    CHECK(WaitForSingleObject(m, 1000) == WAIT_ABANDONED);
+    CHECK(WaitForSingleObject(m, 0) == WAIT_OBJECT_0 && ReleaseMutex(m) && ReleaseMutex(m) && !ReleaseMutex(m));
+    CloseHandle(m);
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc == 3) return part(argv[1], argv[2]);
     const char *only = argc > 1 ? argv[1] : "";
 #define PART(f) if (!*only || !strcmp(only, #f)) f()
-    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers); PART(twice); PART(across); PART(looked_at);
+    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers); PART(twice); PART(across); PART(looked_at); PART(crowded);
     printf("signals: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

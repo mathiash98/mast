@@ -269,6 +269,7 @@ fn wait_in<S: Sys>(s: &S, list: u64, count: u64, all: bool, end: u64, alertable:
     while i < count {
         let o = peek(list + 8 * i);
         poke(o + COUNT, peek(o + COUNT) + 1);
+        crate::cell::pin(s, o);
         poke(w + BLOCKS + BLOCK * i + 16, crate::shared_object::times_set(o));
         i += 1;
     }
@@ -314,6 +315,7 @@ fn leave<S: Sys>(s: &S, list: u64, count: u64, on: bool, packet: bool) {
         let o = peek(list + 8 * i);
         if on && peek(o + TYPE) == MUTANT && peek(o + SIGNAL) == 0 { signal(s, o); }
         if on && peek(o + TYPE) == PORT && peek(o + SIGNAL) > (if packet { 1 } else { 0 }) { signal(s, o); }
+        crate::cell::unpin(s, o);
         release(s, o);
         i += 1;
     }
