@@ -660,6 +660,7 @@ pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
 }
 pub fn load_library<S: Sys>(s: &S, name: Wide, flags: u64) -> Answer {
     if name.count == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let name = if flags & 0x1F00 == 0x800 { module::of_system(s, name) } else { name };
     // DONT_RESOLVE_DLL_REFERENCES 1, LOAD_LIBRARY_AS_DATAFILE 2, _AS_IMAGE_RESOURCE 0x20 and _AS_DATAFILE_EXCLUSIVE 0x40.
     match if flags & 0x63 != 0 { module::load_data(s, name) } else { crate::loader_lock::load(s, name)? } {
         Ok(m) => Ok(peek(m + module::BASE)),

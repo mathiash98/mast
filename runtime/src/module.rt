@@ -361,6 +361,13 @@ fn placed<S: Sys>(s: &S, wanted: Wide) -> Wide {
     match wrong { Some(at) => at, None => wanted }
 }
 
+/// A name for LoadLibraryEx with LOAD_LIBRARY_SEARCH_SYSTEM32 alone: with the system's folder, so that nothing beside the program answers.
+/// A DLL of that name that is loaded already is the one, wherever it is from, as for every name without a folder.
+pub fn of_system<S: Sys>(s: &S, wanted: Wide) -> Wide {
+    if wanted.find(92) < wanted.count || wanted.find(47) < wanted.count || loaded(s, wanted).is_some() { return wanted; }
+    join(s, path::system_folder(s), with_extension(s, api_set(s, wanted)))
+}
+
 fn say<S: Sys>(s: &S, parts: &[(&[u8], Wide)]) {
     let mut b = Buffer::new(s);
     for (words, name) in parts.iter() {

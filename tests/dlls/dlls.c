@@ -53,6 +53,10 @@ static void proxy(void) {
     GetSystemDirectoryA(at, MAX_PATH); strcat(at, "\\version.dll");
     HMODULE system = LoadLibraryA(at);
     CHECK(system && system != m && GetProcAddress(system, "GetFileVersionInfoA") && !GetProcAddress(system, "far_f"));
+    // The same without an override, by a name alone and the flag for the system's folder.
+    m = LoadLibraryExA("winhttp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    CHECK(m && GetProcAddress(m, "WinHttpOpen"));
+    CHECK(!LoadLibraryExA("user.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32) && GetLastError() == ERROR_MOD_NOT_FOUND);
 }
 // A program that wipes its own header, so that nobody copies it from memory: threads still get their variables, and unwinding its tables.
 static DWORD WINAPI reads(void *p) { return *mine(); }

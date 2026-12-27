@@ -45,7 +45,7 @@ for bits in 64 32; do
 failing: 5 checks, 0 failed" "$(start dlls.exe failing)"
   said "a path from the program's folder" "  base goes
 beside: 5 checks, 0 failed" "$(start dlls.exe beside)"
-  said "a mod's DLL" "proxy: 2 checks, 0 failed" "$(MAST_GAME_OVERRIDE=version.dll=n,b start dlls.exe proxy)"
+  said "a mod's DLL" "proxy: 4 checks, 0 failed" "$(MAST_GAME_OVERRIDE=version.dll=n,b start dlls.exe proxy)"
   said "a header that is gone" "wiped: $([ $bits = 64 ] && echo 3 || echo 2) checks, 0 failed" "$(start dlls.exe wiped)"
   said "the end of the process" "  user starts, base 1
 ending: 1 checks, 0 failed
