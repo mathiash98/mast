@@ -339,7 +339,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "part")) return part(argv[2]);
     const char *only = argc > 1 ? argv[1] : "";
 #define PART(f) if (!*only || !strcmp(only, #f)) f()
-    PART(signals); PART(mutexes); PART(keys);
+    PART(signals); PART(mutexes); PART(keys); PART(handles);
     printf("signals: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

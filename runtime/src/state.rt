@@ -508,7 +508,9 @@ pub const PIPES_MADE: u64 = 0x888;
 /// `KUSER_SHARED_DATA` lies above the one that the guest sees.
 pub const PLACES_AT: u64 = 0x890;
 pub const SHARED_MOVED: u64 = 0x898;
-pub const PROCESS_SIZE: u64 = 0x8A0;
+/// No handle's place below this one is free, see `object::open`.
+pub const HANDLE_FREE: u64 = 0x8A0;
+pub const PROCESS_SIZE: u64 = 0x8A8;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

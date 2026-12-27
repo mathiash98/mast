@@ -109,10 +109,12 @@ pub fn new(kind: u64) -> u64 {
 /// A new handle. An object without one goes when its last closes.
 pub fn open<S: Sys>(s: &S, object: u64) -> Answer {
     let limit = s.p(HANDLE_LIMIT);
-    let mut i = 0u64;
+    // The lowest that is free, as before: a program with thousands of handles would search them all for each new one.
+    let mut i = s.p(HANDLE_FREE);
     while i < limit && peek(s.p(HANDLES) + 8 * i) != 0 { i += 1; }
-    if i == limit { grow(s, limit + 1); }
+    if i >= limit { i = limit; grow(s, limit + 1); }
     put(s, i, object);
+    s.set_p(HANDLE_FREE, i + 1);
     Ok(4 * (i + 1))
 }
 /// A handle with this value, which another process gave, see `child::born`. It fails if the value is taken.
@@ -200,6 +202,8 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     if peek(at - s.p(HANDLES) + s.p(HANDLE_FLAGS)) & 2 != 0 { return HANDLE_NOT_CLOSABLE; }
     let object = peek(at);
     poke(at, 0);
+    let i = (handle >> 2) - 1;
+    if i < s.p(HANDLE_FREE) { s.set_p(HANDLE_FREE, i); }
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
