@@ -226,6 +226,59 @@ static int privileged(const uint8_t *p) {
     return 0;
 }
 
+// Whether the division that stopped the thread has a divisor that isn't 0: then its result had no room, for which Windows has an exception
+// of its own. By the instruction's bytes and the registers, as the processor doesn't tell.
+static uint64_t overflows(uint64_t t) {
+    static const uint8_t prefixes[] = {0x66, 0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x67};
+    uint8_t code[16] = {0};
+    mach_vm_size_t got = 0;
+    const int narrow = F(t, CPU_NARROW) != 0;
+    // The last may be past the end of what can be read.
+    const uint64_t left = 4096 - (F(t, CPU_RIP) & 0xFFF);
+    if (mach_vm_read_overwrite(mach_task_self(), F(t, CPU_RIP), 15, (mach_vm_address_t)code, &got)
+        && (left >= 15 || mach_vm_read_overwrite(mach_task_self(), F(t, CPU_RIP), left, (mach_vm_address_t)code, &got))) return 0;
+    const uint8_t *p = code;
+    int half = 0, small = 0, rex = 0;
+    uint64_t base = 0;
+    while (p < code + 10 && memchr(prefixes, *p, sizeof prefixes)) {
+        half |= *p == 0x66;
+        small |= *p == 0x67;
+        if (*p == 0x64) base = F(t, CPU_FS);
+        if (*p == 0x65) base = F(t, CPU_GS);
+        p++;
+    }
+    if (!narrow && (*p & 0xF0) == 0x40) rex = *p++;
+    const int bytes = *p == 0xF6 ? 1 : rex & 8 ? 8 : half ? 2 : 4;
+    // `aam` has only a divisor of 0 to stop at. A 32-bit address of 16 bits is of no program for Windows.
+    if ((*p != 0xF6 && *p != 0xF7) || (narrow && small)) return 0;
+    const int mod = p[1] >> 6, rm = p[1] & 7;
+    p += 2;
+    uint64_t value = 0, at = 0;
+    if (mod == 3) {
+        const int high = bytes == 1 && !rex && rm >= 4;
+        value = F(t, 8 * (uint64_t)(high ? rm & 3 : rm | (rex & 1) << 3)) >> (high ? 8 : 0);
+    } else {
+        int32_t by = 0;
+        int from = rm | (rex & 1) << 3, none = 0;
+        if (rm == 4) {
+            const int index = (*p >> 3 & 7) | (rex & 2) << 2, scale = *p >> 6;
+            from = (*p & 7) | (rex & 1) << 3;
+            none = (*p++ & 7) == 5 && !mod;
+            if (index != 4) at = F(t, 8 * (uint64_t)index) << scale;
+        } else none = rm == 5 && !mod;
+        if (mod == 1) by = (int8_t)*p++;
+        else if (mod == 2 || none) { memcpy(&by, p, 4); p += 4; }
+        if (!none) at += F(t, 8 * (uint64_t)from);
+        else if (rm == 5 && !narrow) at = F(t, CPU_RIP) + (uint64_t)(p - code);
+        at += (uint64_t)(int64_t)by;
+        if (narrow || small) at = (uint32_t)at;
+        at += base;
+        if (narrow) at = (uint32_t)at;
+        if (mach_vm_read_overwrite(mach_task_self(), at, (mach_vm_size_t)bytes, (mach_vm_address_t)&value, &got)) return 0;
+    }
+    return (bytes == 8 ? value : value & ((1ull << 8 * bytes) - 1)) != 0;
+}
+
 // What the program is told of it.
 static uint32_t meaning(uint64_t t, ucontext_t *u, int number) {
     uint32_t trap = u->uc_mcontext->__es.__trapno, error = u->uc_mcontext->__es.__err;
@@ -239,7 +292,7 @@ static uint32_t meaning(uint64_t t, ucontext_t *u, int number) {
     F(t, CPU_FAULT_AT) = at;
     F(t, CPU_FAULT_KIND) = 0;
     switch (trap) {
-    case 0: return STOP_DIVIDE;
+    case 0: F(t, CPU_FAULT_AT) = overflows(t); return STOP_DIVIDE;
     case 1: return STOP_SINGLE_STEP;
     case 3: return STOP_BREAKPOINT;
     case 6:

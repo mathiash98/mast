@@ -197,6 +197,38 @@ static void inner(void) {
     }
 }
 
+// Code of a page that was written so often that only what depends on the bytes goes. Then an image comes there, and its file: the first write
+// to the page has to take the block from the file, too.
+static void again(void) {
+    uint8_t *c = (uint8_t *)CODE;
+    const uint8_t before = part[(CODE >> 12) & 0xFFFFF], other = part[((CODE + 0x2000) >> 12) & 0xFFFFF];
+    memset(c, 0xCC, SIZE);
+    // 100: mov eax, 1; int3. 2000: mov [rbx], esi; int3
+    memcpy(c + 0x100, (uint8_t[]){0xB8, 1, 0, 0, 0, 0xCC}, 6);
+    memcpy(c + 0x2000, (uint8_t[]){0x89, 0x33, 0xCC}, 3);
+    part[(CODE >> 12) & 0xFFFFF] = PAGE_READ | PAGE_WRITE | PAGE_EXECUTE;
+    part[((CODE + 0x2000) >> 12) & 0xFFFFF] = PAGE_READ | PAGE_EXECUTE;
+    x86_forget(state, CODE, SIZE);
+    uint64_t starts[] = {CODE + 0x100};
+    start(CODE);
+    check(translate_ahead(state, starts, 1, CODE, CODE + SIZE, out, sizeof out, 0) != 0 && out[3] == 1, "the one block isn't there alone");
+    for (uint32_t n = 2; n < 12; n++) {
+        if (n == 8) {
+            c[0x101] = 1;
+            x86_forget(state, CODE, SIZE);
+            check(load_all(state, out, CODE) == 1, "the block wasn't kept again");
+        }
+        start(CODE + 0x2000);
+        state[3] = CODE + 0x101; state[6] = n;
+        check(x86_run(state, 0) == STOP_BREAKPOINT, "the write of the constant");
+        start(CODE + 0x100);
+        check(x86_run(state, 0) == STOP_BREAKPOINT && state[0] == n, "a block of a file ran though its bytes were written");
+    }
+    x86_forget(state, CODE, SIZE);
+    part[(CODE >> 12) & 0xFFFFF] = before;
+    part[((CODE + 0x2000) >> 12) & 0xFFFFF] = other;
+}
+
 int main(void) {
     setenv("MAST_CODE_CACHE", "4", 1);
     if (mmap((void *)(CODE & ~0x3FFFull), 0x1C000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) return perror("mmap"), 1;
@@ -285,6 +317,7 @@ int main(void) {
     check(x86_run(state, 0) == STOP_BREAKPOINT && ((uint8_t *)(CODE + BY))[0x102] == 9, "the program didn't change its code");
     check((uint32_t)state[3] == 18, "the program ran the code from before its change");
     inner();
+    again();
     large();
     printf("ahead: %llu blocks translated and kept, %d wrong\n", count, wrong);
     return wrong != 0;

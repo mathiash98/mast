@@ -55,6 +55,7 @@ strlen runtime::host::strlen i>i
 x86_forget runtime::host::x86_forget iii>i
 x86_breaks runtime::host::x86_breaks iii>i
 x86_plain runtime::host::x86_plain iii>i
+x86_rights runtime::host::x86_rights iiii>i
 x86_alias runtime::host::x86_alias iii>i
 tape_bridge runtime::host::mast_bridge iiiiiiii>i
 mast_span_quick runtime::host::mast_span_quick iiii>i
@@ -80,6 +81,7 @@ mast_run_guest runtime::host::run_guest i>i
 mast_resume_guest runtime::host::resume_guest i>i
 mast_release_low runtime::host::release_low >i
 mast_own_places runtime::host::own_places >i
+mast_tell_processors runtime::host::tell_processors i>i
 mast_opcodes runtime::host::opcodes >i
 mast_forms runtime::host::forms >i
 mast_table_pages runtime::host::table_pages >i

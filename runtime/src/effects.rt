@@ -125,6 +125,9 @@ pub trait Vm: Place {
     fn touched(&self, at: u64, size: u64, to: u64);
     /// Drops what the translator made of code in these pages, which are about to change.
     fn forget_code(&self, at: u64, size: u64);
+    /// Puts `value` in the table of pages for all of these, whose parts are there, and drops what was translated of them, in one step for
+    /// the translator. False if there is none here: then the caller does both.
+    fn rights(&self, at: u64, size: u64, value: u64) -> bool;
     /// The instructions that threads have breakpoints on by their debug registers, from now on.
     fn breaks(&self, _list: u64, _count: u64) {}
     /// The program may do with these pages what the table's byte says from now on. In an ARM64 program, whose code nothing
@@ -283,6 +286,8 @@ pub trait Machine: Place {
     fn report(&self, _text: u64, _size: u64, _told: u64) {}
     fn id(&self) -> u64;
     fn processors(&self) -> u64;
+    /// Tells the host how many of them the program sees.
+    fn tell_processors(&self, count: u64);
     /// The one that this thread runs on now, of the Mac's.
     fn processor(&self) -> u64;
     fn memory(&self) -> u64;

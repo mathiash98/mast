@@ -21,6 +21,7 @@ BASES = {None: 0, 0x64: GIVEN - 0x800 if NARROW else 0x40, 0x65: 0x20}
 # What only the dispatcher can finish, or what the interpreter lacks. FXSAVE needs more memory.
 ELSEWHERE = {"UNSUPPORTED", "SYSCALL", "INT", "INT1", "INT3", "CPUID", "RDTSC", "SEG_LOAD", "SEG_STORE",
              "FXSAVE", "FXRSTOR", "SYSTEM_STORE"} - ({"SEG_LOAD", "SEG_STORE"} if NARROW else set())
+ELSEWHERE |= set() if NARROW else {"NARROW_PUSH_SEG", "NARROW_POP_SEG"}
 # IRET asks the model for more than its `finish` has.
 SKIPPED = {"NARROW_IRET"}
 

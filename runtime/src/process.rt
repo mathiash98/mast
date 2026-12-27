@@ -433,8 +433,8 @@ pub fn clocks<S: Sys>(s: &S) {
         poke16(k + 0x26A, 9);
         poke32(k + 0x26C, options::major(s));
         poke32(k + 0x270, options::minor(s));
-        // Which of PF_ are there: the pairs of CMPXCHG, RDTSC, SSE to SSE4.2, NX, CMPXCHG16B, XSAVE, AVX, AVX2, BMI2 and others.
-        for feature in [2u64, 3, 6, 8, 10, 12, 13, 14, 17, 23, 36, 37, 38, 39, 40, 60].iter() { poke8(k + 0x274 + *feature, if s.arm() { 0 } else { 1 }); }
+        // Which of PF_ are there: the pairs of CMPXCHG, RDTSC, SSE to SSE4.2, NX, CMPXCHG16B, XSAVE, RDTSCP, AVX, AVX2, BMI2 and others.
+        for feature in [2u64, 3, 6, 8, 10, 12, 13, 14, 17, 23, 32, 36, 37, 38, 39, 40, 60].iter() { poke8(k + 0x274 + *feature, if s.arm() { 0 } else { 1 }); }
         // And of an ARM64 processor: 32 registers of real numbers, NEON, division, what loads 64 bits at once and beyond the caches,
         // products that are added, version 8 with its secrets, sums and atomics, and those of 8.2 and 8.3 that the Mac's have.
         if s.arm() { for feature in [2u64, 12, 14, 18, 19, 23, 24, 25, 26, 27, 29, 30, 31, 34, 43, 44, 45].iter() { poke8(k + 0x274 + *feature, 1); } }
@@ -443,6 +443,7 @@ pub fn clocks<S: Sys>(s: &S) {
         poke(k + 0x300, 10000000);
         s.random(k + 0x330, 4);
         poke32(k + 0x3C0, s.processors());
+        s.tell_processors(s.processors());
         // XState, an XSTATE_CONFIGURATION: the features, those that a call may change, the size of XSAVE's area, and where each is in it.
         poke(k + 0x3D8, 7);
         poke(k + 0x3E0, 7);

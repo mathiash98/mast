@@ -271,6 +271,8 @@ pub fn retarget(word: u64, at: u64, to: u64) -> u64 {
 }
 
 pub const CFINV: u64 = 0xD500401F;
+/// axflag: after a compare of floating-point numbers, Z for equal or unordered, C for neither less nor unordered, N and V 0.
+pub const AXFLAG: u64 = 0xD500405F;
 /// Puts bits of `n`, rotated right by `rotate`, into the flags that `mask` (N Z C V) names.
 pub fn rmif(n: u64, rotate: u64, mask: u64) -> u64 { 0xBA000400 | ((rotate & 63) << 15) | (n << 5) | mask }
 pub fn read_flags(t: u64) -> u64 { 0xD53B4200 | t }
@@ -477,6 +479,13 @@ pub fn v_shift_left(size: u64, d: u64, n: u64, by: u64) -> u64 { 0x4F005400 | ((
 pub fn v_shift_right(signed: bool, size: u64, d: u64, n: u64, by: u64) -> u64 {
     (if signed { 0x4F000400 } else { 0x6F000400 }) | (((16u64 << (size as u32)) - by) << 16) | (n << 5) | d
 }
+/// usra: the same, added to `d`.
+pub fn v_shift_right_add(size: u64, d: u64, n: u64, by: u64) -> u64 { 0x6F001400 | (((16u64 << (size as u32)) - by) << 16) | (n << 5) | d }
+/// uqshl of a doubleword by 57: the lesser of it and 127 is in the top 7 bits. ushr of one.
+pub fn fp_least_7(d: u64, n: u64) -> u64 { 0x7F797400 | (n << 5) | d }
+pub fn fp_shift_right(d: u64, n: u64, by: u64) -> u64 { 0x7F400400 | ((64 - by) << 16) | (n << 5) | d }
+/// umaxp: the greater of neighbours, of `n` and then of `m`.
+pub const V_UMAXP: u64 = 0x34;
 /// dup of the low byte, half, word or doubleword of a general register to every lane.
 pub fn v_dup(size: u64, d: u64, n: u64) -> u64 { 0x4E000C00 | ((1u64 << (size as u32)) << 16) | (n << 5) | d }
 /// ins of a general register into the high doubleword, and umov of the high doubleword to one.

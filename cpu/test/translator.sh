@@ -53,6 +53,7 @@ EACH=60 "$out/blocks" < "$out/x87.txt"
 WIDE=1 EACH=60 "$out/blocks" < "$out/x87.txt"
 MAST_NO_AFP=1 EACH=40 "$out/blocks" < "$out/x87.txt"
 MAST_CODE_CACHE=4 "$out/changes" 5000
+"$out/changes" 0 1500
 "$out/ahead"
 "$out/atomics" 10000
 "$out/store" 2000000

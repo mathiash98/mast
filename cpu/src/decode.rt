@@ -3,7 +3,7 @@
 
 //! The bytes of an instruction. Which operation they are comes from the tables of `tables.py`.
 
-use core::operations::load;
+use core::operations::{load, store};
 use crate::memory::{EXECUTE, allowed, check, peek};
 use crate::ops::{INVALID, NOP};
 use crate::state::{Cpu, FORMS, FS, GS, ILLEGAL, OPCODES, PAGES, PROTECTION, RIP, Stop, signed};
@@ -169,11 +169,41 @@ pub fn point(cpu: Cpu, insn: &mut Insn) {
     insn.address = if insn.op == crate::ops::LEA { sum & insn.room() } else { insn.place(sum) };
 }
 
+/// The memory at MEMO: 256 bytes for each place, the instruction's address and the instruction. Its last 6 bits say which, so that
+/// those of 64 bytes in a row have places of their own.
+const MEMO_PLACES: u64 = 64;
+pub const MEMO_SIZE: u64 = MEMO_PLACES << 8;
+/// Before a block is made with the memory at `memo`: no place has an instruction. No code is at the address 0.
+pub fn forget_all(cpu: Cpu, memo: u64) {
+    let mut place = memo;
+    while memo != 0 && place < memo.wrapping_add(MEMO_SIZE) { unsafe { store(place as usize as *mut u64, 0) } place = place.wrapping_add(256); }
+    cpu.set(crate::state::MEMO, if core::mem::size_of::<Insn>() <= 248 { memo } else { 0 });
+}
 /// The instruction at `rip`. Its `address` is worked out with the registers as they are.
 pub fn decode_at(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
-    // One that a thread has a breakpoint on is the interpreter's, and no translated block goes over it.
-    if crate::jit::breaks_at(rip) { return Err(crate::state::HARDWARE); }
-    decode_any(cpu, rip)
+    // A block asks for each of its instructions two or three times: as it is made, for the flags, and for what it can keep in registers.
+    let memo = cpu.get(crate::state::MEMO);
+    let place = memo.wrapping_add((rip & (MEMO_PLACES - 1)) << 8);
+    let insn = if memo != 0 && unsafe { load(place as usize as *const u64) } == rip {
+        unsafe { load(place.wrapping_add(8) as usize as *const Insn) }
+    } else {
+        // One that a thread has a breakpoint on is the interpreter's, and no translated block goes over it.
+        if crate::jit::breaks_at(rip) { return Err(crate::state::HARDWARE); }
+        let insn = decode_any(cpu, rip)?;
+        if memo != 0 {
+            unsafe { store(place as usize as *mut u64, rip); store(place.wrapping_add(8) as usize as *mut Insn, insn) }
+        }
+        insn
+    };
+    // For `jit::looked`.
+    let near = cpu.get(crate::state::NEAR_TO);
+    if rip >= cpu.get(crate::state::NEAR_FROM) && rip <= near {
+        if insn.next > near { cpu.set(crate::state::NEAR_TO, insn.next); }
+    } else {
+        if rip < cpu.get(crate::state::LOOKED_FROM) { cpu.set(crate::state::LOOKED_FROM, rip); }
+        if insn.next > cpu.get(crate::state::LOOKED_TO) { cpu.set(crate::state::LOOKED_TO, insn.next); }
+    }
+    Ok(insn)
 }
 pub fn decode_any(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
     let bytes = Bytes::fetch(cpu, rip)?;

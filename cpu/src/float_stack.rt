@@ -412,6 +412,21 @@ fn compute(t: &mut T, insn: &Insn, op: u64, x: u64, y: u64, short: bool) {
     t.put(branch_bit(at, at + 12, SURE, 0, true));
     t.put(lsl_imm(true, T1, T3, 35));
     t.slow_zero(T1, true, insn.at);
+    // A result that is a normal float, before it is rounded and after: by way of one, which rounds as this has to. The look at its
+    // exponent isn't on the result's own way.
+    t.put(extract(true, false, T1, T3, 52, 11));
+    t.put(add_sub_imm(true, true, false, T1, T1, 0x381, false));
+    t.put(movz(true, false, T2, 0x47D - 0x381, 0));
+    t.put(add_sub(true, true, false, T2, T2, T1, LSL, 0));
+    t.put(logic(true, ORR, false, T1, T1, T2, LSL, 0));
+    let other = t.here();
+    t.put(0);
+    t.put(fp_convert(false, QR, QR));
+    t.put(fp_convert(true, QR, QR));
+    t.put(fp_to(true, T3, QR));
+    let rounded = t.here();
+    t.put(0);
+    patch(other, branch_bit(other, t.c.here(), T1, 63, true));
     // To the nearest, and from halfway to the even one: with half a unit added, less one if the last bit is 0.
     t.put(extract(true, false, T1, T3, 29, 1));
     t.put(movz(true, false, T2, 0x1000, 1));
@@ -420,6 +435,7 @@ fn compute(t: &mut T, insn: &Insn, op: u64, x: u64, y: u64, short: bool) {
     t.put(add_sub_imm(true, true, false, T3, T3, 1, false));
     t.put(insert(true, T3, ZR, 0, 29));
     t.put(fp_from(true, QR, T3));
+    patch(rounded, branch(rounded, t.c.here(), false));
     patch(long, branch_bit(long, t.c.here(), CONTROL, 9, true));
     these_fit(t, insn);
     let sure = t.here();
@@ -1345,8 +1361,9 @@ pub fn mmx(t: &mut T, insn: &Insn) -> bool {
     if insn.direct { load(t, insn, insn.rm, N); }
     else {
         t.address(insn, true);
-        t.check(insn, 3, READ);
-        t.put(fp_memory(3, true, N, AT, 0));
+        let size = crate::vector::mmx_size(insn);
+        t.check(insn, size, READ);
+        t.put(fp_memory(size, true, N, AT, 0));
     }
     entered(t);
     match insn.op {

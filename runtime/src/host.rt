@@ -64,6 +64,7 @@ pub fn processor_counts(a: u64, b: u64) -> u64 { 0 }
 pub fn x86_forget(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn x86_breaks(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn x86_plain(a: u64, b: u64, c: u64) -> u64 { 0 }
+pub fn x86_rights(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
 pub fn x86_alias(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn mast_bridge(thread: u64, what: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 { 0 }
 pub fn mast_span_quick(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
@@ -99,6 +100,8 @@ pub fn resume_guest(a: u64) -> u64 { 0 }
 pub fn release_low() -> u64 { 0 }
 /// The host's table of the guest's places, if it can't give the usual ones, or 0. See `vm::place`.
 pub fn own_places() -> u64 { 0 }
+/// How many processors the program sees, for the CPUID that the host makes.
+pub fn tell_processors(count: u64) -> u64 { 0 }
 pub fn opcodes() -> u64 { 0 }
 pub fn forms() -> u64 { 0 }
 pub fn table_pages() -> u64 { 0 }

@@ -16,6 +16,7 @@ pub const ENOUGH: u64 = 2;
 pub const ACCESS: u64 = 3;
 pub const ILLEGAL: u64 = 4;
 pub const PRIVILEGED_CODE: u64 = 5;
+/// A division by zero, or one whose result has no room: then FAULT_AT isn't 0.
 pub const DIVIDE: u64 = 6;
 pub const BREAKPOINT: u64 = 7;
 pub const SINGLE_STEP: u64 = 8;
@@ -64,12 +65,18 @@ pub const X87_CONTROL: u64 = 0x200;
 pub const X87_STATUS: u64 = 0x208;
 /// A bit for each physical register that isn't empty.
 pub const X87_TAGS: u64 = 0x210;
+/// What this thread's `rdtsc` gave last, see `integer::STAMP_STEP`.
+pub const STAMP: u64 = 0x218;
 /// The eight physical registers of x87, each 16 bytes.
 pub const X87: u64 = 0x220;
 /// Where the last instruction of x87 was, its operand in memory, and its opcode.
 pub const X87_IP: u64 = 0x2A0;
 pub const X87_DATA: u64 = 0x2A8;
 pub const X87_OPCODE: u64 = 0x2B0;
+/// The bytes that the interpreter's instruction wrote in pages that may have code, from and to before which address, or 0 and 0. `jit::rewritten`
+/// looks at them again after it.
+pub const WROTE_FROM: u64 = 0x2B8;
+pub const WROTE_TO: u64 = 0x2F8;
 /// Whether what the host's arithmetic raised is x87's, see `float_stack::claim`.
 pub const X87_RAISES: u64 = 0x2D8;
 
@@ -82,6 +89,18 @@ pub const UPPERS: u64 = 0x1000;
 /// 2 if they had as the code left and are to be them again, see `x87::begin`.
 pub const PARKED: u64 = 0x1100;
 pub const X87_FORMS: u64 = 0x1128;
+/// The processors that the thread bound itself to, a bit for each, or 0. The runtime writes it, for `rdtscp`.
+pub const BOUND: u64 = 0x1170;
+/// Memory for the instructions that the translator decoded for the block that it makes, see `decode::decode_at`, or 0.
+pub const MEMO: u64 = 0x1168;
+/// Which bytes the translator decoded for the block that it makes, see `jit::looked`: from its start on without a gap to before NEAR_TO,
+/// and elsewhere from the first to after the last.
+pub const NEAR_FROM: u64 = 0x1158;
+pub const NEAR_TO: u64 = 0x1160;
+pub const LOOKED_FROM: u64 = 0x1140;
+pub const LOOKED_TO: u64 = 0x1148;
+/// The page with CODE that this instruction of the interpreter may write all the same, see `jit::written`, or 0.
+pub const LET: u64 = 0x1150;
 
 /// Dr0 to Dr3, Dr6 and Dr7, and then the address whose instruction runs once though it has a breakpoint, as RF was set, or 0. The
 /// runtime has the same offsets.

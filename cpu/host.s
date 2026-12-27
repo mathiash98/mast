@@ -289,6 +289,31 @@ _x86_host_low_memory:
     adrp x9, _x86_low_memory@PAGE
     ldr x0, [x9, _x86_low_memory@PAGEOFF]
     ret
+.globl _x86_host_processors
+_x86_host_processors:
+    adrp x9, _x86_processors@PAGE
+    ldr x0, [x9, _x86_processors@PAGEOFF]
+    ret
+// The one that the thread runs on, by the Mac's number, as GetCurrentProcessorNumber says it, see runtime/src/k_base.rt.
+.globl _x86_host_processor
+_x86_host_processor:
+    adrp x9, _x86_tape@PAGE
+    ldr x9, [x9, _x86_tape@PAGEOFF]
+    mov x0, #0
+    cbnz x9, 1f
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str xzr, [sp, #16]
+    add x0, sp, #16
+    bl _pthread_cpu_number_np
+    ldr x0, [sp, #16]
+    ldp x29, x30, [sp], #32
+    adrp x9, _x86_processors@PAGE
+    ldr x9, [x9, _x86_processors@PAGEOFF]
+    cbz x9, 1f
+    udiv x10, x0, x9
+    msub x0, x10, x9, x0
+1:  ret
 .globl _x86_host_address_bits
 _x86_host_address_bits:
     adrp x9, _x86_address_bits@PAGE
@@ -797,6 +822,9 @@ _x86_tape: .quad 0
 _x86_low_memory: .quad 0
 .globl _x86_address_bits
 _x86_address_bits: .quad 47
+// How many processors the program sees, which the runtime says before the first instruction runs.
+.globl _x86_processors
+_x86_processors: .quad 1
 
 .text
 .p2align 2
