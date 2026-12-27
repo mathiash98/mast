@@ -57,6 +57,9 @@ MAST_CODE_CACHE=4 "$out/changes" 5000
 "$out/atomics" 10000
 "$out/store" 2000000
 "$out/store" 1000000 9
+# As on a host whose addresses have fewer bits.
+BITS=39 "$out/blocks" < "$out/blocks.txt"
+BITS=39 AHEAD=1 "$out/blocks" < "$out/blocks.txt"
 export NARROW=1
 python3 "$here/blocks.py" "$count" "$seed" > "$out/narrow.txt"
 "$out/blocks" < "$out/narrow.txt"
@@ -78,6 +81,11 @@ WIDE=1 EACH=400 "$out/blocks" < "$out/narrow-x87.txt"
 MAST_NO_AFP=1 EACH=40 "$out/blocks" < "$out/narrow-x87.txt"
 python3 "$here/blocks.py" $((count * 4)) "$seed" frames > "$out/frames.txt"
 "$out/blocks" < "$out/frames.txt"
+# As on a host that has the memory of 32-bit programs above 4 GB, see `x86_low_memory` in host.s.
+for lines in narrow compared within kept frames; do APART=1 "$out/blocks" < "$out/$lines.txt"; done
+APART=1 AHEAD=1 "$out/blocks" < "$out/narrow.txt"
+APART=1 WIDE=1 "$out/blocks" < "$out/narrow.txt"
+APART=1 EACH=10 "$out/blocks" < "$out/narrow-each.txt"
 if command -v i686-w64-mingw32-gcc > /dev/null; then
   flat=(-fexcess-precision=fast -ffp-contract=off -fno-asynchronous-unwind-tables -ffreestanding -nostdlib -mno-stack-arg-probe -fno-stack-protector
     -Wl,--image-base,0x40000000,--entry,_entry)

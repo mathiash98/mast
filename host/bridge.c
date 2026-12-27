@@ -1401,9 +1401,10 @@ static void mark(uint64_t at, uint64_t end, uint8_t rights) {
         *p = rights ? *p | rights : 0;
     }
 #if !defined(__x86_64__)
-    // Translated code looks at a table of its own first, which is made from this one. The call wants nothing else of a thread's.
-    static uint8_t like_a_thread[CPU_PAGES + 8];
+    // Translated code looks at a table of its own first, which is made from this one. The call wants that and the program's kind.
+    static uint8_t like_a_thread[CPU_NARROW + 8];
     FIELD(like_a_thread, CPU_PAGES) = (uint64_t)bridge_pages;
+    FIELD(like_a_thread, CPU_NARROW) = (uint64_t)bridge_narrow;
     if (!bridge_arm && end > from) x86_plain((uint64_t *)like_a_thread, from, end - from);
 #endif
 }

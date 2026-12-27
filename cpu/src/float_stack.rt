@@ -437,7 +437,11 @@ fn done(t: &mut T, insn: &Insn, clears: bool) -> bool {
         t.stack.cleared = true;
         t.stack.status = true;
     }
-    if !insn.direct { t.put(memory(3, STORE, AT, STATE, X87_DATA)); }
+    // The state gets the guest's address, and AT is the host's by now, see `T::real`.
+    if !insn.direct {
+        if t.apart() { t.put(mov(false, T1, AT)); }
+        t.put(memory(3, STORE, if t.apart() { T1 } else { AT }, STATE, X87_DATA));
+    }
     t.stack.last = (1u64 << 63) | ((((insn.opcode & 7) << 8) | insn.modrm) << 48) | insn.at;
     true
 }

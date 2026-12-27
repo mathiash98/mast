@@ -282,6 +282,19 @@ _x86_host_taped:
     ldr x0, [x9, _x86_tape@PAGEOFF]
     ret
 
+// Where the host has the guest's memory. On the Mac all of it is where the guest sees it, and addresses have 47 bits. A host
+// for which that isn't so, as iOS's, writes these before the first instruction runs.
+.globl _x86_host_low_memory
+_x86_host_low_memory:
+    adrp x9, _x86_low_memory@PAGE
+    ldr x0, [x9, _x86_low_memory@PAGEOFF]
+    ret
+.globl _x86_host_address_bits
+_x86_host_address_bits:
+    adrp x9, _x86_address_bits@PAGE
+    ldr x0, [x9, _x86_address_bits@PAGEOFF]
+    ret
+
 // The guest's registers from the state into the host's, and back. FILL uses x9, x10 and x12 on the way; SPILL
 // takes RIP from x9 and uses x14 to x16.
 .macro FILL
@@ -780,6 +793,10 @@ _x86_alternate: .quad -1
 _x86_unpacker: .quad 0
 .globl _x86_tape
 _x86_tape: .quad 0
+.globl _x86_low_memory
+_x86_low_memory: .quad 0
+.globl _x86_address_bits
+_x86_address_bits: .quad 47
 
 .text
 .p2align 2

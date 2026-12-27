@@ -26,8 +26,14 @@ pub fn stamp() -> u64 { 0 }
 pub fn rate() -> u64 { 0 }
 pub fn pause(safepoint: u64) -> u64 { 0 }
 pub fn taped() -> u64 { 0 }
-/// Writes the time into a page of `KUSER_SHARED_DATA`, before the thread of `state` reads it.
+/// Writes the time into a page of `KUSER_SHARED_DATA`, before the thread of `state` reads it, and gives how
+/// far above the guest's page the host has it: 0 where the guest's addresses are all the host's own.
 pub fn clock_page(state: u64, page: u64) -> u64 { 0 }
+
+/// How far above the guest's addresses the host has the memory of 32-bit code: a multiple of 4 GB, or 0.
+pub fn low_memory() -> u64 { 0 }
+/// How many bits the addresses have that the host gives to 64-bit code. What is above is still right, but slow.
+pub fn address_bits() -> u64 { 47 }
 
 /// The second of the two words at `at`, a multiple of 16, if the first is `key`, or 0. They are read at once.
 pub fn entry_code(at: u64, key: u64) -> u64 { 0 }

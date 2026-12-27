@@ -888,7 +888,7 @@ fn mark(cpu: Cpu, low: u64, high: u64, on: bool) {
                 page = page.wrapping_add(0x1000);
             }
             let table = get(host::plain());
-            if changed && table != 0 { crate::memory::renew(pages, table, from, end.wrapping_sub(from)); }
+            if changed && table != 0 { crate::memory::renew(cpu, table, from, end.wrapping_sub(from)); }
         }
         page = next;
     }
@@ -1528,7 +1528,7 @@ pub fn translated(state: u64, count: u64) -> u64 {
     host::flush(at, t.c.at.wrapping_sub(at));
     host::unlock();
     if stop == 0 { return 0; }
-    cpu.set(crate::state::PLAIN, crate::memory::plain_table());
+    cpu.set(crate::state::PLAIN, crate::memory::plain_table(cpu));
     cpu.set(translate::LOOKUP, get(r.wrapping_add(TABLE)));
     cpu.set(translate::WORDS, get(r.wrapping_add(WORDS)));
     // The test area is used again, so no pair may name it later.
@@ -1569,7 +1569,7 @@ pub fn version() -> u64 {
     let r = get(host::global());
     let narrow = if r == 0 { 0 } else { get(r.wrapping_add(MODE)) };
     // Blocks that count on the table's place aren't for a process that has it elsewhere, see `host::table`.
-    crate::memory::plain_table();
+    crate::memory::plain_table_of(crate::memory::reach_of(narrow != 0));
     ((crate::ops::SOURCES ^ crate::integer::stamp_shift()) << 3) | (host::ends() << 2) | (narrow << 1) | host::alternate()
 }
 

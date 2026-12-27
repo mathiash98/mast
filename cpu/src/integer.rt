@@ -526,7 +526,7 @@ fn string(cpu: Cpu, insn: &Insn, paged: bool) -> Result<bool, Stop> {
         if count == 0 {
             return Ok(false);
         }
-        let source = insn.place(cpu.reg(RSI));
+        let mut source = insn.place(cpu.reg(RSI));
         let target = cpu.reg(RDI) & room;
         // One check serves all elements up to the end of a page.
         let mut many = count;
@@ -541,7 +541,7 @@ fn string(cpu: Cpu, insn: &Insn, paged: bool) -> Result<bool, Stop> {
         if many == 0 || trap { many = 1; }
         if reads {
             let found = check(cpu, source, 1u64 << (size as u32), READ)?;
-            if found & crate::memory::CLOCKS != 0 { crate::host::clock_page(cpu.at, source & !0xFFF); }
+            if found & crate::memory::CLOCKS != 0 { source = source.wrapping_add(crate::host::clock_page(cpu.at, source & !0xFFF)); }
         }
         if what != 2 { check(cpu, target, 1u64 << (size as u32), if what < 2 { WRITE } else { READ })?; }
         let mut i = 0u64;

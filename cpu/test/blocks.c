@@ -5,7 +5,8 @@
 // to the interpreter. Both end at the int3. It says what differs, and how many lines were alike. With EACH=N, where
 // `blocks.py` gave one instruction a line, each line runs N times with other numbers, and it says which instructions
 // no template ever did; with COUNTS, for each how often its template did it and how often it left it. With NARROW the
-// lines are 32-bit code, whose memory is where `low.h` has it.
+// lines are 32-bit code, whose memory is where `low.h` has it: with APART the translator knows that and goes there by itself.
+// BITS is how many bits the host's addresses have, for a table of plain pages that isn't at their end.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -191,6 +192,9 @@ int main(void) {
         CODE = 0x40001000;
         up = LOW_AT;
     }
+    extern uint64_t x86_low_memory, x86_address_bits;
+    if (getenv("APART")) x86_low_memory = up;
+    if (getenv("BITS")) x86_address_bits = strtoull(getenv("BITS"), 0, 0);
     uint8_t *memory = mmap((void *)(up + (CODE & ~0x3FFFull)), 0x4000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0);
     if (memory == MAP_FAILED) return perror("mmap"), 1;
     pages[CODE >> 32] = (uint64_t)part;
