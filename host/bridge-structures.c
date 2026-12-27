@@ -398,6 +398,9 @@ void structure_widen(const Structure *s, const void *from, void *to, Maker *m, i
                 break;
             }
             }
+#ifdef MAST_IOS
+            if (w == v && f->kind != LONG && f->kind != HANDLE && f->kind != SELF_SIZE && f->kind != SIZE) w = bridge_far(w);
+#endif
             memcpy(q, &w, 8);
         }
     }
@@ -405,6 +408,7 @@ void structure_widen(const Structure *s, const void *from, void *to, Maker *m, i
 
 static uint32_t shrunk(const Structure *s, const Field *f, const void *from, uint64_t v, char *q, Maker *m, const Room *room, int failed) {
     // What is below 4 GB is the program's already, or comes back as it was.
+    v = bridge_near(v);
     if (v >> 32 == 0) return (uint32_t)v;
     if (room && room_has(room, v)) {
         // The copy of what the program has: its results go there.
@@ -457,7 +461,7 @@ void structure_shrink(const Structure *s, const void *from, void *to, Maker *m, 
                 case HANDLE: w = narrow_handle_out(v); break;
                 case POINTER: w = narrow_pointer_out(v); break;
                 case TEXT: case WIDE_TEXT: w = narrow_text_out(v, f->kind == TEXT ? 1 : 2); break;
-                case OBJECT: w = v >> 32 && failed ? 0 : narrow_object_out(v, f->interface, s->scope); break;
+                case OBJECT: v = bridge_near(v); w = v >> 32 && failed ? 0 : narrow_object_out(v, f->interface, s->scope); break;
                 case CALL: w = narrow_function_out(v, f->types, NULL, s->scope); break;
                 case TO: case CHAIN: w = shrunk(s, f, from, v, q, m, room, failed); break;
                 }

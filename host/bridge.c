@@ -623,11 +623,16 @@ static void add_interface(const mbi_interface *of) {
 // Whether an address is in memory that the guest got from Mast: the runtime keeps these places for it, see
 // PLACES in runtime/src/vm.rt.
 static int guests(uint64_t at) {
+#ifdef MAST_IOS
+    extern int mast_ios_is_guests(uint64_t at);     // they are elsewhere at each start
+    return mast_ios_is_guests(at);
+#else
     return (at >= 0x10000 && at < 0x110000000) || (at >= 0x140000000 && at < 0x160000000) || (at >= 0x10000000000 && at < 0x20000000000)
 #if defined(__x86_64__)
         || (at >= 0x7000000000 && at < 0x10000000000) || (at >= 0x7FF600000000 && at < 0x7FF700000000);    // tools/intel.py
 #else
         || (at >= 0x8000000000 && at < 0x10000000000) || (at >= 0x7FF000000000 && at < 0x7FF7FE000000);
+#endif
 #endif
 }
 static uint8_t page_of(uint64_t at) {
@@ -897,6 +902,21 @@ void bridge_see_function(uint64_t function, const char *text, const void *const 
     os_unfair_lock_unlock(&tables);
 }
 
+#ifdef MAST_IOS
+// On the Mac native code gets the address in the program of a function or an object, its call there is a fault, and that is where Mast goes on.
+// iOS ends an app that jumps to memory it can't run, before any handler. So native code gets an address of the app's own code: for a
+// function a door, and for an object a face, which has the object and a vtable of doors. What is behind either is the program's.
+extern uint64_t mast_ios_face_of(uint64_t object), mast_ios_behind(uint64_t at);
+#define FACE(at) mast_ios_face_of(at)
+#define BEHIND(at) mast_ios_behind(at)
+static void behind_there(uint64_t *at) { if (at && *at) { uint64_t v = BEHIND(*at); if (v != *at) *at = v; } }
+static void face_there(uint64_t *at) { if (at && *at) { uint64_t v = FACE(*at); if (v != *at) *at = v; } }
+#else
+#define FACE(at) (at)
+#define BEHIND(at) (at)
+#define behind_there(at) ((void)0)
+#endif
+
 // From the guest to native code.
 
 // Where an argument of an ARM64 program is. Its convention gives them the registers that the Mac's does, and only the stack
@@ -1104,6 +1124,12 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
         for (int i = 0; i < types->count; i++) {
             if (types->a[i].kind == 'O') see_guest_object(slot_of(t, types, stack, i), types->a[i].ref, types->scope);
             else if (types->a[i].kind == 'c') bridge_see_function(slot_of(t, types, stack, i), types->a[i].ref, NULL, types->scope);
+#ifdef MAST_IOS
+            const Argument *a = &types->a[i];
+            if (a->kind != 'O' && a->kind != 'c') continue;
+            uint64_t *to = a->where == 0 ? &registers[a->at] : (uint64_t *)(out + a->at);
+            *to = a->kind == 'O' ? FACE(*to) : bridge_door_in(*to);
+#endif
         }
     // What the function gives in memory, and its address, before the guest's stack can change.
     uint64_t gives[4], iid[4], arrays[4], lengths[4], had[4][8];
@@ -1163,12 +1189,14 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
     case 'i': case 'I': result = (uint32_t)result; break;
     }
     if (types->after) {
-        if (types->result == 'O') see_object(result, types->result_ref, types->scope);
+        if (types->result == 'O') { result = BEHIND(result); see_object(result, types->result_ref, types->scope); }
         // An HRESULT that is a failure says that nothing was given.
         if (types->result != 'i' || (int32_t)result >= 0) {
+            for (int i = 0; i < count; i++) behind_there((uint64_t *)gives[i]);
             for (int i = 0; i < count; i++) if (iid[i]) see_object(*(uint64_t *)gives[i], (const mbi_interface *)iid[i], types->scope);
             for (int i = 0; i < array_count; i++)
                 for (uint64_t k = 0; arrays[i] && k < lengths[i]; k++) {
+                    behind_there(&((uint64_t *)arrays[i])[k]);
                     uint64_t object = ((uint64_t *)arrays[i])[k];
                     if (k >= 8 || object != had[i][k]) see_object(object, of[i], types->scope);
                 }
@@ -1491,6 +1519,41 @@ static void see_given(const Types *types, const uint64_t *values, uint64_t resul
         else if (kind == 'Q' && values[i] && last) see_guest_object(*(uint64_t *)values[i], asked_for((const uint8_t *)last, types), types->scope);
     }
 }
+#ifdef MAST_IOS
+// How many objects {in:NAME*...}, {out:NAME*...} or {io:NAME*...} of an interface has, for a function of the program's.
+static uint64_t objects_in(const Argument *a, const uint64_t *values) {
+    return a->counted == '*' ? (uint32_t)values[a->number] : a->counted == '=' ? a->number : a->counted == '@' ? (values[a->number] ? *(uint32_t *)values[a->number] : 0) : 1;
+}
+static int has_objects(const Argument *a, uint64_t value, int unsure) { return a->kind == '{' && a->ref && value && (!unsure || is_there(value)); }
+// What a bridge gives a function of the program's: its own objects and functions as they are, and no faces or doors. Arrays go to `room` for
+// the time of the call, as they are the bridge's.
+#define ROOM_OF_OBJECTS 64
+static void to_program(const Types *types, uint64_t *values, uint64_t *room, int unsure) {
+    uint64_t used = 0;
+    for (int i = 0; i < types->count; i++) {
+        const Argument *a = &types->a[i];
+        if (a->kind == 'O' || a->kind == 'c') values[i] = BEHIND(values[i]);
+        if (a->kind == 'O' && (!unsure || is_object(values[i]))) see_object(values[i], a->ref, types->scope);
+        if (a->way == 'o' || !has_objects(a, values[i], unsure)) continue;
+        uint64_t n = objects_in(a, values), *from = (uint64_t *)values[i], *to = a->way == 'b' ? from : room + used;
+        if (to != from && n > ROOM_OF_OBJECTS - used) { bridge_say("a bridge gave the program more than %d objects at once", ROOM_OF_OBJECTS); continue; }
+        for (uint64_t k = 0; k < n; k++) { to[k] = BEHIND(from[k]); if (!unsure || is_object(to[k])) see_object(to[k], a->ref, types->scope); }
+        if (to != from) used += n;
+        values[i] = (uint64_t)to;
+    }
+}
+// What the program's function gave: see_given has seen the first of each, and native code gets the faces of all.
+static void from_program(const Types *types, const uint64_t *values, uint64_t result, int unsure) {
+    if (!types->after || (types->result == 'i' && (int32_t)result < 0)) return;
+    for (int i = 0; i < types->count; i++) {
+        const Argument *a = &types->a[i];
+        if ((a->kind == 'o' || a->kind == 'Q') && (!unsure || is_there(values[i]))) face_there((uint64_t *)values[i]);
+        if (a->way == 'i' || !has_objects(a, values[i], unsure)) continue;
+        uint64_t n = objects_in(a, values), *at = (uint64_t *)values[i];
+        for (uint64_t k = 0; k < n; k++) { see_guest_object(at[k], a->ref, types->scope); face_there(&at[k]); }
+    }
+}
+#endif
 static void from_native(uint64_t function, uint64_t *registers) {
     uint64_t t = bridge_current;
     os_unfair_lock_lock(&tables);
@@ -1520,7 +1583,12 @@ static void from_native(uint64_t function, uint64_t *registers) {
         registers[8] = r.real;
         return;
     }
+#ifdef MAST_IOS
+    uint64_t objects[ROOM_OF_OBJECTS];
+    if (types) to_program(types, values, objects, unsure);
+#else
     for (int i = 0; types && i < count; i++) if (types->a[i].kind == 'O' && (!unsure || is_object(values[i]))) see_object(values[i], types->a[i].ref, types->scope);
+#endif
     if (count > 16) bridge_say("a bridge called a function of the program's with more than 16 arguments");
     for (int i = 0; i < 4 && i < count; i++) reals[i] = values[i];
     uint64_t stack[MOST_ARGUMENTS * 4 + 1] = {0}, result;
@@ -1541,13 +1609,16 @@ static void from_native(uint64_t function, uint64_t *registers) {
     mast_runtime_unlock();
     bridge_current = t;
     if (types) see_given(types, values, result, unsure);
+#ifdef MAST_IOS
+    if (types) from_program(types, values, result, unsure);
+#endif
     if (types)
         switch (types->result) {
         case 'b': result = (uint32_t)(int32_t)(int8_t)result; break;
         case 'B': result = (uint8_t)result; break;
         case 'h': result = (uint32_t)(int32_t)(int16_t)result; break;
         case 'H': result = (uint16_t)result; break;
-        case 'O': see_guest_object(result, types->result_ref, types->scope); break;
+        case 'O': see_guest_object(result, types->result_ref, types->scope); result = FACE(result); break;
         }
     registers[0] = result;
     registers[8] = real;
@@ -1707,7 +1778,7 @@ static mbi_status host_write(mbi_addr to, const void *from, size_t size) {
     memcpy((void *)to, from, size);
     return MBI_OK;
 }
-static void *host_map(mbi_addr at, size_t size, uint32_t access) { return ask(ASK_READABLE, at, size, access & 3, 0) ? (void *)at : NULL; }
+static void *host_map(mbi_addr at, size_t size, uint32_t access) { return ask(ASK_READABLE, at, size, access & 3, 0) ? (void *)bridge_far(at) : NULL; }
 static mbi_status host_expose(const void *at, size_t size, uint32_t access) {
     if (guests((uint64_t)at) || !(access & 3)) return MBI_BAD_ARGUMENT;
     mast_runtime_lock();
@@ -1720,8 +1791,8 @@ static void host_conceal(const void *at, size_t size) {
     mark((uint64_t)at, (uint64_t)at + size, 0);
     mast_runtime_unlock();
 }
-static mbi_status host_allocate(size_t size, void **out) { *out = (void *)ask(ASK_ALLOCATE, size, 0, 0, 0); return *out ? MBI_OK : MBI_NO_MEMORY; }
-static void host_release(void *at) { ask(ASK_FREE, (uint64_t)at, 0, 0, 0); }
+static mbi_status host_allocate(size_t size, void **out) { *out = (void *)bridge_far(ask(ASK_ALLOCATE, size, 0, 0, 0)); return *out ? MBI_OK : MBI_NO_MEMORY; }
+static void host_release(void *at) { ask(ASK_FREE, bridge_near((uint64_t)at), 0, 0, 0); }
 
 // The bridge whose code called one of the services, by where it returns to.
 static Bridge *caller(void *back) {
@@ -1759,12 +1830,14 @@ static mbi_status host_add_interfaces(const mbi_interface *of, size_t count) {
     return MBI_OK;
 }
 static mbi_status host_expose_object(void *object, const mbi_interface *of) {
+    object = (void *)BEHIND((uint64_t)object);
     if (!object || !of) return MBI_BAD_ARGUMENT;
     if (!bridge_narrow) see_object((uint64_t)object, of, CALLERS_SCOPE());
     return MBI_OK;
 }
 static mbi_addr for_program(void *function, const char *types, const void *const *refs, Scope *scope) {
     if (!function) return 0;
+    function = (void *)BEHIND((uint64_t)function);
     if (guests((uint64_t)function)) return (uint64_t)function;
     if (bridge_narrow) return narrow_function_out((uint64_t)function, types, refs, scope);
     Dl_info info = {0};
@@ -1793,6 +1866,7 @@ static mbi_addr host_export_for_program(const char *module, const char *name) {
     return 0;
 }
 static mbi_status host_describe_program_function(mbi_addr function, const char *text, const void *const *refs) {
+    function = BEHIND(function);
     if (!guests(function)) return MBI_BAD_ARGUMENT;
     Scope *scope = CALLERS_SCOPE();
     os_unfair_lock_lock(&tables);
@@ -1859,7 +1933,11 @@ static void called(void *at) {
         if (types->result == 'O') see_guest_object(c->result, types->result_ref, types->scope);
         return;
     }
-#if defined(__x86_64__)
+#ifdef MAST_IOS
+    uint64_t values[MOST_ARGUMENTS], objects[ROOM_OF_OBJECTS];
+    const Types *given = c->scope && c->types && *c->types ? types_of_copy(c->types, c->scope) : NULL;
+    if (given) { memcpy(values, c->arguments, given->count * sizeof *values); to_program(given, values, objects, 0); c->arguments = values; }
+#elif defined(__x86_64__)
     const Types *given = c->types && *c->types ? types_of_copy(c->types, c->scope) : NULL;
     for (int i = 0; given && i < given->count; i++) if (given->a[i].kind == 'O') see_object(c->arguments[i], given->a[i].ref, given->scope);
 #endif
@@ -1869,21 +1947,30 @@ static void called(void *at) {
     if (c->types && (*c->types == 'f' || *c->types == 'd')) c->result = FIELD(t, XMM0);
     mast_runtime_unlock();
     bridge_current = t;
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(MAST_IOS)
     // As for an ARM64 program.
     if (given) {
         see_given(given, c->arguments, c->result, 0);
-        if (given->result == 'O') see_guest_object(c->result, given->result_ref, given->scope);
+#ifdef MAST_IOS
+        from_program(given, c->arguments, c->result, 0);
+#endif
+        if (given->result == 'O') { see_guest_object(c->result, given->result_ref, given->scope); c->result = FACE(c->result); }
     }
 #endif
 }
+// Whether Mast has to know what the caller means by the names in the types.
+#ifdef MAST_IOS
+#define NAMED(types) (bridge_narrow || DOORED || (types && *types && (*types == 'O' || strpbrk(types + 1, "{OoQc"))))
+#else
+#define NAMED(types) (bridge_narrow || DOORED)
+#endif
 static uint64_t host_call_program(mbi_addr function, const char *types, const uint64_t *arguments) {
     if (types && *types == '%') types++;    // it says how native code is called
-    Calling c = { bridge_door_out(function), types, arguments, 0, bridge_narrow || DOORED ? CALLERS_SCOPE() : NULL };
+    Calling c = { bridge_door_out(BEHIND(function)), types, arguments, 0, NAMED(types) ? CALLERS_SCOPE() : NULL };
     return bridge_enter(called, &c) ? c.result : 0;
 }
 // For 32-bit programs, where in a 64-bit process nothing has to be done.
-static void *host_low(const void *at, size_t size) { return bridge_narrow ? narrow_low(at, size) : (void *)at; }
+static void *host_low(const void *at, size_t size) { return bridge_narrow ? (void *)bridge_far((uint64_t)narrow_low(at, size)) : (void *)at; }
 static mbi_status host_add_structures(const mbi_structure *of, size_t count) {
     Scope *scope = CALLERS_SCOPE();
     os_unfair_lock_lock(&tables);
@@ -1893,6 +1980,7 @@ static mbi_status host_add_structures(const mbi_structure *of, size_t count) {
 }
 static mbi_addr host_object_for_program(void *object, const mbi_interface *of) {
     if (bridge_narrow) return narrow_object_out((uint64_t)object, of, CALLERS_SCOPE());
+    object = (void *)BEHIND((uint64_t)object);
     see_object((uint64_t)object, of, CALLERS_SCOPE());
     return (uint64_t)object;
 }
@@ -1900,7 +1988,7 @@ static void *host_object_from_program(mbi_addr object, const mbi_interface *of) 
     if (bridge_narrow) return (void *)narrow_object_in((uint32_t)object, of, CALLERS_SCOPE());
     if (!of && DOORED) of = &unknown;   // without doors native code would run the program's own functions, and wrongly
     see_guest_object(object, of, CALLERS_SCOPE());
-    return (void *)object;
+    return (void *)FACE(object);
 }
 static uint64_t host_handle_for_program(uint64_t handle) { return bridge_narrow ? narrow_handle_out(handle) : handle; }
 static uint64_t host_handle_from_program(uint64_t handle) { return bridge_narrow ? narrow_handle_in((uint32_t)handle) : handle; }

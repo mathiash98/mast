@@ -259,6 +259,7 @@ uint32_t narrow_handle_out(uint64_t handle) {
 // Text that the bridge has. The program gets a copy, the same for the same text: most are constants.
 uint32_t narrow_text_out(uint64_t at, int unit) {
     static Table texts;
+    at = bridge_near(at);
     if (at >> 32 == 0) return (uint32_t)at;
     size_t size = 0;
     uint64_t hash = 14695981039346656037ull + unit;
@@ -306,7 +307,13 @@ uint32_t narrow_function_out(uint64_t function, const char *text, const void *co
 
 typedef struct Window { struct Window *next; uint64_t at, end, object, place; uint32_t low; } Window;
 typedef struct Part { struct Part *next; Window *window; } Part;
-typedef struct { uint64_t start, end, object, place; int writable; } Region;
+typedef struct {
+    uint64_t start, end, object, place;
+    int writable;
+#ifdef MAST_IOS
+    int code;
+#endif
+} Region;
 static pthread_mutex_t window_lock = PTHREAD_MUTEX_INITIALIZER;     // it comes before the runtime's
 static Window *all_windows;
 static Table parts;                 // each MB of native memory, plus 1: the windows that have some of it
@@ -321,6 +328,9 @@ static int region_of(uint64_t at, Region *r) {
     mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
     if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, (vm_region_recurse_info_t)&info, &count) || start > at || !(info.protection & VM_PROT_READ)) return 0;
     *r = (Region){ start, start + size, info.object_id_full, info.offset - start, (info.protection & VM_PROT_WRITE) != 0 };
+#ifdef MAST_IOS
+    r->code = (info.protection & VM_PROT_EXECUTE) != 0;
+#endif
     return 1;
 }
 static int still(const Window *w, const Region *r) { return w->object == r->object && w->place == r->place; }
@@ -347,8 +357,16 @@ static void sweep(void) {
     sweep_bytes = window_bytes + 0x8000000;
 }
 #define LARGEST 0x1000000           // of memory that a bridge gave without a size
+#ifdef MAST_IOS
+#define SMALLEST 0x4000ull          // the pages of iOS
+#else
+#define SMALLEST 0x1000ull
+#endif
 void *narrow_low(const void *address, size_t size) {
     uint64_t at = (uint64_t)address, need = size ? size : 1;
+#ifdef MAST_IOS
+    address = (void *)(at = bridge_near(at));
+#endif
     if (at >> 32 == 0) return (void *)address;
     Region r;
     pthread_mutex_lock(&window_lock);
@@ -359,18 +377,30 @@ void *narrow_low(const void *address, size_t size) {
         if (at >= w->at && at + need <= w->end && still(w, &r)) { uint64_t low = w->low + (at - w->at); pthread_mutex_unlock(&window_lock); return (void *)low; }
     }
     uint64_t from = r.start, to = r.end;
+#ifdef MAST_IOS
+    // A constant of an engine's, such as the name that D3DCompile gives a blob, is among its code. iOS checks the signature of code when it
+    // reads a page of it, and what is mapped a second time doesn't pass: so the program gets a copy of the constant's page and some after it.
+    int copied = !r.writable || r.code;
+    if (copied) { from = at & ~0x3FFFull; to = (at + (size > 0x10000 ? size : 0x10000) + 0x3FFF) & ~0x3FFFull; if (to > r.end) to = r.end; }
+    else
+#endif
     if (size && to - from > 0x100000) { from = at & ~0x3FFFull; to = (at + size + 0x3FFF) & ~0x3FFFull; }
     else if (!size && to - from > LARGEST) { from = at & ~0xFFFFFull; to = from + LARGEST; }
     if (from < r.start) from = r.start;
     if (to > r.end && at + need <= r.end) to = r.end;
-    if (at + need > to) to = (at + need + 0xFFF) & ~0xFFFull;
+    if (at + need > to) to = (at + need + SMALLEST - 1) & ~(SMALLEST - 1);
     size_t whole = to - from;
     if (window_count >= sweep_count || window_bytes + whole > sweep_bytes) sweep();
     uint64_t low = whole >> 32 ? 0 : mast_bridge_asks(ASK_ALLOCATE, whole, 0, 0, 0);
     if (!low && whole >> 32 == 0) { sweep(); low = mast_bridge_asks(ASK_ALLOCATE, whole, 0, 0, 0); }
-    mach_vm_address_t target = low;
+    mach_vm_address_t target = bridge_far(low);
     vm_prot_t now, most;
-    kern_return_t failed = !low ? KERN_NO_SPACE
+    kern_return_t failed;
+#ifdef MAST_IOS
+    if (low && copied) { memcpy((void *)target, (void *)from, whole); now = VM_PROT_READ; failed = KERN_SUCCESS; }
+    else
+#endif
+    failed = !low ? KERN_NO_SPACE
         : mach_vm_remap(mach_task_self(), &target, whole, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), from, FALSE, &now, &most, VM_INHERIT_NONE);
     // The mapping may give the memory an object that it hadn't yet.
     if (failed || !region_of(at, &r)) {
@@ -384,6 +414,10 @@ void *narrow_low(const void *address, size_t size) {
         for (uint64_t p = low >> 12; p <= (low + whole - 1) >> 12; p++) bridge_pages[0][p] &= ~PAGE_WRITE;
         mast_runtime_unlock();
     }
+#ifdef MAST_IOS
+    extern void mast_ios_shown(uint64_t at, uint64_t size);         // these pages are the bridge's now
+    if (!copied) mast_ios_shown(low, whole);
+#endif
     Window *w = malloc(sizeof *w);
     *w = (Window){ all_windows, from, to, r.object, r.place, (uint32_t)low };
     all_windows = w;
@@ -442,7 +476,7 @@ static void *that_stays_native(Maker *m, uint64_t key, size_t size) {
 static __thread Room *room_now;             // of the program's call that this thread is in
 
 void *narrow_structures_in(const Structure *s, uint64_t at, uint32_t count) {
-    if (at < 0x10000 || structure_same(s)) return (void *)at;
+    if (at < 0x10000 || structure_same(s)) return (void *)bridge_far(at);
     if (!room_now) return NULL;
     Maker m = { from_room, room_now, 0 };
     char *copy = room_get(room_now, count * structure_size(s, 1));
@@ -614,6 +648,9 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
         const void *from = &v;
         size_t size = 8;
         switch (a->kind) {
+#ifdef MAST_IOS
+        case 'p': case 'q': case 'S': case 'W': case '{': v = bridge_far(v); break;
+#endif
         case 'b': case 'B': size = 1; break;
         case 'h': case 'H': size = 2; break;
         case 'i': case 'I': case 'f': size = 4; break;
@@ -732,6 +769,9 @@ Result narrow_call(uint32_t function, const Types *types, const uint64_t *values
         const Argument *a = &types->a[i];
         uint64_t v = values[i];
         uint32_t w = (uint32_t)v;
+#ifdef MAST_IOS
+        if (strchr("pqSW{oQ", a->kind)) w = (uint32_t)(v = bridge_near(v));
+#endif
         int wide = v >> 32 != 0 && v >> 47 == 0;
         switch (a->kind) {
         case 'b': case 'B': case 'h': case 'H': w = (uint32_t)extended(a->kind, v); break;
@@ -818,7 +858,7 @@ Result narrow_call(uint32_t function, const Types *types, const uint64_t *values
     case 'O': r.whole = narrow_object_in((uint32_t)whole, types->result_ref, scope); break;
     case 'f': { float f = (float)real; memcpy(&r.real, &f, 4); break; }
     case 'd': memcpy(&r.real, &real, 8); break;
-    default: r.whole = gave == 'p' || gave == 'Z' ? whole : extended(gave, whole);
+    default: r.whole = gave == 'p' ? bridge_far(whole) : gave == 'Z' ? whole : extended(gave, whole);
     }
     return r;
 }

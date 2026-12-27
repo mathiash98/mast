@@ -60,7 +60,13 @@ uint32_t mast_waking;
 extern uint32_t mast_waking; // In threads.s, beside the lock.
 #endif
 static uint64_t woken[MOST];
-static void wake(uint64_t at) { os_sync_wake_by_address_any((void *)at, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE); }
+// A 32-bit program's memory lies apart from the addresses that it knows on iOS, and a thread may sleep on a word of its stack.
+#ifdef MAST_IOS
+#include "host/bridge-parts.h"
+#else
+#define bridge_far(at) (at)
+#endif
+static void wake(uint64_t at) { at = bridge_far(at); os_sync_wake_by_address_any((void *)at, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE); }
 uint64_t mast_wake(uint64_t at) {
     if (mast_waking < MOST) woken[mast_waking++] = at; else wake(at);
     return 0;
@@ -88,6 +94,7 @@ void mast_unlock_waking(void) {
 // mast_sleep_on(at, end): sleeps until the 32 bits at `at` aren't 0 or the clock is at `end`, in units of 100 ns; all ones for
 // no end. Without the runtime's lock.
 uint64_t mast_sleep_on(uint64_t at, uint64_t end) {
+    at = bridge_far(at);
     volatile uint32_t *word = (volatile uint32_t *)at;
     while (!*word) {
         if (end == ~0ull) { os_sync_wait_on_address((void *)at, 0, 4, OS_SYNC_WAIT_ON_ADDRESS_NONE); continue; }

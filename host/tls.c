@@ -18,7 +18,13 @@
 #include <Security/Security.h>
 #include "tls.h"
 
+#ifdef MAST_IOS
+// GnuTLS doesn't know where iOS has a 32-bit program's memory.
+#include "host/bridge-parts.h"
+#define P(x) ((void *)(uintptr_t)bridge_far(x))
+#else
 #define P(x) ((void *)(uintptr_t)(x))
+#endif
 #define N(x) ((uint64_t)(uintptr_t)(x))
 
 #define FUNCTIONS(F) F(gnutls_global_init) F(gnutls_init) F(gnutls_deinit) F(gnutls_strerror) F(gnutls_priority_set_direct) \

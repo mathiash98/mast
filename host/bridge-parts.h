@@ -12,6 +12,17 @@
 
 #define FIELD(t, offset) (*(uint64_t *)((t) + (offset)))
 
+// An address of a 32-bit program's as native code reaches it, and back. On the Mac they are the same. iOS has nothing below 4 GB, so
+// there the program's memory lies `mast_ios_low` higher, which is 0 for a 64-bit program.
+#ifdef MAST_IOS
+extern uint64_t mast_ios_low;
+static inline uint64_t bridge_far(uint64_t at) { return at - 0x10000 < 0xFFFF0000 ? at + mast_ios_low : at; }
+static inline uint64_t bridge_near(uint64_t at) { return mast_ios_low && at - mast_ios_low < 0x100000000 ? at - mast_ios_low : at; }
+#else
+static inline uint64_t bridge_far(uint64_t at) { return at; }
+static inline uint64_t bridge_near(uint64_t at) { return at; }
+#endif
+
 // A table from numbers to numbers, whose keys are never 0 and never go.
 typedef struct { uint64_t *at; size_t room, count; } Table;
 uint64_t *table_find(const Table *t, uint64_t key);
@@ -77,6 +88,12 @@ extern int bridge_arm;                      // or an ARM64 program's
 // A 32-bit program's functions need one too, and what comes back may be one.
 uint64_t bridge_door_in(uint64_t function);
 uint64_t bridge_door_out(uint64_t at);
+#elif defined(MAST_IOS)
+// What native code may call for a function of the program's: iOS runs no code but what is signed.
+uint64_t mast_ios_door(uint64_t function);
+#define bridge_door_in(function) mast_ios_door(function)
+#define bridge_door_out(at) bridge_near(at)
+#define DOORED bridge_arm
 #else
 #define bridge_door_in(function) (function)
 #define bridge_door_out(at) (at)
