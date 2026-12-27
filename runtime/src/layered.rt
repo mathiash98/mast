@@ -86,7 +86,8 @@ pub fn UpdateLayeredWindow<S: Sys>(s: &S, h: u64, _to: u64, place: u64, size: u6
     let alphas = flags & ULW_ALPHA != 0 && b >> 24 & 1 != 0;
     if flags & ULW_ALPHA != 0 { poke(l + L_ALPHA, b >> 16 & 0xFF); } else if from != 0 { poke(l + L_ALPHA, 255); }
     if place != 0 || size != 0 {
-        window::set_pos(s, w, 0, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW, false)?;
+        if peek(w + W_THREAD) != s.thread() && peek(w + W_FLAGS) & window::F_FOREIGN == 0 && window::top_level(s, w) { window::set_pos_from_afar(s, w, x, y, cx, cy)?; }
+        else { window::set_pos(s, w, 0, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW, false)?; }
         if window::record(s, h) != w || peek(w + W_LAYERED) == 0 { return Ok(1); }
     }
     if from == 0 { show(s, w, true); return Ok(1); }

@@ -91,6 +91,10 @@ const EV_SCREEN: u64 = 20;
 const EV_POWER: u64 = 21;
 /// A drag over a window, from the host to the window's thread: wParam has its event, see `dispatch`.
 pub const DRAG_MESSAGE: u64 = 0x7FFF0002;
+/// SetWindowPos with SWP_ASYNCWINDOWPOS for a window of another thread: the place and size in 16 bits each, the window it goes after and
+/// the flags.
+const PLACE_MESSAGE: u64 = 0x7FFF0004;
+const SWP_ASYNCWINDOWPOS: u64 = 0x4000;
 
 // A window's record.
 pub const W_HANDLE: u64 = 0;
@@ -1325,7 +1329,8 @@ pub fn serve_sent<S: Sys>(s: &S, q: u64) -> Result<(), Fault> {
         let mark = s.t(crate::own::SCRATCH);
         if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); s.set_t(crate::own::SCRATCH, mark); poke(q + crate::user::Q_SERVING, before); less_busy(w); r?; continue; }
         let voice = peek(m + SM_MESSAGE) == crate::voice::VOICE_MESSAGE;
-        let r = if voice { crate::voice::serve(s, m, w); Ok(1) } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { Ok(0) } else {
+        let r = if voice { crate::voice::serve(s, m, w); Ok(1) } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { Ok(0) }
+        else if peek(m + SM_MESSAGE) == PLACE_MESSAGE { place_now(s, w, peek(m + SM_W), peek(m + SM_L)) } else {
             hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)
         };
         s.set_t(crate::own::SCRATCH, mark);
@@ -2304,6 +2309,31 @@ pub fn set_pos<S: Sys>(s: &S, w: u64, after: u64, x: i64, y: i64, cx: i64, cy: i
     }
     Ok(())
 }
+/// Gives a top-level window its place and size without a word to its thread before: UpdateLayeredWindow by another thread than the
+/// window's, which may be waiting for that very thread. WPF's draws all its windows by one, and its windows' thread waits for it. The
+/// frame stays as wide as it was, and the window hears of its new place and size when it next looks for messages.
+pub fn set_pos_from_afar<S: Sys>(s: &S, w: u64, x: i64, y: i64, cx: i64, cy: i64) -> Result<(), Fault> {
+    let (ox, oy, ow, oh) = (peek(w + W_X) as i64, peek(w + W_Y) as i64, peek(w + W_W) as i64, peek(w + W_H) as i64);
+    let (moved, sized) = (x != ox || y != oy, cx != ow || cy != oh);
+    if !moved && !sized { return Ok(()); }
+    poke(w + W_X, x as u64); poke(w + W_Y, y as u64); poke(w + W_W, cx as u64); poke(w + W_H, cy as u64);
+    poke(w + W_CR, most_i(peek(w + W_CR) as i64 + cx - ow, peek(w + W_CL) as i64) as u64);
+    poke(w + W_CB, most_i(peek(w + W_CB) as i64 + cy - oh, peek(w + W_CT) as i64) as u64);
+    crate::foreign::publish(s, w);
+    gen_bump(s);
+    if sized { resize_surface(s, w); }
+    let slot = peek(w + W_SLOT);
+    if slot != 0 {
+        let t = title_of(s, w);
+        crate::display::cover_first(s, w);
+        s.ui(UI_WINDOW_FRAME, slot, pack32(x, y + t), pack32(cx, most_i(cy - t, 1)), 0, 0, 0);
+    }
+    crate::display::cover(s, w);
+    crate::bridge::windows_changed(s);
+    if sized { send_away(s, w, WM_SIZE, 0, client_size_lparam(w), true)?; }
+    if moved { send_away(s, w, WM_MOVE, 0, pack(x + peek(w + W_CL) as i64, y + peek(w + W_CT) as i64), true)?; }
+    crate::winevents::tell(s, crate::winevents::LOCATION, handle(w), 0, 0)
+}
 /// The window's rectangle in its parent's client coordinates; a top-level window's on the screen.
 pub fn rect_in_parent(w: u64) -> Rect {
     let (x, y, ww, wh) = (peek(w + W_X) as i64, peek(w + W_Y) as i64, peek(w + W_W) as i64, peek(w + W_H) as i64);
@@ -2324,10 +2354,25 @@ fn reorder<S: Sys>(s: &S, w: u64, after: u64) {
     unlink(w);
     link_after(o, w);
 }
+/// What PLACE_MESSAGE asks for, in the window's thread.
+fn place_now<S: Sys>(s: &S, w: u64, place: u64, how: u64) -> Answer {
+    let part = |n: u64| (place >> 16 * n) as u16 as i16 as i64 as u64;
+    // HWND_TOPMOST and HWND_NOTOPMOST are negative.
+    let after = if how & 0xFFFFFFFF >= 0xFFFFFFFE { signed32(how) as i64 as u64 } else { how & 0xFFFFFFFF };
+    SetWindowPos(s, handle(w), after, part(0), part(1), part(2), part(3), how >> 32)
+}
 pub fn SetWindowPos<S: Sys>(s: &S, h: u64, after: u64, x: u64, y: u64, cx: u64, cy: u64, flags: u64) -> Answer {
     let w = any(s, h);
     if w == 0 { return crate::k_base::fail(s, 1400); }
     if crate::foreign::is(w) { return crate::foreign::set_pos(s, w, after, x, y, cx, cy, flags); }
+    if flags & SWP_ASYNCWINDOWPOS != 0 && peek(w + W_THREAD) != s.thread() {
+        // Its thread does it when it next looks for messages. Numbers that don't fit in the message are as good as none on a screen.
+        let small = |v: u64| signed32(v) as i64 == signed32(v) as i16 as i64;
+        if small(x) && small(y) && small(cx) && small(cy) {
+            send_away(s, w, PLACE_MESSAGE, pack(signed32(x) as i64, signed32(y) as i64) | pack(signed32(cx) as i64, signed32(cy) as i64) << 32, after & 0xFFFFFFFF | (flags & 0xBFFF) << 32, true)?;
+            return Ok(1);
+        }
+    }
     set_pos(s, w, after, signed32(x) as i64, signed32(y) as i64, signed32(cx) as i64, signed32(cy) as i64, flags, false)?;
     if flags & SWP_NOACTIVATE == 0 && top_level(s, w) && peek(w + W_STYLE) & WS_VISIBLE != 0 && flags & SWP_SHOWWINDOW != 0 { activate_shown(s, w)?; }
     Ok(1)

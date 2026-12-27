@@ -776,6 +776,10 @@ monitor's, also for one thread or window (`look.rt`, `k_actctx.rt`). `tests/gui/
 
 `tests/gui/drawing.sh` checks these in both widths, and looks at the shaped windows as the Mac shows them.
 
+A thread that draws another one's layered window with `UpdateLayeredWindow` doesn't wait for it: WPF draws the menus, tips and lists of
+all its windows by one thread, which the windows' thread waits for. The window gets `WM_SIZE` and `WM_MOVE` when it next looks for
+messages. `SetWindowPos` with `SWP_ASYNCWINDOWPOS` is done then too. `tests/gui/afar.c`.
+
 > [!NOTE]
 > **Still open**: an added font is seen only by the process that added it, also without `FR_PRIVATE`; a font is listed once, not once for each
 > character set; there is no kerning; of `ETO_PDY` only the steps along the line are used; a metafile that is recorded is still one
