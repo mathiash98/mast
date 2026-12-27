@@ -103,7 +103,7 @@ they are. What is new is in `host/intel/`. Files that both share have a few part
 | | Main build | This one |
 | --- | --- | --- |
 | The program's code | Translated by Mast | Runs as it is, under Rosetta |
-| Into the runtime | From translated code | The stub jumps through a page behind `KUSER_SHARED_DATA`. ntdll's system calls have Windows' own bytes, whose `syscall` comes as a signal and takes about 12 µs |
+| Into the runtime | From translated code | The stub jumps through a page behind `KUSER_SHARED_DATA`. ntdll's system calls have Windows' own bytes, whose `syscall` comes as a signal and takes some 20 µs, and more in several threads |
 | The TEB, 64 bits | One load from the thread's records | gs, see below |
 | 32-bit code | Translated | Runs behind a descriptor for flat 32-bit code. fs has one for each thread's TEB, and a far call leads out |
 | Memory protection | The translator checks each access | The Mac's own pages, which have 4 KB here, and its signals |
@@ -136,11 +136,14 @@ address and then reads the bounds by gs sees the old ones until its next call. F
 `choices.conf`, or `MAST_INTEL_GS=own` in the environment.
 
 The way back into the program is a jump, to where the call goes on, which `SYSCALL` leaves in rcx. `IRETQ`, which can restore everything at once, is
-only for what isn't a plain return: a callback, an exception, a step, 32-bit code. **Under Rosetta threads wait for each other at it**: 8 ns
+only for an exception, a step and 32-bit code. Where a callback begins is written below its stack pointer, where Windows lets nobody keep
+anything, and a jump reads it from there. **Under Rosetta threads wait for each other at it**: 8 ns
 in one thread, 51 in each of two, 111 in each of four. In Deadlock, which calls from a dozen threads, the main thread spent three
 quarters of its time there.
 
-A function of a bridge's, such as a method of Direct3D, is called without the runtime's lock, as in the main build. By default, in each of so many threads:
+A function of a bridge's, such as a method of Direct3D, is called without the runtime's lock, as in the main build, and so are the C runtime's
+functions of mathematics. 32-bit programs' calls don't take the lock either, but threads still wait for each other on the way back into 32-bit
+code: no other instruction that goes there is faster than `IRETQ`. By default, in each of so many threads:
 
 | | 1 | 2 | 4 |
 | --- | --- | --- | --- |
@@ -157,7 +160,12 @@ A function of a bridge's, such as a method of Direct3D, is called without the ru
 - **Two signals at once**, a fault of the program's and the one that stops the thread, come one after the other: the second one finds the thread on its way out. A fault's
   instruction runs again, a system call or a breakpoint is what the thread stops for.
 
-`tests/threads/meet.c` has all three.
+- **The registers of x87 come by their numbers**, and not from the top of the stack on as `FXSAVE` has them.
+
+`tests/threads/meet.c` has all four.
+
+`KUSER_SHARED_DATA` has clocks that somebody has to move. A thread does it for a second after the first read, and then the page can't be read
+until the next one asks, by a fault. So a program that sleeps doesn't wake the Mac. `tests/intel/clock.c` looks at it.
 
 ## What a call costs
 
