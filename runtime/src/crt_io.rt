@@ -12,6 +12,7 @@ use crate::format;
 use crate::k_base::narrow_in;
 use crate::k_files;
 use crate::object::{self, FILE};
+use crate::process::guest_keep;
 use crate::own::{Buffer, Wide, copy, give_back, keep, scratch};
 use crate::rtl::{last_error, set_last_error};
 use crate::state::*;
@@ -751,13 +752,114 @@ pub const OLD: u64 = 0x100;
 /// The same for their wide functions, whose %s is wide.
 pub const OLD_WIDE: u64 = OLD | 4;
 
+/// Mast's own too, for the functions with `_p`: a format may say which argument it means, as in `%2$s`.
+pub const PLACES: u64 = 0x200;
+/// How many arguments such a format can have.
+const MOST_PLACES: u64 = 128;
+
+/// The place that a format says at `i`, `2$` for one, which moves behind it.
+fn said_place(f: Wide, i: &mut u64) -> Option<u64> {
+    let (n, used) = text::number(f.from(*i), 10);
+    if used == 0 || f.get(*i + used) != 36 { return None; }
+    *i += used + 1;
+    Some(n)
+}
+/// A format with places as one without, and a list of its arguments in the order in which it takes them, in the guest's memory
+/// as every list. The list is 0 for a format that has no places, and `None` is for one that is wrong: some without a place, or
+/// an argument that nothing uses, as its size isn't known then.
+/// https://learn.microsoft.com/en-us/cpp/c-runtime-library/printf-p-positional-parameters
+fn placed<S: Sys>(s: &S, f: Wide, list: u64) -> Result<Option<(Wide, u64)>, Fault> {
+    let thin = format::thin(s, list);
+    // For each argument the size of its slot, and in the order of the format which one it takes.
+    let sizes = scratch(s, 8 * MOST_PLACES);
+    let taken = scratch(s, 8 * f.count + 8);
+    let (mut used, mut highest, mut plain) = (0u64, 0u64, false);
+    let mut i = 0u64;
+    while i < MOST_PLACES { poke(sizes + 8 * i, 0); i += 1; }
+    let mut b = Buffer::new(s);
+    let mut take = |n: u64, size: u64| -> bool {
+        if n == 0 || n > MOST_PLACES { return false; }
+        let at = sizes + 8 * (n - 1);
+        if peek(at) != 0 && peek(at) != size { return false; }
+        poke(at, size);
+        poke(taken + 8 * used, n - 1);
+        used += 1;
+        if n > highest { highest = n; }
+        true
+    };
+    let small = if thin { 4 } else { 8 };
+    let mut i = 0u64;
+    while i < f.count {
+        let c = f.get(i);
+        b.unit(c);
+        i += 1;
+        if c != 37 { continue; }
+        if f.get(i) == 37 { b.unit(37); i += 1; continue; }
+        let Some(which) = said_place(f, &mut i) else { plain = true; continue; };
+        // Flags, width and precision.
+        let mut long = false;
+        loop {
+            let c = f.get(i);
+            match c {
+                42 => { b.unit(c); i += 1; let Some(n) = said_place(f, &mut i) else { return Ok(None); }; if !take(n, small) { return Ok(None); } }
+                32 | 35 | 43 | 45 | 46 | 48..=57 => { b.unit(c); i += 1; }
+                _ => break,
+            }
+        }
+        // The argument's length, and the letter.
+        loop {
+            let c = f.get(i);
+            match c {
+                104 | 119 | 84 | 122 | 116 | 76 => {}
+                106 => long = true,
+                108 => if f.get(i + 1) == 108 { long = true; },
+                73 => {
+                    let size = if f.get(i + 1) == 54 && f.get(i + 2) == 52 { 64 } else if f.get(i + 1) == 51 && f.get(i + 2) == 50 { 32 } else { 0 };
+                    if size != 0 { b.unit(c); b.unit(f.get(i + 1)); i += 2; }
+                    if size == 64 { long = true; }
+                }
+                _ => break,
+            }
+            b.unit(f.get(i));
+            i += 1;
+        }
+        let real = match f.get(i) { 97 | 65 | 101..=103 | 69..=71 => true, _ => false };
+        if !take(which, if long || real { 8 } else { small }) { return Ok(None); }
+    }
+    let w = b.done();
+    if used == 0 { return Ok(Some((f, 0))); }
+    if plain { return Ok(None); }
+    // Where each argument is, in the place of its size.
+    let (mut at, mut i) = (list, 0u64);
+    while i < highest {
+        let size = peek(sizes + 8 * i);
+        if size == 0 { return Ok(None); }
+        poke(sizes + 8 * i, at << 4 | size);
+        at += size;
+        i += 1;
+    }
+    let to = guest_keep(s, 8 * used);
+    if to == 0 { return Ok(None); }
+    let (mut at, mut i) = (to, 0u64);
+    while i < used {
+        let v = peek(sizes + 8 * peek(taken + 8 * i));
+        let (from, size) = (v >> 4, v & 15);
+        if size == 8 { s.w64(at, s.r64(from)?)?; } else { s.w32(at, s.r32(from)?)?; }
+        at += size;
+        i += 1;
+    }
+    Ok(Some((w, to)))
+}
 /// The text that a format and its arguments make, in 16-bit units, which are bytes for the narrow functions.
 fn formatted<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Result<Option<Wide>, Fault> {
     if f == 0 { invalid(s, EINVAL, 0)?; return Ok(None); }
     let w = if unit == 2 { s.wide(f)? } else { bytes_wide(s, f)? };
     let flags = if unit == 1 { format::NARROW_STRINGS } else if options & 4 != 0 { 0 } else { format::STANDARD };
     let flags = if options & OLD == 0 { flags } else { flags | format::OLD_NUMBERS | if c(s, crt::OUTPUT_FORMAT) & 1 != 0 { format::SHORT_EXPONENTS } else { 0 } };
-    let r = format::print(s, w, list, flags, page(s))?;
+    let (w, own) = if options & PLACES == 0 { (w, 0) } else { match placed(s, w, list)? { Some(v) => v, None => { invalid(s, EINVAL, 0)?; return Ok(None); } } };
+    let r = format::print(s, w, if own == 0 { list } else { own }, flags, page(s));
+    crt::guest_free(s, own);
+    let r = r?;
     if r == None { invalid(s, EINVAL, 0)?; }
     Ok(r)
 }
@@ -1304,10 +1406,10 @@ fn to_console<S: Sys>(s: &S, from: u64, n: u64, narrow: bool) -> Result<bool, Fa
 }
 pub fn __conio_common_vcprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
 pub fn __conio_common_vcprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
-pub fn __conio_common_vcprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 1) }
+pub fn __conio_common_vcprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o | PLACES, f, list, 1) }
 pub fn __conio_common_vcwprintf<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
 pub fn __conio_common_vcwprintf_s<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
-pub fn __conio_common_vcwprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o, f, list, 2) }
+pub fn __conio_common_vcwprintf_p<S: Sys>(s: &S, o: u64, f: u64, _l: u64, list: u64) -> Answer { print_console(s, o | PLACES, f, list, 2) }
 /// _cprintf's: a format's text at the console.
 pub fn print_console<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Answer {
     let Some(w) = formatted(s, options, f, list, unit)? else { return Ok(END); };

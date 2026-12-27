@@ -637,6 +637,8 @@ _fdsign i32(f32) implemented
 _chgsign f64(f64) implemented
 _chgsignf f32(f32) implemented
 __fpe_flt_rounds i32() implemented
+_set_FMA3_enable i32(i32) implemented https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-fma3-enable-set-fma3-enable
+_get_FMA3_enable i32() implemented https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-fma3-enable-set-fma3-enable
 # What 64-bit programs of newer compilers and .NET's own runtime call for these; 32-bit ones have them in SSE2's registers, see `narrow`.
 __libm_sse2_acos f64(f64) host:acos partial https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions
 __libm_sse2_asin f64(f64) host:asin partial https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions

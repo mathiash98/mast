@@ -2187,6 +2187,8 @@ mast_crt_math__fdsign runtime::api::crt_math__fdsign ii>i
 mast_crt_math__chgsign runtime::api::crt_math__chgsign ii>i
 mast_crt_math__chgsignf runtime::api::crt_math__chgsignf ii>i
 mast_crt_math___fpe_flt_rounds runtime::api::crt_math___fpe_flt_rounds i>i
+mast_crt_math__set_FMA3_enable runtime::api::crt_math__set_FMA3_enable ii>i
+mast_crt_math__get_FMA3_enable runtime::api::crt_math__get_FMA3_enable i>i
 mast_crt_time__localtime64 runtime::api::crt_time__localtime64 ii>i
 mast_crt_time__localtime32 runtime::api::crt_time__localtime32 ii>i
 mast_crt_time__gmtime64 runtime::api::crt_time__gmtime64 ii>i

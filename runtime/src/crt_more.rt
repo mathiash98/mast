@@ -230,12 +230,11 @@ pub fn _dpcomp<S: Sys>(_s: &S, x: u64, y: u64) -> Answer { Ok(order(f64::from_bi
 pub fn _fdpcomp<S: Sys>(_s: &S, x: u64, y: u64) -> Answer { Ok(order(f32::from_bits((x & 0xFFFFFFFF) as u32) as f64, f32::from_bits((y & 0xFFFFFFFF) as u32) as f64)) }
 fn order(x: f64, y: f64) -> u64 { if x < y { 1 } else if x == y { 2 } else if x > y { 4 } else { 0 } }
 
-// Printing with positions, as in `%2$s`. Partial: arguments are taken in their order, which is what a format without
-// positions asks.
-pub fn __stdio_common_vsprintf_p<S: Sys>(s: &S, o: u64, to: u64, room: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vsprintf_s(s, o, to, room, f, l, list) }
-pub fn __stdio_common_vswprintf_p<S: Sys>(s: &S, o: u64, to: u64, room: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vswprintf_s(s, o, to, room, f, l, list) }
-pub fn __stdio_common_vfprintf_p<S: Sys>(s: &S, o: u64, at: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vfprintf(s, o, at, f, l, list) }
-pub fn __stdio_common_vfwprintf_p<S: Sys>(s: &S, o: u64, at: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vfwprintf(s, o, at, f, l, list) }
+// Printing with positions, as in `%2$s`.
+pub fn __stdio_common_vsprintf_p<S: Sys>(s: &S, o: u64, to: u64, room: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vsprintf_s(s, o | crt_io::PLACES, to, room, f, l, list) }
+pub fn __stdio_common_vswprintf_p<S: Sys>(s: &S, o: u64, to: u64, room: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vswprintf_s(s, o | crt_io::PLACES, to, room, f, l, list) }
+pub fn __stdio_common_vfprintf_p<S: Sys>(s: &S, o: u64, at: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vfprintf(s, o | crt_io::PLACES, at, f, l, list) }
+pub fn __stdio_common_vfwprintf_p<S: Sys>(s: &S, o: u64, at: u64, f: u64, l: u64, list: u64) -> Answer { crt_io::__stdio_common_vfwprintf(s, o | crt_io::PLACES, at, f, l, list) }
 
 // Files.
 

@@ -2161,6 +2161,8 @@ pub fn crt_math__fdsign(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let
 pub fn crt_math__chgsign(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_math::_chgsign(&s, a0); finish(&s, m, r) }
 pub fn crt_math__chgsignf(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_math::_chgsignf(&s, a0); finish(&s, m, r) }
 pub fn crt_math___fpe_flt_rounds(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_math::__fpe_flt_rounds(&s); finish(&s, m, r) }
+pub fn crt_math__set_FMA3_enable(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_math::_set_FMA3_enable(&s, a0); finish(&s, m, r) }
+pub fn crt_math__get_FMA3_enable(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_math::_get_FMA3_enable(&s); finish(&s, m, r) }
 pub fn crt_time__localtime64(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_time::_localtime64(&s, a0); finish(&s, m, r) }
 pub fn crt_time__localtime32(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_time::_localtime32(&s, a0); finish(&s, m, r) }
 pub fn crt_time__gmtime64(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_time::_gmtime64(&s, a0); finish(&s, m, r) }

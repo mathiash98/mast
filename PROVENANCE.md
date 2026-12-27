@@ -52,8 +52,8 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**X**](docs/provenance/x.md) | 1 | 0 | 0 | 1 | 0 | 0 |
 | [**Y**](docs/provenance/y.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Z**](docs/provenance/z.md) | 1 | 0 | 1 | 0 | 0 | 0 |
-| [**Other**](docs/provenance/other.md) | 851 | 1 | 499 | 351 | 0 | 96 |
-| **All** | **10,992** | **14** | **6,881** | **1,960** | **2,137** | **573** |
+| [**Other**](docs/provenance/other.md) | 853 | 1 | 501 | 351 | 0 | 96 |
+| **All** | **10,994** | **14** | **6,883** | **1,960** | **2,137** | **573** |
 
 <!-- rows end -->
 

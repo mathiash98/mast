@@ -194,6 +194,7 @@ static void old(void) {
     GET(int, _snprintf_l, char *, size_t, const char *, void *, ...);
     GET(int, _snprintf_s_l, char *, size_t, size_t, const char *, void *, ...);
     GET(int, _sprintf_p, char *, size_t, const char *, ...);
+    GET(int, _swprintf_p, wchar_t *, size_t, const wchar_t *, ...);
     GET(int, _sprintf_s_l, char *, size_t, const char *, void *, ...);
     GET(int, _scprintf_l, const char *, void *, ...);
     GET(int, _swprintf_c, wchar_t *, size_t, const wchar_t *, ...);
@@ -216,6 +217,16 @@ static void old(void) {
     long long q;
     CHECK(_snprintf_c(b, 4, "%d", 12345) == -1 && !strcmp(b, "123") && _snprintf_l(b, 60, "%d %s", 0, 1, "l") == 3 && !strcmp(b, "1 l"));
     CHECK(_snprintf_s_l(b, 4, (size_t)-1, "%s", 0, "abcdef") == -1 && !strcmp(b, "abc") && _sprintf_p(b, 60, "%I64d", 5000000000ll) == 10);
+#if defined _WIN64
+    // Games of 2013 and 2014 call it as they start.
+    if (!strcmp(RUNTIME, "msvcr120.dll")) { int (__cdecl *fma)(int) = (void *)GetProcAddress(m, "_set_FMA3_enable"); CHECK(fma && fma(0) == 0); }
+#endif
+    // Arguments by their places, which translated texts are written with.
+    CHECK(_sprintf_p(b, 60, "%2$d %1$d", 11, 22) == 5 && !strcmp(b, "22 11"));
+    CHECK(_sprintf_p(b, 60, "%1$d times %1$d is %2$I64d 100%%", 10, 100ll) == 23 && !strcmp(b, "10 times 10 is 100 100%"));
+    CHECK(_sprintf_p(b, 60, "%3$*5$f %2$.*4$f %1$*4$.*5$f", 0.1, 2.22, 333.3333, 2, 3) == 21 && !strcmp(b, "333.333300 2.22 0.100"));
+    CHECK(_sprintf_p(b, 60, "%3$s|%2$-5.1f|%1$#x", 255, 2.5, "text") == 15 && !strcmp(b, "text|2.5  |0xff"));
+    CHECK(_swprintf_p(w, 60, L"%2$s %1$s", L"November", L"10") == 11 && !wcscmp(w, L"10 November"));
     CHECK(_sprintf_s_l(b, 60, "%s%d", 0, "s", 2) == 2 && _scprintf_l("%d", 0, 1234) == 4);
     CHECK(_swprintf_c(w, 60, L"%s", L"wide") == 4 && _swprintf_s_l(w, 60, L"%s%d", 0, L"w", 9) == 2 && !wcscmp(w, L"w9"));
     CHECK(_snwprintf_s(w, 4, (size_t)-1, L"%d", 12345) == -1 && !wcscmp(w, L"123") && swprintf(w, L"%s-%I64d", L"x", 7ll) == 3 && !wcscmp(w, L"x-7"));
