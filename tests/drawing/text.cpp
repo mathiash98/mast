@@ -647,6 +647,63 @@ static void analyzer() {
     GONE(face); GONE(a); GONE(f);
 }
 
+// A program's own choice of fonts: Courier New, twice as large, for digits; what the system chooses for the rest, or no answer.
+struct Chooser : Own<IDWriteFontFallback> {
+    IDWriteFontFallback *system; IDWriteFont *digits; HRESULT answer = S_OK; bool none = false; int calls = 0; std::wstring seen, before, locale, family;
+    HRESULT STDMETHODCALLTYPE MapCharacters(IDWriteTextAnalysisSource *source, UINT32 at, UINT32 length, IDWriteFontCollection *base, const wchar_t *name, DWRITE_FONT_WEIGHT w, DWRITE_FONT_STYLE s,
+                                            DWRITE_FONT_STRETCH stretch, UINT32 *mapped, IDWriteFont **font, FLOAT *scale) override {
+        calls++;
+        const WCHAR *t = nullptr, *b = nullptr, *l = nullptr; UINT32 n = 0, m = 0, k = 0;
+        IS(source->GetTextAtPosition(at, &t, &n), S_OK); IS(source->GetTextBeforePosition(at, &b, &m), S_OK); IS(source->GetLocaleName(at, &k, &l), S_OK);
+        CHECK(t && n >= length && m == at && !b == !at && k >= length && l);
+        CHECK(source->GetParagraphReadingDirection() == DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+        if (!t || !l) return E_FAIL;
+        seen.assign(t, length); before.assign(b ? b : L"", m); locale = l; family = name ? name : L"";
+        if (answer < 0) return answer;
+        UINT32 i = 0;
+        bool digit = iswdigit(t[0]);
+        while (i < length && !!iswdigit(t[i]) == digit) i++;
+        if (!digit) return system->MapCharacters(source, at, i, base, name, w, s, stretch, mapped, font, scale);
+        *mapped = i; *scale = none ? 1.f : 2.f; *font = none ? nullptr : digits;
+        if (*font) (*font)->AddRef();
+        return S_OK;
+    }
+};
+static void chooser() {
+    IDWriteFactory *f = factory();
+    IDWriteFactory2 *f2 = newer<IDWriteFactory2>(f);
+    Chooser *c = new Chooser;
+    OK(f2->GetSystemFontFallback(&c->system));
+    IDWriteFontCollection *all; IDWriteFontFamily *family; UINT32 index; BOOL there;
+    OK(f->GetSystemFontCollection(&all));
+    OK(all->FindFamilyName(L"Courier New", &index, &there));
+    CHECK(there);
+    OK(all->GetFontFamily(index, &family));
+    OK(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &c->digits));
+    IDWriteTextFormat *format;
+    OK(f->CreateTextFormat(L"Arial", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20, L"de-de", &format));
+    // By the layout's own choice; by the program's; by one that fails, and one that has no font: as without it.
+    for (int k = 0; k < 4; k++) {
+        IDWriteTextLayout *l; DWRITE_CLUSTER_METRICS m[8]; UINT32 n = 0;
+        OK(f->CreateTextLayout(L"ii12ii", 6, format, 1000, 100, &l));
+        IDWriteTextLayout2 *l2;
+        OK(l->QueryInterface(IID_PPV_ARGS(&l2)));
+        c->calls = 0; c->answer = k == 2 ? E_FAIL : S_OK; c->none = k == 3;
+        if (k) OK(l2->SetFontFallback(c));
+        OK(l->GetClusterMetrics(m, 8, &n));
+        IS(n, 6u);
+        NEAR(m[0].width, 20 * 455 / 2048.0, 0.05);
+        NEAR(m[2].width, k == 1 ? 40 * 1229 / 2048.0 : 20 * 1139 / 2048.0, 0.05);
+        NEAR(m[5].width, 20 * 455 / 2048.0, 0.05);
+        CHECK(!k == !c->calls);
+        if (k == 1) CHECK(c->seen == L"ii" && c->before == L"ii12" && c->locale == L"de-de" && c->family == L"Arial");
+        l2->Release(); l->Release();
+    }
+    c->digits->Release(); c->system->Release(); c->Release();
+    family->Release(); all->Release(); format->Release(); f2->Release();
+    GONE(f);
+}
+
 static void pixels() {
     IDWriteFactory *f = factory();
     IDWriteFontFace *face = face_of(f, L"Arial");
@@ -759,6 +816,6 @@ static void pixels() {
 }
 
 int main(int argc, char **argv) {
-    static const Named list[] = { { "collection", collection }, { "faces", faces }, { "layouts", layouts }, { "analyzer", analyzer }, { "pixels", pixels } };
+    static const Named list[] = { { "collection", collection }, { "faces", faces }, { "layouts", layouts }, { "analyzer", analyzer }, { "chooser", chooser }, { "pixels", pixels } };
     return run_named(list, argc, argv);
 }
