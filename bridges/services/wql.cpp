@@ -17,7 +17,7 @@ const Class *find_class(const std::u16string &space, const std::u16string &name)
     for (auto &c : classes()) if (c.space == space && !name.empty() && same(c.super, name)) return &c;
     return nullptr;
 }
-bool space_known(const std::u16string &s) { return s == u"root" || s == u"root\\cimv2" || s == u"root\\default" || s == u"root\\wmi" || s == u"root\\securitycenter" || s == u"root\\securitycenter2"; }
+bool space_known(const std::u16string &s) { return s == u"root" || s == u"root\\cimv2" || s == u"root\\default" || s == u"root\\wmi" || s == u"root\\securitycenter" || s == u"root\\securitycenter2" || s == u"root\\microsoft" || s == u"root\\microsoft\\windows" || s == u"root\\microsoft\\windows\\storage"; }
 HRESULT connect(const std::u16string &given, std::u16string &space) {
     std::u16string s = lower(given);
     for (auto &c : s) if (c == '/') c = '\\';

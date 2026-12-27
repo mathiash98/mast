@@ -254,7 +254,7 @@ static void desktop_monitor(std::vector<Row> &rows) {
 }
 
 // The one disk, as \\.\PhysicalDrive0 tells of itself. A number that isn't known is 0.
-struct Disk { bool there = false, sized = false; std::u16string model, serial, firmware; uint64_t cylinders = 0, tracks = 0, sectors = 0, bytes = 0, size = 0; };
+struct Disk { bool there = false, sized = false, solid = false; uint32_t bus = 0, physical = 0; std::u16string model, serial, firmware; uint64_t cylinders = 0, tracks = 0, sectors = 0, bytes = 0, size = 0; };
 static Disk disk() {
     Disk r;
     HANDLE h = program<HANDLE>("kernel32.dll", "CreateFileW", mbi::wide{ u"\\\\.\\PhysicalDrive0" }, DWORD(0), DWORD(3), static_cast<void *>(nullptr), DWORD(3), DWORD(0), HANDLE{ 0 });
@@ -268,6 +268,13 @@ static Disk disk() {
     Block query(12), d(1024), none(8), g(256);
     bool described = ask(0x2D1400, query, 12, d);
     r.sized = ask(0x700A0, none, 0, g);
+    // DEVICE_SEEK_PENALTY_DESCRIPTOR and STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR, for whether it is an SSD and its real sectors.
+    Block seek(12), sectors(28);
+    query.put<uint32_t>(0, 7);
+    r.solid = ask(0x2D1400, query, 12, seek) && !seek.at[8];
+    query.put<uint32_t>(0, 6);
+    if (ask(0x2D1400, query, 12, sectors)) r.physical = sectors.get<uint32_t>(20);
+    if (described) r.bus = d.get<uint32_t>(28);
     program<BOOL>("kernel32.dll", "CloseHandle", h);
     auto text = [&](size_t at) { uint32_t p = d.get<uint32_t>(at); std::string t; while (described && p && p < d.size && d.at[p]) t += char(d.at[p++]); while (!t.empty() && t.back() == ' ') t.pop_back(); size_t s = t.find_first_not_of(' '); return widen(s == t.npos ? "" : t.substr(s)); };
     std::u16string vendor = text(12);
@@ -276,7 +283,7 @@ static Disk disk() {
     return r;
 }
 static void disk_drive(std::vector<Row> &rows) {
-    auto [there, sized, model, serial, firmware, cylinders, tracks, sectors, bytes, size] = disk();
+    auto [there, sized, solid, bus, physical, model, serial, firmware, cylinders, tracks, sectors, bytes, size] = disk();
     if (!there) return;
     rows.push_back({
         { u"DeviceID", u"\\\\.\\PHYSICALDRIVE0" }, { u"Name", u"\\\\.\\PHYSICALDRIVE0" }, { u"Caption", model }, { u"Model", model }, { u"Description", u"Disk drive" }, { u"Index", 0 }, { u"InterfaceType", u"SCSI" }, { u"MediaType", u"Fixed hard disk media" },
@@ -301,6 +308,17 @@ static void disk_partition(std::vector<Row> &rows) {
 static void physical_media(std::vector<Row> &rows) {
     Disk d = disk();
     if (d.there) rows.push_back({ { u"Tag", u"\\\\.\\PHYSICALDRIVE0" }, { u"SerialNumber", d.serial.empty() ? Value() : Value(d.serial) } });
+}
+// The same disk as the storage namespace has it, which says whether it is an SSD: MediaType 4, or 0 where that isn't known.
+static void storage_disk(std::vector<Row> &rows) {
+    Disk d = disk();
+    if (!d.there) return;
+    std::u16string id = u"{" + d.serial + u"}:PD:0";
+    rows.push_back({
+        { u"ObjectId", id }, { u"UniqueId", d.serial }, { u"UniqueIdFormat", 0 }, { u"DeviceId", u"0" }, { u"FriendlyName", d.model }, { u"Model", d.model }, { u"SerialNumber", d.serial }, { u"FirmwareVersion", d.firmware },
+        { u"MediaType", d.solid ? 4 : 0 }, { u"BusType", d.bus }, { u"SpindleSpeed", d.solid ? 0u : 0xFFFFFFFFu }, { u"HealthStatus", 0 }, { u"OperationalStatus", std::vector<Value>{ 2 } }, { u"Usage", 1 }, { u"CanPool", false }, { u"IsPartial", false },
+        { u"Size", d.sized ? Value(d.size) : Value() }, { u"AllocatedSize", d.sized ? Value(d.size) : Value() }, { u"LogicalSectorSize", d.sized ? Value(d.bytes) : Value() }, { u"PhysicalSectorSize", d.physical ? Value(d.physical) : Value() },
+    });
 }
 static void logical_disk(std::vector<Row> &rows) {
     DWORD drives = program<DWORD>("kernel32.dll", "GetLogicalDrives");
@@ -563,7 +581,7 @@ const std::vector<Class> &classes() {
 #define CIM "Caption:s Description:s InstallDate:d Name:s Status:s "
 #define DEVICE CIM "Availability:u2 ConfigManagerErrorCode:u4 ConfigManagerUserConfig:b CreationClassName:s *DeviceID:s ErrorCleared:b ErrorDescription:s LastErrorCode:u4 PNPDeviceID:s PowerManagementCapabilities:u2[] PowerManagementSupported:b StatusInfo:u2 " \
     "SystemCreationClassName:s SystemName:s "
-    static const std::u16string cim = u"root\\cimv2", centre = u"root\\securitycenter2", old_centre = u"root\\securitycenter";
+    static const std::u16string cim = u"root\\cimv2", centre = u"root\\securitycenter2", old_centre = u"root\\securitycenter", storage = u"root\\microsoft\\windows\\storage";
     static const std::vector<Class> all = {
         { u"Win32_OperatingSystem", u"CIM_OperatingSystem", cim, properties("BootDevice:s BuildNumber:s BuildType:s Caption:s CodeSet:s CountryCode:s CreationClassName:s CSCreationClassName:s CSDVersion:s CSName:s CurrentTimeZone:i2 "
             "DataExecutionPrevention_32BitApplications:b DataExecutionPrevention_Available:b DataExecutionPrevention_Drivers:b DataExecutionPrevention_SupportPolicy:u1 Debug:b Description:s Distributed:b EncryptionLevel:u4 ForegroundApplicationBoost:u1 "
@@ -623,6 +641,9 @@ const std::vector<Class> &classes() {
         { u"Win32_DesktopMonitor", u"CIM_DesktopMonitor", cim, properties(DEVICE "Bandwidth:u4 DisplayType:u2 IsLocked:b MonitorManufacturer:s MonitorType:s PixelsPerXLogicalInch:u4 PixelsPerYLogicalInch:u4 ScreenHeight:u4 ScreenWidth:u4"), desktop_monitor, {} },
         { u"Win32_TimeZone", u"CIM_Setting", cim, properties("Bias:i4 Caption:s DaylightBias:i4 DaylightDay:u4 DaylightDayOfWeek:u1 DaylightHour:u4 DaylightMillisecond:u4 DaylightMinute:u4 DaylightMonth:u4 DaylightName:s DaylightSecond:u4 DaylightYear:u4 "
             "Description:s SettingID:s StandardBias:u4 StandardDay:u4 StandardDayOfWeek:u1 StandardHour:u4 StandardMillisecond:u4 StandardMinute:u4 StandardMonth:u4 *StandardName:s StandardSecond:u4 StandardYear:u4"), time_zone, {} },
+        { u"MSFT_PhysicalDisk", u"MSFT_StorageFaultDomain", storage, properties("AllocatedSize:u8 BusType:u2 CannotPoolReason:u2[] CanPool:b Description:s DeviceId:s EnclosureNumber:u2 FirmwareVersion:s FriendlyName:s HealthStatus:u2 IsIndicationEnabled:b "
+            "IsPartial:b IsPowerProtected:b IsWriteCacheEnabled:b LogicalSectorSize:u8 Manufacturer:s MediaType:u2 Model:s *ObjectId:s OperationalDetails:s[] OperationalStatus:u2[] OtherCannotPoolReasonDescription:s PartNumber:s PassThroughClass:s PassThroughIds:s PassThroughNamespace:s "
+            "PassThroughServer:s PhysicalLocation:s PhysicalSectorSize:u8 SerialNumber:s Size:u8 SlotNumber:u2 SoftwareVersion:s SpindleSpeed:u4 SupportedUsages:u2[] UniqueId:s UniqueIdFormat:u2 Usage:u2 VirtualDiskFootprint:u2"), storage_disk, {} },
         // Those that have no instances here.
         { u"Win32_QuickFixEngineering", u"CIM_LogicalElement", cim, properties(CIM "CSName:s FixComments:s *HotFixID:s InstalledBy:s InstalledOn:s *ServicePackInEffect:s"), nullptr, {} },
         { u"Win32_ProcessStartup", u"Win32_MethodParameterClass", cim, properties("CreateFlags:u4 EnvironmentVariables:s[] ErrorMode:u2 FillAttribute:u4 PriorityClass:u4 ShowWindow:u2 Title:s WinstationDesktop:s X:u4 XCountChars:u4 XSize:u4 Y:u4 YCountChars:u4 "

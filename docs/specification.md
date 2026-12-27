@@ -966,7 +966,8 @@ AddWorkItem, EditWorkItem or Load.
 **WMI** (`wbem.cpp`, `wql.cpp`, `wmidata.cpp`, `wbemdisp.cpp`): queries, enumerations and objects by path, also asynchronous,
 for the classes that games and launchers ask for: the system, its processors, memory, graphics, disks, networks, sound,
 services and processes, of which Win32_Process can Create and Terminate. The values come from Mast's own functions, so they agree with
-what a program finds without WMI, and serial numbers are the container's, not the Mac's. AntiVirusProduct, Win32_Battery and
+what a program finds without WMI, and serial numbers are the container's, not the Mac's. `MSFT_PhysicalDisk` in
+`root\Microsoft\Windows\Storage` says that the disk is an SSD. AntiVirusProduct, Win32_Battery and
 Win32_QuickFixEngineering are empty. `winmgmts:` and SWbemLocator work for scripts, by name only. A process's command line is told
 only to itself.
 

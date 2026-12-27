@@ -371,6 +371,21 @@ static void without_waiting() {
 static void more(IWbemLocator *l) {
     IWbemServices *s = nullptr, *none = nullptr;
     if (ok(l->ConnectServer(Bstr(L"root\\SecurityCenter2"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "SecurityCenter2")) { auto a = ask(L"SELECT * FROM AntiVirusProduct", S_OK, s); number(a.size(), 0, "no antivirus"); drop(a); s->Release(); }
+    // Whether the disk is an SSD, which only this namespace says; the rest as the disk itself has it.
+    if (ok(l->ConnectServer(Bstr(L"root\\Microsoft\\Windows\\Storage"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "Storage")) {
+        auto a = ask(L"SELECT * FROM MSFT_PhysicalDisk", S_OK, s), b = ask(L"SELECT * FROM Win32_DiskDrive");
+        if (number(a.size(), 1, "one physical disk") && b.size() == 1) {
+            struct { DWORD property, kind; BYTE more[4]; } query = { 0, 0, {} };
+            BYTE told[1024] = {}; DWORD n = 0;
+            HANDLE h = CreateFileW(L"\\\\.\\PhysicalDrive0", 0, 3, nullptr, OPEN_EXISTING, 0, nullptr);
+            check(DeviceIoControl(h, 0x2D1400, &query, 12, told, sizeof told, &n, nullptr), "the disk's descriptor");
+            CloseHandle(h);
+            same_text(a[0], L"BusType", std::to_wstring(*reinterpret_cast<DWORD *>(told + 28)));
+            same_text(a[0], L"MediaType", L"4"); same_text(a[0], L"SpindleSpeed", L"0"); same_text(a[0], L"DeviceId", L"0");
+            same_text(a[0], L"SerialNumber", get(b[0], L"SerialNumber")); same_text(a[0], L"FriendlyName", get(b[0], L"Model")); same_text(a[0], L"Size", get(b[0], L"Size"));
+        }
+        drop(a); drop(b); s->Release();
+    }
     is(l->ConnectServer(Bstr(L"root\\nothing"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &none), WBEM_E_INVALID_NAMESPACE, "no such namespace");
     is(l->ConnectServer(Bstr(L"root\\cimv2"), Bstr(L"somebody"), Bstr(L"x"), nullptr, 0, nullptr, nullptr, &none), WBEM_E_LOCAL_CREDENTIALS, "as another user");
     if (ok(l->ConnectServer(Bstr(L"\\\\.\\root"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "root")) { IWbemServices *in = nullptr; if (ok(s->OpenNamespace(Bstr(L"cimv2"), 0, nullptr, &in, nullptr), "OpenNamespace")) in->Release(); s->Release(); }
