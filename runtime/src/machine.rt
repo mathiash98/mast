@@ -52,6 +52,11 @@ pub fn describe<S: Sys>(s: &S) {
         poke(n, 0);
         let _ = registry::set(s, k, ascii(s, b"FeatureSet"), 4, n, 4);
     }
+    // How many there are, which the environment has as well.
+    let mut n = Buffer::new(s);
+    n.number(s.processors(), true);
+    let n = n.done();
+    if let Ok(k) = registry::open(s, 0, ascii(s, b"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Session Manager\\Environment")) { registry::put_own(k, ascii(s, b"NUMBER_OF_PROCESSORS"), 1, n.at, 2 * n.count + 2); }
     let _ = number(s);
     let _ = profile(s);
     installed(s);

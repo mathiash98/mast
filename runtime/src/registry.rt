@@ -567,6 +567,8 @@ pub fn open<S: Sys>(s: &S, base: u64, path: Wide) -> Result<u64, u64> {
     while rest.count != 0 {
         let (name, more) = part(rest);
         if name.count == 10 && crate::text::same(name, crate::own::ascii(s, b"Time Zones")) { zones(s)?; }
+        if name.count == 10 && name.is(b"Interfaces") || name.count == 12 && name.is(b"NetworkCards") { crate::iphlpapi::in_registry(s); }
+        if name.count == 16 && name.is(b"Keyboard Layouts") { crate::keyboard::in_registry(s); }
         rest = more;
     }
     let k = walk(if base == 0 { s.p(REGISTRY) } else { base }, path);

@@ -123,11 +123,29 @@ SHLWAPI = sz "SHLWAPI.dll"
 user32 = sz "user32.dll"
 WLDAP32 = sz "WLDAP32.dll"
 WS2_32 = sz "WS2_32.dll"
+# The processor's, as VARIABLES in runtime/src/process.rt has them. A 32-bit program gets its own from environment in narrow_process.rt.
+[Registry\Machine\System\CurrentControlSet\Control\Session Manager\Environment]
+PROCESSOR_ARCHITECTURE = sz "AMD64"
+PROCESSOR_IDENTIFIER = sz "Intel64 Family 6 Model 60 Stepping 3, GenuineIntel"
+PROCESSOR_LEVEL = sz "6"
+PROCESSOR_REVISION = sz "3c03"
+[Registry\Machine\System\CurrentControlSet\Control\PriorityControl]
+Win32PrioritySeparation = dword 2
+[Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList]
+ProfilesDirectory = expand "%SystemDrive%\\Users"
+ProgramData = expand "%SystemDrive%\\ProgramData"
+Public = expand "%SystemDrive%\\Users\\Public"
+[Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-21-1000-1000-1000-1001]
+ProfileImagePath = expand "%SystemDrive%\\Users\\User"
 [Registry\Machine\System\CurrentControlSet\Control\FileSystem]
 LongPathsEnabled = dword 0
 [Registry\Machine\System\CurrentControlSet\Services]
 [Registry\Machine\System\CurrentControlSet\Services\Dnscache\Parameters]
 [Registry\Machine\System\CurrentControlSet\Services\Tcpip\Parameters]
+# The adapters and the keyboard's layouts are put in when a program asks for them, see in_registry in runtime/src/iphlpapi.rt and keyboard.rt.
+[Registry\Machine\System\CurrentControlSet\Services\Tcpip\Parameters\Interfaces]
+[Registry\Machine\System\CurrentControlSet\Control\Keyboard Layouts]
+[Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\NetworkCards]
 [Registry\Machine\System\CurrentControlSet\Services\Tcpip6\Parameters]
 # Where a program registers itself for one user only.
 [Registry\User\S-1-5-21-1000-1000-1000-1001\Software\Classes]

@@ -8,7 +8,7 @@
 use crate::effects::*;
 use crate::k_process::kept;
 use crate::locale;
-use crate::own::{Buffer, Wide, scratch};
+use crate::own::{Buffer, Wide, ascii, scratch};
 use crate::state::*;
 use crate::text;
 
@@ -29,6 +29,23 @@ fn numbers<S: Sys>(s: &S, i: u64) -> (u64, u64) {
 /// The layout in use as a program has it: an HKL is a handle whose upper half goes on with its sign.
 pub fn current<S: Sys>(s: &S) -> u64 { signed32(numbers(s, 0).0) }
 pub fn name<S: Sys>(s: &S) -> Wide { let mut b = Buffer::new(s); b.hex(numbers(s, 0).1, 8, true); b.done() }
+/// The Mac's layouts in the registry's `Keyboard Layouts`, this process's own, by the names that GetKeyboardLayoutName gives. Partial: no
+/// `Layout File`, as there is no DLL of them.
+pub fn in_registry<S: Sys>(s: &S) {
+    for i in 0..16u64 {
+        let (h, k) = numbers(s, i);
+        if h == 0 { break; }
+        let mut b = Buffer::new(s);
+        b.ascii(b"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Keyboard Layouts\\");
+        b.hex(k, 8, true);
+        let Ok((key, _)) = crate::registry::create(s, 0, b.done(), true) else { return; };
+        // The language's name in English, and that of the US keyboard alone.
+        let mut b = Buffer::new(s);
+        if h == US { b.ascii(b"US"); } else if let Some(w) = locale::fact(s, locale::of_id(s, h & 0xFFFF), 0x1001, false) { b.wide(w); }
+        let w = b.done();
+        crate::registry::put_own(key, ascii(s, b"Layout Text"), 1, w.at, 2 * w.count + 2);
+    }
+}
 /// Whether layout `i` is the US keyboard's.
 pub fn us<S: Sys>(s: &S, i: u64) -> bool { numbers(s, i).0 == US }
 /// The number of the layout with this HKL; the one in use for another or none.

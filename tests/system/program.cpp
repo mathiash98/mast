@@ -8,6 +8,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <sddl.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #include <powrprof.h>
@@ -914,6 +915,39 @@ static void registry() {
         size = 64; IS(RegGetValueA(k, NULL, "ProductId", RRF_RT_REG_SZ, NULL, product[i], &size), 0);
         size = 64; IS(RegGetValueA(k, NULL, "RegisteredOwner", RRF_RT_REG_SZ, NULL, b, &size), 0); CHECK(b[0]);
         RegCloseKey(k);
+    }
+    // What else programs look for: the processors, the profiles, the adapters and the keyboard, as the functions beside them say.
+    auto text = [](const char *key, const char *value, DWORD flags) -> std::string {
+        char t[512] = ""; DWORD n = sizeof t;
+        LONG e = RegGetValueA(HKEY_LOCAL_MACHINE, key, value, flags, NULL, t, &n);
+        if (e) printf("  %s, %s: %ld\n", key, value, e);
+        return e ? "" : t;
+    };
+    const char *variables = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+    SYSTEM_INFO machine; GetNativeSystemInfo(&machine);
+    IS(atoi(text(variables, "NUMBER_OF_PROCESSORS", RRF_RT_REG_SZ).c_str()), (int)machine.dwNumberOfProcessors);
+    CHECK(text(variables, "PROCESSOR_ARCHITECTURE", RRF_RT_REG_SZ) == "AMD64");
+    char kept[64] = ""; GetEnvironmentVariableA("PROCESSOR_ARCHITECTURE", kept, sizeof kept);
+    CHECK(!strcmp(kept, sizeof(void *) == 4 ? "x86" : "AMD64"));
+    kept[0] = 0; GetEnvironmentVariableA("PROCESSOR_IDENTIFIER", kept, sizeof kept);
+    CHECK(text(variables, "PROCESSOR_IDENTIFIER", RRF_RT_REG_SZ) == kept);
+    HANDLE token; TOKEN_USER *me = (TOKEN_USER *)malloc(256); char *sid = NULL; DWORD given = 0;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) && GetTokenInformation(token, TokenUser, me, 256, &given) && ConvertSidToStringSidA(me->User.Sid, &sid));
+    kept[0] = 0; GetEnvironmentVariableA("USERPROFILE", kept, sizeof kept);
+    CHECK(text(("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + std::string(sid ? sid : "")).c_str(), "ProfileImagePath", RRF_RT_REG_SZ) == kept);
+    LocalFree(sid); free(me); CloseHandle(token);
+    DWORD separation = 0, n4 = 4;
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\PriorityControl", "Win32PrioritySeparation", RRF_RT_REG_DWORD, NULL, &separation, &n4), 0); IS(separation, 2u);
+    char layout[KL_NAMELENGTH]; CHECK(GetKeyboardLayoutNameA(layout));
+    CHECK(!text(("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\" + std::string(layout)).c_str(), "Layout Text", RRF_RT_REG_SZ).empty());
+    ULONG room = 0; GetAdaptersInfo(NULL, &room);
+    if (room) {
+        std::vector<BYTE> list(room); auto *a = (IP_ADAPTER_INFO *)list.data();
+        IS(GetAdaptersInfo(a, &room), 0u);
+        for (int card = 1; a; a = a->Next, card++) {
+            CHECK(text(("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\" + std::string(a->AdapterName)).c_str(), "IPAddress", RRF_RT_REG_MULTI_SZ) == a->IpAddressList.IpAddress.String);
+            CHECK(text(("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkCards\\" + std::to_string(card)).c_str(), "ServiceName", RRF_RT_REG_SZ) == a->AdapterName);
+        }
     }
     // Every font of the list is a file with fonts in it. Arial is there by Windows' name for its file.
     int fonts = 0, bad = 0; bool arial = false;
