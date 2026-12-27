@@ -218,7 +218,7 @@ int main(int argc, char **argv) {
     if (failures) printf("%s", heard);
     // The DLL that is nowhere, not the one beside the program that needs it.
     heard = events_of(in(programs, "lacking.exe"), "x");
-    CHECK(!strcmp(heard, "nodll msvcp140.dll x64 middle.dll\nexit c0000135\n"));
+    CHECK(!strcmp(heard, "nodll msvcp140.dll " KIND " middle.dll\nexit c0000135\n"));
     if (failures) printf("%s", heard);
     CHECK(!strcmp(mast_addon_name("MSVCP140.dll", 0x14C), "Microsoft Visual C++ 2015-2022 (x86)") && !strcmp(mast_addon_name("d3dx9_43.dll", 0x8664), "Microsoft DirectX End-User Runtime"));
     CHECK(!strcmp(mast_addon_name("mfc90deu.dll", 0x8664), "Microsoft Visual C++ 2008 (x64)") && !mast_addon_name("msvcp140d.dll", 0x8664) && !mast_addon_name("vcruntime140_1d.dll", 0x8664) && !mast_addon_name("user32.dll", 0x8664));

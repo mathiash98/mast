@@ -29,7 +29,7 @@ static void test_own() {
     CHECK(pump([&] { return order.size() == 4; })); if (order != "hnnl") { printf("  the order is %s\n", order.c_str()); failures++; } IS(normal.count, 1);
     // From inside of one, and from another thread.
     Handler more([&](void *, void *) { bool b; call(q, 7, &normal, &b); }); OK(call(q, 7, &more, &ok)); CHECK(pump([&] { return order.size() == 5; }));
-    struct Both { void *q; Handler h; } both = { q.p, {} }; HANDLE t = CreateThread(NULL, 0, [](void *p) WINAPI -> DWORD { bool b; auto x = (Both *)p; call(x->q, 7, &x->h, &b); P y; y.ask(x->q, I_QUEUE2); return get<bool>(y, 6); }, &both, 0, NULL);
+    struct Both { void *q; Handler h; } both = { q.p, {} }; HANDLE t = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)+[](void *p) -> DWORD { bool b; auto x = (Both *)p; call(x->q, 7, &x->h, &b); P y; y.ask(x->q, I_QUEUE2); return get<bool>(y, 6); }, &both, 0, NULL);
     CHECK(pump([&] { return both.h.calls == 1; })); WaitForSingleObject(t, 5000); DWORD code = 9; GetExitCodeThread(t, &code); IS(code, 0); CloseHandle(t);
     // The end: a deferral holds it up, what is added meanwhile still runs, and then nothing more is taken.
     P d; order.clear(); Handler starting([&](void *a, void *e) { CHECK(a == q.p); OBJECT(e, L"Windows.System.DispatcherQueueShutdownStartingEventArgs"); order += 's'; OK(call(e, 6, d.to())); bool b; OK(call(q, 7, &normal, &b)); CHECK(b); }), completed([&](void *a, void *) { CHECK(a == q.p); order += 'c'; });
