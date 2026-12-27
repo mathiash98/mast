@@ -640,7 +640,8 @@ arm64 build, together with x86-64 ones in the same process. To the program it is
   and Mast passes it on with the function's types, as for an x86-64 program. Programs of other kinds never use the switch.
 - **Code that a program makes** is ARM64 code in memory of `VirtualAlloc2` with `MEM_EXTENDED_PARAMETER_EC_CODE`, and x86-64 code
   in any other. A program without ARM64EC code of its own can't ask for such memory. `RtlIsEcCode` tells the two apart.
-- **Cost**, on an M6: a call of a function of Windows takes 35 ns instead of 20, and one from ARM64EC code to an x86-64 DLL about 45.
+- **Cost**, on an M6: a call of a function of Windows takes 35 ns instead of 20, one from ARM64EC code to an x86-64 DLL about 45,
+  and one that goes to the Mac's side, such as Direct3D's, about 70 instead of 25.
 
 **What isn't there**
 
