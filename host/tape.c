@@ -1268,15 +1268,16 @@ u64 tape_display_wide(u64 d) { return off() ? CGDisplayPixelsWide((CGDirectDispl
 u64 tape_display_high(u64 d) { return off() ? CGDisplayPixelsHigh((CGDirectDisplayID)d) : ANSWER(T_DISPLAY, 2, 0, CGDisplayPixelsHigh((CGDirectDisplayID)d)); }
 
 // CoreFoundation's objects are numbers in a replay: only what comes out of them is on the tape.
+extern OSStatus mast_trusted(u64 from, CFArrayRef *out);        // host/secure.c's, without those that are set to be never trusted
 u64 tape_anchors(u64 to) {
-    if (off()) return (u64)SecTrustCopyAnchorCertificates(P(to));
-    u64 r = ANSWER32(T_SECTRUST, 0, 0, SecTrustCopyAnchorCertificates(P(to)));
+    if (off()) return (u64)mast_trusted(0, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 0, 0, mast_trusted(0, P(to)));
     keep(to, 8);
     return r;
 }
 u64 tape_trusted(u64 of, u64 to) {
-    if (off()) return (u64)SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to));
-    u64 r = ANSWER32(T_SECTRUST, 1, of, SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to)));
+    if (off()) return (u64)mast_trusted(1 + of, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 1, of, mast_trusted(1 + of, P(to)));
     keep(to, 8);
     return r;
 }

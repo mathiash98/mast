@@ -33,6 +33,46 @@
 // `old`: a root that the Mac takes for no root, after `below` of its chain, see `join`.
 typedef struct { SecTrustRef trust; uint64_t error; SecCertificateRef old; CFIndex below; } verdict;
 
+// What a certificate's trust settings of the user 0 or the administrator 1 say: -1 that it isn't to be trusted, be it for one use, 1 that it
+// is a root, 0 nothing. An empty list, or an entry without a result, means a trusted root.
+static int setting(SecCertificateRef c, SecTrustSettingsDomain of) {
+    CFArrayRef all = NULL;
+    if (SecTrustSettingsCopyTrustSettings(c, of, &all)) return 0;
+    CFIndex n = all ? CFArrayGetCount(all) : 0;
+    int r = n == 0;
+    for (CFIndex i = 0; i < n && r >= 0; i++) {
+        CFNumberRef number = CFDictionaryGetValue(CFArrayGetValueAtIndex(all, i), kSecTrustSettingsResult);
+        SInt32 result = kSecTrustSettingsResultTrustRoot;
+        if (number) CFNumberGetValue(number, kCFNumberSInt32Type, &result);
+        if (result == kSecTrustSettingsResultDeny) r = -1;
+        else if (result == kSecTrustSettingsResultTrustRoot || result == kSecTrustSettingsResultTrustAsRoot) r = 1;
+    }
+    if (all) CFRelease(all);
+    return r;
+}
+// The certificates that the Mac trusts as roots: its own 0, and those of the settings of the user 1 and the administrator 2. Those that
+// somebody set to "Never Trust" are in none, though the Mac's functions list them: a program with a TLS of its own trusts what it gets.
+OSStatus mast_trusted(uint64_t from, CFArrayRef *out) {
+    CFArrayRef all = NULL;
+    OSStatus e = from == 0 ? SecTrustCopyAnchorCertificates(&all) : SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)(from - 1), &all);
+    *out = NULL;
+    if (e || !all) return e;
+    // Most people have set nothing, and asking for each certificate takes long.
+    CFArrayRef set[2] = { NULL, NULL };
+    for (int k = 0; k < 2; k++) if (SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)k, &set[k])) set[k] = NULL;
+    CFMutableArrayRef good = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+        SecCertificateRef c = (SecCertificateRef)CFArrayGetValueAtIndex(all, i);
+        int says[2] = { 0, 0 };
+        for (int k = 0; k < 2; k++) if (set[k] && CFArrayContainsValue(set[k], CFRangeMake(0, CFArrayGetCount(set[k])), c)) says[k] = setting(c, (SecTrustSettingsDomain)k);
+        if (says[0] >= 0 && says[1] >= 0 && (from == 0 || says[0] + says[1] > 0)) CFArrayAppendValue(good, c);
+    }
+    for (int k = 0; k < 2; k++) if (set[k]) CFRelease(set[k]);
+    CFRelease(all);
+    *out = good;
+    return 0;
+}
+
 // Certificates one after the other in memory: 8 bytes with the size, then the DER, up to the next multiple of 8.
 static CFMutableArrayRef certificates(const uint8_t *at, uint64_t count) {
     CFMutableArrayRef list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
