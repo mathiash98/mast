@@ -1046,6 +1046,8 @@ pub fn begin<S: Sys>(s: &S, m: u64) -> Result<u64, Fault> {
     let mut i = 0u64;
     while i < s.p(MODULE_COUNT) {
         match tls(s, nth(s, i)) { Ok(()) => {}, Err(e) => return Ok(e) }
+        // The program can't be without what it imports, however often it frees it.
+        pin(nth(s, i));
         i += 1;
     }
     if !start(s, m, true)? { return Ok(DLL_INIT_FAILED); }

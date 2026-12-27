@@ -35,7 +35,8 @@ for bits in 64 32; do
   $gcc $flags "$here/dlls.c" -o "$at/dlls.exe"
   $gcc $flags "$here/imports.c" -o "$at/imports.exe" -L"$at/lib" -lnear
   echo "$bits-bit"
-  said "an import that leads on" "  imported: 1077" "$(start imports.exe)"
+  said "an import that leads on" "  imported: 1077
+  freed: 1 1077" "$(start imports.exe)"
   said "a function that leads on" "forwarded: 5 checks, 0 failed" "$(start dlls.exe forwarded)"
   said "a load that fails" "  refuses starts, base 1
   refuses goes, base 1
