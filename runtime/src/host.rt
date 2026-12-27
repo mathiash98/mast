@@ -143,6 +143,8 @@ pub fn pthread_mutex_lock(a: u64) -> u64 { 0 }
 pub fn pthread_mutex_unlock(a: u64) -> u64 { 0 }
 pub fn waitid(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
 pub fn waitpid(a: u64, b: u64, c: u64) -> u64 { 0 }
+pub fn wait4(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
+pub fn pthread_cpu_number_np(a: u64) -> u64 { 0 }
 pub fn kill(a: u64, b: u64) -> u64 { 0 }
 pub fn dispatch_retain(a: u64) -> u64 { 0 }
 pub fn dispatch_release(a: u64) -> u64 { 0 }

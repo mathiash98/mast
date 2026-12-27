@@ -194,11 +194,14 @@ pub fn SetThreadStackGuarantee<S: Sys>(s: &S, size: u64) -> Answer {
     s.w32(size, before)?;
     Ok(1)
 }
-/// SetThreadIdealProcessor: the Mac places threads itself, so the one before is always the first.
+/// SetThreadIdealProcessor: the one before. The Mac places threads itself; what is asked is kept. MAXIMUM_PROCESSORS only asks.
 pub fn SetThreadIdealProcessor<S: Sys>(s: &S, h: u64, processor: u64) -> Answer {
-    match object::get(s, h, THREAD_OBJECT) { Ok(_) => {}, Err(e) => { refuse(s, e)?; return Ok(0xFFFFFFFF); } }
-    if processor & 0xFFFFFFFF > 64 { fail(s, 87)?; return Ok(0xFFFFFFFF); }
-    Ok(0)
+    let o = match object::get(s, h, THREAD_OBJECT) { Ok(o) => o, Err(e) => { refuse(s, e)?; return Ok(0xFFFFFFFF); } };
+    let (processor, before) = (processor & 0xFFFFFFFF, crate::system::ideal(o));
+    if processor == if s.narrow() { 32 } else { 64 } { return Ok(before); }
+    if processor >= s.processors() { fail(s, 87)?; return Ok(0xFFFFFFFF); }
+    crate::system::set_ideal(o, processor);
+    Ok(before)
 }
 pub fn SetThreadPriorityBoost<S: Sys>(s: &S, h: u64, _off: u64) -> Answer { match object::get(s, h, THREAD_OBJECT) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
 pub fn GetThreadPriorityBoost<S: Sys>(s: &S, h: u64, off: u64) -> Answer { match object::get(s, h, THREAD_OBJECT) { Ok(_) => { s.w32(off, 0)?; Ok(1) } Err(e) => refuse(s, e) } }

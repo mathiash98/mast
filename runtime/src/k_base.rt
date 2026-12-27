@@ -401,11 +401,28 @@ fn system_info<S: Sys>(s: &S, to: u64, native: bool) -> Answer {
 }
 pub fn GetNativeSystemInfo<S: Sys>(s: &S, to: u64) -> Answer { system_info(s, to, true) }
 pub fn GetActiveProcessorCount<S: Sys>(s: &S, group: u64) -> Answer { if group != 0 && group != 0xFFFF { return fail(s, ERROR_BAD_PARAMETER); } Ok(s.processors()) }
-pub fn GetCurrentProcessorNumber<S: Sys>(_s: &S) -> Answer { Ok(0) }
-/// PROCESSOR_NUMBER: Group 0, Number 2, Reserved 3. Partial, as GetCurrentProcessorNumber: group 0, processor 0.
+/// GetCurrentProcessorNumber: the one that the Mac says, if the thread may run there, and otherwise the first that it may run on. So a
+/// thread that bound itself to a processor finds itself on it.
+pub fn GetCurrentProcessorNumber<S: Sys>(s: &S) -> Answer {
+    let mask = match object::get(s, object::THIS_THREAD, object::THREAD_OBJECT) { Ok(o) => bound(s, o), Err(_) => processors_mask(s) };
+    let at = s.processor() % most(s.processors(), 1);
+    Ok(if mask >> at & 1 != 0 { at } else { mask.trailing_zeros() as u64 })
+}
+/// All processors, a bit for each.
+pub fn processors_mask<S: Sys>(s: &S) -> u64 { let n = s.processors(); if n >= 64 { 0xFFFFFFFFFFFFFFFF } else { (1u64 << n) - 1 } }
+/// The processors that a thread or a process may run on. A thread's are those of its process while it has none of its own.
+pub fn bound<S: Sys>(s: &S, o: u64) -> u64 {
+    if peek(o + object::AFFINITY) != 0 { return peek(o + object::AFFINITY); }
+    if peek(o + object::TYPE) == object::THREAD_OBJECT {
+        if let Ok(p) = object::get(s, object::THIS_PROCESS, object::PROCESS_OBJECT) { if peek(p + object::AFFINITY) != 0 { return peek(p + object::AFFINITY); } }
+    }
+    processors_mask(s)
+}
+/// PROCESSOR_NUMBER: Group 0, Number 2, Reserved 3.
 pub fn GetCurrentProcessorNumberEx<S: Sys>(s: &S, to: u64) -> Answer {
+    let at = GetCurrentProcessorNumber(s)?;
     s.w16(to, 0)?;
-    s.w8(to + 2, 0)?;
+    s.w8(to + 2, at)?;
     s.w8(to + 3, 0)?;
     Ok(0)
 }
@@ -416,22 +433,24 @@ pub fn GetCurrentPackageId<S: Sys>(s: &S, length: u64, _buffer: u64) -> Answer {
     Ok(15700)
 }
 pub fn GetProcessAffinityMask<S: Sys>(s: &S, h: u64, own: u64, all: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    let mask = (1 << s.processors()) - 1;
-    s.w64(own, mask)?;
-    s.w64(all, mask)?;
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    s.w64(own, bound(s, o))?;
+    s.w64(all, processors_mask(s))?;
     Ok(1)
 }
 pub fn SetProcessAffinityMask<S: Sys>(s: &S, h: u64, mask: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    if mask & ((1 << s.processors()) - 1) == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    if mask == 0 || mask & !processors_mask(s) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    poke(o + object::AFFINITY, mask);
     Ok(1)
 }
 pub fn SetThreadAffinityMask<S: Sys>(s: &S, h: u64, mask: u64) -> Answer {
-    match object::get(s, h, object::THREAD_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    let all = (1 << s.processors()) - 1;
-    if mask & all == 0 { return fail(s, ERROR_BAD_PARAMETER); }
-    Ok(all)
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    let may = match object::get(s, object::THIS_PROCESS, object::PROCESS_OBJECT) { Ok(p) => bound(s, p), Err(_) => processors_mask(s) };
+    if mask == 0 || mask & !may != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let before = bound(s, o);
+    poke(o + object::AFFINITY, mask);
+    Ok(before)
 }
 pub fn GetPriorityClass<S: Sys>(s: &S, h: u64) -> Answer { match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => Ok(if peek(o + object::OWNER) == 0 { 0x20 } else { peek(o + object::OWNER) }), Err(e) => refuse(s, e) } }
 pub fn SetPriorityClass<S: Sys>(s: &S, h: u64, class: u64) -> Answer {
@@ -443,14 +462,34 @@ pub fn SetPriorityClass<S: Sys>(s: &S, h: u64, class: u64) -> Answer {
 pub fn GetThreadPriority<S: Sys>(s: &S, h: u64) -> Answer { match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => Ok(signed32(peek(o + object::OWNER))), Err(e) => { refuse(s, e)?; Ok(0x7FFFFFFF) } } }
 pub fn SetThreadPriority<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
     let level = signed32(level);
+    // THREAD_MODE_BACKGROUND_BEGIN and END, for the thread itself: less weight until it ends the mode, then what it
+    // had. Not the Mac's own background class, which would keep it off the fast processors even while they rest, as Windows doesn't.
+    if level == 0x10000 || level == 0x20000 {
+        let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+        if threads::records_of(o) != s.thread() { return fail(s, ERROR_BAD_PARAMETER); }
+        let (kept, begins) = (peek(o + object::IDEAL), level == 0x10000);
+        if (kept & object::BACKGROUND != 0) == begins { return fail(s, if begins { 400 } else { 401 }); }
+        poke(o + object::IDEAL, kept ^ object::BACKGROUND);
+        threads::prioritize(s, o, if begins { minus(2) } else { signed32(peek(o + object::OWNER)) });
+        return Ok(1);
+    }
     match object::get(s, h, object::THREAD_OBJECT) {
-        Ok(o) => if level.wrapping_add(2) <= 4 || level == 15 || level == minus(15) { poke(o + object::OWNER, level); threads::prioritize(s, o, level); Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) },
+        Ok(o) => if level.wrapping_add(2) <= 4 || level == 15 || level == minus(15) { poke(o + object::OWNER, level); if peek(o + object::IDEAL) & object::BACKGROUND == 0 { threads::prioritize(s, o, level); } Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) },
         Err(e) => refuse(s, e),
     }
 }
 /// The whole time of the process counts as its own, since it has no other measure yet.
 pub fn GetProcessTimes<S: Sys>(s: &S, h: u64, made: u64, ended: u64, kernel: u64, user: u64) -> Answer {
     let o = match object::any(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    // Of one that this process started and that has ended, what the Mac counted until then.
+    if peek(o + object::TYPE) == object::PROCESS_OBJECT && peek(o + object::ENDED) != 0 {
+        let born = crate::peers::born(o);
+        s.w64(made, if born != 0 { born } else { peek(o + object::BORN) })?;
+        s.w64(ended, peek(o + object::ENDED))?;
+        s.w64(kernel, peek(o + object::SYSTEM_TIME))?;
+        s.w64(user, peek(o + object::USER_TIME))?;
+        return Ok(1);
+    }
     let ran = s.ticks() - s.p(START_TICKS);
     // What the Mac counted, or how long this process runs.
     let (in_user, in_system) = match crate::k_process::counted(s, o) { Some((user, system)) => (user * 5 / 12, system * 5 / 12), None => (if crate::child::other(o) { 0 } else { ran }, 0) };
@@ -512,13 +551,17 @@ pub fn version_holds<S: Sys>(s: &S, from: u64, which: u64, mask: u64) -> Result<
 pub fn VerifyVersionInfoW<S: Sys>(s: &S, from: u64, which: u64, mask: u64) -> Answer {
     if version_holds(s, from, which, mask)? { Ok(1) } else { fail(s, 1150) }
 }
+/// How much memory nobody needs or can go at once. The Mac keeps little of it, as it fills memory with files and makes room by compressing
+/// what rests, so that a program finds at least a quarter: games choose their pictures' sizes by this, and some don't start with less.
+fn left_memory<S: Sys>(s: &S) -> u64 { let all = s.memory(); most(least(crate::k_power::free_memory(s).0, all), all / 4) }
 pub fn GlobalMemoryStatusEx<S: Sys>(s: &S, to: u64) -> Answer {
     if s.r32(to)? != 64 { return fail(s, ERROR_BAD_PARAMETER); }
     let b = s.span(to, 64, WRITE)?;
     let all = s.memory();
-    poke32(b + 4, 50);
+    let left = left_memory(s);
+    poke32(b + 4, 100 - (left >> 20) * 100 / most(all >> 20, 1));
     poke(b + 8, all);
-    poke(b + 16, all / 2);
+    poke(b + 16, left);
     poke(b + 24, all * 2);
     poke(b + 32, all + all / 2);
     let room = if s.narrow() { s.p(NARROW) } else { 0x7FFFFFFE0000 };
@@ -1436,9 +1479,10 @@ pub fn GlobalMemoryStatus<S: Sys>(s: &S, to: u64) -> Answer {
     let all = if s.narrow() { least(s.memory(), 0x7FFFFFFF) } else { s.memory() };
     let b = s.span(to, 56, WRITE)?;
     poke32(b, 56);
-    poke32(b + 4, 50);
+    let left = left_memory(s);
+    poke32(b + 4, 100 - (left >> 20) * 100 / most(s.memory() >> 20, 1));
     poke(b + 8, all);
-    poke(b + 16, all / 2);
+    poke(b + 16, least(left, all));
     poke(b + 24, if s.narrow() { 0xFFFFFFFF } else { all * 2 });
     poke(b + 32, if s.narrow() { 0xFFFFFFFF } else { all + all / 2 });
     let room = if s.narrow() { s.p(NARROW) } else { 0x7FFFFFFE0000 };

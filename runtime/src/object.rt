@@ -89,7 +89,14 @@ pub const HIDDEN: u64 = 264;
 /// are others.
 pub fn listed(o: u64) -> bool { let t = peek(o + TYPE); t == EVENT || t == MUTANT || t == SEMAPHORE || t == THREAD_OBJECT || t == TIMER || t == PORT || t == PROCESS_OBJECT || t == DEBUG }
 
-pub const SIZE: u64 = 280;
+/// Of a thread or a process: the processors that it may run on, or 0 for all; the ideal one and 1, with BACKGROUND in the background
+/// mode; and the CPU sets that it asked for, a bit for each. The Mac places threads itself, so they are kept and told.
+pub const AFFINITY: u64 = 280;
+pub const IDEAL: u64 = 288;
+pub const BACKGROUND: u64 = 0x100000000;
+pub const SETS: u64 = 296;
+
+pub const SIZE: u64 = 304;
 pub const THIS_PROCESS: u64 = 0xFFFFFFFFFFFFFFFF;
 pub const THIS_THREAD: u64 = 0xFFFFFFFFFFFFFFFE;
 

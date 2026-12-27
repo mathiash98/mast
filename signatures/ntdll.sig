@@ -360,6 +360,7 @@ MD5Final void(ptr) implemented
 MD4Update void(ptr,ptr,u32) implemented
 MD4Final void(ptr) implemented
 MD4Init = ntdll.MD5Init
+RtlInstallFunctionTableCallback = kernelbase.RtlInstallFunctionTableCallback
 # The C runtime's functions that need nothing of a program's own runtime.
 __isascii = msvcrt.__isascii
 __iscsym = msvcrt.__iscsym

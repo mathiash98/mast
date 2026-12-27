@@ -22,9 +22,9 @@ GetProcessDEPPolicy bool(handle,ptr,ptr) implemented
 GetSystemDEPPolicy i32() implemented
 FormatMessageW u32(u32,ptr,u32,u32,ptr,u32,ptr) partial
 FormatMessageA u32(u32,ptr,u32,u32,ptr,u32,ptr) partial
-SetThreadAffinityMask u64(handle,u64) partial
+SetThreadAffinityMask u64(handle,u64) implemented
 GetProcessAffinityMask bool(handle,ptr,ptr) implemented
-SetProcessAffinityMask bool(handle,u64) partial
+SetProcessAffinityMask bool(handle,u64) implemented
 GetComputerNameA bool(ptr,ptr) implemented
 GetComputerNameW bool(ptr,ptr) implemented
 LocalAlloc ptr(u32,u64) implemented
@@ -53,8 +53,8 @@ GetExitCodeProcess bool(handle,ptr) implemented
 GetExitCodeThread bool(handle,ptr) implemented
 GetStartupInfoW void(ptr) implemented
 GetStartupInfoA void(ptr) partial winbase
-GetCurrentProcessorNumber u32() partial
-GetCurrentProcessorNumberEx void(ptr) partial
+GetCurrentProcessorNumber u32() implemented
+GetCurrentProcessorNumberEx void(ptr) implemented
 GetPriorityClass u32(handle) implemented
 SetPriorityClass bool(handle,u32) partial
 GetThreadPriority i32(handle) implemented
@@ -465,6 +465,10 @@ LoadStringA i32(handle,u32,ptr,i32) implemented
 
 # What kernelbase leads on to ntdll.
 HeapAlloc = ntdll.RtlAllocateHeap
+SetThreadToken = advapi32.SetThreadToken
+CreateProcessAsUserA = advapi32.CreateProcessAsUserA
+EnumDynamicTimeZoneInformation = advapi32.EnumDynamicTimeZoneInformation
+GetDynamicTimeZoneInformationEffectiveYears = advapi32.GetDynamicTimeZoneInformationEffectiveYears
 HeapFree = ntdll.RtlFreeHeap
 HeapReAlloc = ntdll.RtlReAllocateHeap
 HeapSize = ntdll.RtlSizeHeap
@@ -1589,7 +1593,7 @@ InterlockedPushListSListEx ptr(ptr,ptr,ptr,u32) partial interlockedapi
 LoadModule u32(str,ptr) partial winbase
 GetNumaNodeProcessorMask2 bool(u16,ptr,u16,ptr) implemented systemtopologyapi
 GetProcessDefaultCpuSetMasks bool(handle,ptr,u16,ptr) implemented processthreadsapi
-SetProcessDefaultCpuSetMasks bool(handle,ptr,u16) stub 0 50 processthreadsapi
+SetProcessDefaultCpuSetMasks bool(handle,ptr,u16) implemented processthreadsapi
 GetThreadSelectedCpuSetMasks bool(handle,ptr,u16,ptr) implemented processthreadsapi
 # Partial: a thread runs where the Mac wants it.
 SetThreadSelectedCpuSetMasks bool(handle,ptr,u16) partial processthreadsapi

@@ -1544,6 +1544,7 @@ mast_odds_InterlockedPushListSListEx runtime::api::odds_InterlockedPushListSList
 mast_odds_LoadModule runtime::api::odds_LoadModule iii>i
 mast_odds_GetNumaNodeProcessorMask2 runtime::api::odds_GetNumaNodeProcessorMask2 iiiii>i
 mast_odds_GetProcessDefaultCpuSetMasks runtime::api::odds_GetProcessDefaultCpuSetMasks iiiii>i
+mast_odds_SetProcessDefaultCpuSetMasks runtime::api::odds_SetProcessDefaultCpuSetMasks iiii>i
 mast_odds_GetThreadSelectedCpuSetMasks runtime::api::odds_GetThreadSelectedCpuSetMasks iiiii>i
 mast_odds_SetThreadSelectedCpuSetMasks runtime::api::odds_SetThreadSelectedCpuSetMasks iiii>i
 mast_odds_CheckTokenMembershipEx runtime::api::odds_CheckTokenMembershipEx iiiii>i
@@ -5461,6 +5462,7 @@ mast_sys_rest_NetServerGetInfo runtime::api::sys_rest_NetServerGetInfo iiii>i
 mast_sys_rest_NetUserEnum runtime::api::sys_rest_NetUserEnum iiiiiiiii>i
 mast_sys_rest_NetUserGetLocalGroups runtime::api::sys_rest_NetUserGetLocalGroups iiiiiiiii>i
 mast_sys_rest_NetUserGetGroups runtime::api::sys_rest_NetUserGetGroups iiiiiiii>i
+mast_sys_rest_NetStatisticsGet runtime::api::sys_rest_NetStatisticsGet iiiiii>i
 mast_netlist_DllGetClassObject runtime::api::netlist_DllGetClassObject iiii>i
 mast_netlist_DllCanUnloadNow runtime::api::netlist_DllCanUnloadNow i>i
 mast_netlist_MastNet_CreateInstance runtime::api::netlist_MastNet_CreateInstance iiiii>i

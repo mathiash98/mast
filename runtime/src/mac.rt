@@ -401,6 +401,12 @@ impl Machine for Mac {
         let (all, wanted) = (system(self, b"hw.logicalcpu") & 0xFFFFFFFF, crate::options::cores(self));
         if wanted != 0 && wanted < all { wanted } else { all }
     }
+    fn processor(&self) -> u64 {
+        let at = scratch(self, 8);
+        poke(at, 0);
+        host::pthread_cpu_number_np(at);
+        peek(at)
+    }
     fn memory(&self) -> u64 { system(self, b"hw.memsize") }
     fn fact(&self, name: &[u8]) -> u64 { system(self, name) }
     fn root_certificates(&self) -> (u64, u64) {
@@ -658,12 +664,16 @@ impl Children for Mac {
         if host::_NSGetExecutablePath(path, room) & 0xFFFFFFFF != 0 { Err(2) } else { Ok(path) }
     }
     fn real_path(&self, path: u64, to: u64) -> bool { host::realpath(path, to) != 0 }
-    fn wait_for_exit(&self, id: u64) -> u64 {
-        let status = scratch(self, 8);
+    fn wait_for_exit(&self, id: u64, used: u64) -> u64 {
+        // A struct rusage, whose first two parts are seconds and microseconds: of the program, and of the system.
+        let (status, usage) = (scratch(self, 8), scratch(self, 144));
         poke(status, 0);
+        fill(usage, 0, 144);
         loop {
-            let r = host::waitpid(id, status, 0) & 0xFFFFFFFF;
-            if r != 0xFFFFFFFF || number() != 4 { return peek32(status); }
+            let r = host::wait4(id, status, 0, usage) & 0xFFFFFFFF;
+            if r == 0xFFFFFFFF && number() == 4 { continue; }
+            for i in [0u64, 1].iter() { poke(used + 8 * *i, peek(usage + 16 * *i) * 10000000 + peek32(usage + 16 * *i + 8) * 10); }
+            return peek32(status);
         }
     }
     fn spawn(&self, program: u64, arguments: u64, environment: u64, fds: u64, count: u64) -> Done {

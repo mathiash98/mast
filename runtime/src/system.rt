@@ -1006,16 +1006,20 @@ fn processor_number<S: Sys>(s: &S, at: u64) -> Result<Option<u64>, Fault> {
     Ok(if group == 0 && number < s.processors() { Some(number) } else { None })
 }
 pub fn GetThreadIdealProcessorEx<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     s.clear(to, 4)?;
+    s.w8(to + 2, ideal(o))?;
     Ok(1)
 }
-/// SetThreadIdealProcessorEx. Partial: the host places threads itself, so a processor is checked and the ideal one
-/// stays processor 0 of group 0.
+/// A thread's ideal processor, the first until it is set.
+pub fn ideal(o: u64) -> u64 { let n = peek32(o + object::IDEAL); if n == 0 { 0 } else { n - 1 } }
+pub fn set_ideal(o: u64, processor: u64) { poke32(o + object::IDEAL, processor + 1); }
+/// SetThreadIdealProcessorEx. The host places threads itself; what is asked is kept.
 pub fn SetThreadIdealProcessorEx<S: Sys>(s: &S, h: u64, ideal: u64, previous: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
-    if processor_number(s, ideal)?.is_none() { return fail(s, ERROR_BAD_PARAMETER); }
-    if previous != 0 { s.clear(previous, 4)?; }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    let number = match processor_number(s, ideal)? { Some(n) => n, None => return fail(s, ERROR_BAD_PARAMETER) };
+    if previous != 0 { s.clear(previous, 4)?; s.w8(previous + 2, crate::system::ideal(o))?; }
+    set_ideal(o, number);
     Ok(1)
 }
 /// CreateRemoteThreadEx: as CreateRemoteThread. Partial: an attribute list is taken, and its attributes, which
@@ -1081,17 +1085,17 @@ pub fn GetProcessGroupAffinity<S: Sys>(s: &S, h: u64, count: u64, to: u64) -> An
     Ok(1)
 }
 pub fn GetThreadGroupAffinity<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     s.clear(to, 16)?;
-    s.w64(to, all_processors(s))?;
+    s.w64(to, crate::k_base::bound(s, o))?;
     Ok(1)
 }
-/// SetThreadGroupAffinity. The host places threads itself, so a mask is checked and kept as the answer to
-/// GetThreadGroupAffinity's question would be, which is all of them.
+/// SetThreadGroupAffinity. The host places threads itself; the mask is kept, as SetThreadAffinityMask's.
 pub fn SetThreadGroupAffinity<S: Sys>(s: &S, h: u64, from: u64, previous: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let (mask, group) = (s.r64(from)?, s.r16(from + 8)?);
     if group != 0 || mask == 0 || mask & !all_processors(s) != 0 { return fail(s, ERROR_INVALID_PARAMETER); }
-    if previous != 0 { s.clear(previous, 16)?; s.w64(previous, all_processors(s))?; }
+    if previous != 0 { s.clear(previous, 16)?; s.w64(previous, crate::k_base::bound(s, o))?; }
+    poke(o + object::AFFINITY, mask);
     Ok(1)
 }

@@ -1207,6 +1207,13 @@ u64 tape_waitpid(u64 id, u64 status, u64 how) {
     keep(status, 4);
     return r;
 }
+u64 tape_wait4(u64 id, u64 status, u64 how, u64 used) {
+    if (off()) return (u64)wait4((pid_t)id, P(status), (int)how, P(used));
+    u64 r = ANSWER32(T_WAITPID, id, how, wait4((pid_t)id, P(status), (int)how, P(used)));
+    keep(status, 4);
+    keep(used, sizeof(struct rusage));
+    return r;
+}
 u64 tape_pipe(u64 to) {
     if (off()) return (u64)pipe(P(to));
     u64 r = ANSWER32(T_PIPE, 0, 0, pipe(P(to)));

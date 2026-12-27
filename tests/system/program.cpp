@@ -22,6 +22,7 @@
 #include <avrt.h>
 #include <ddeml.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -579,6 +580,31 @@ static void texts() {
     IS(NormalizeString(NormalizationD, L"\x00E9", 1, w, 64), 2);
     CHECK(IsNormalizedString(NormalizationC, L"\x00E9", -1));
     CHECK(!IsNormalizedString(NormalizationC, L"e\x0301", -1));
+    // Kana, width and words' capitals, and what a comparison leaves out.
+    auto mapped = [](DWORD flags, const WCHAR *from, const WCHAR *want, int line) {
+        WCHAR b[64] = {};
+        int n = LCMapStringEx(L"ja-JP", flags, from, -1, b, 64, NULL, NULL, 0), m = LCMapStringEx(L"ja-JP", flags, from, -1, NULL, 0, NULL, NULL, 0);
+        if (n != (int)wcslen(want) + 1 || m != n || wcscmp(b, want)) { printf("  line %d: flags %lx give %d of %d:", line, flags, n, m); for (WCHAR *c = b; *c; c++) printf(" %04x", *c); printf("\n"); failures++; }
+    };
+    mapped(LCMAP_KATAKANA, L"\x3072\x3089\x304C\x306A x", L"\x30D2\x30E9\x30AC\x30CA x", __LINE__);
+    mapped(LCMAP_HIRAGANA, L"\x30AB\x30FC\x30D7", L"\x304B\x30FC\x3077", __LINE__);
+    mapped(LCMAP_FULLWIDTH, L"\xFF76\xFF9E\xFF8A\xFF9F\xFF9D A1", L"\x30AC\x30D1\x30F3\x3000\xFF21\xFF11", __LINE__);
+    mapped(LCMAP_HALFWIDTH, L"\x30AC\x30D1\x30F3\x30F4\x3000\xFF21\xFF11\x3042", L"\xFF76\xFF9E\xFF8A\xFF9F\xFF9D\xFF73\xFF9E A1\x3042", __LINE__);
+    mapped(LCMAP_KATAKANA | LCMAP_HALFWIDTH, L"\x304C\x3093", L"\xFF76\xFF9E\xFF9D", __LINE__);
+    mapped(LCMAP_HIRAGANA | LCMAP_FULLWIDTH, L"\xFF76\xFF9E", L"\x304C", __LINE__);
+    mapped(LCMAP_TITLECASE, L"the wIND isn't 2nd", L"The Wind Isn't 2nd", __LINE__);
+    FAILS(LCMapStringEx(L"ja-JP", LCMAP_HALFWIDTH | LCMAP_FULLWIDTH, L"a", 1, w, 64, NULL, NULL, 0), ERROR_INVALID_FLAGS);
+    FAILS(LCMapStringEx(L"ja-JP", LCMAP_HIRAGANA | LCMAP_KATAKANA, L"a", 1, w, 64, NULL, NULL, 0), ERROR_INVALID_FLAGS);
+#define ORDER(flags, a, b) CompareStringEx(L"ja-JP", flags, a, -1, b, -1, NULL, NULL, 0)
+    IS(ORDER(NORM_IGNOREKANATYPE, L"\x3072", L"\x30D2"), CSTR_EQUAL); CHECK(ORDER(0, L"\x3072", L"\x30D2") != CSTR_EQUAL);
+    IS(ORDER(NORM_IGNOREWIDTH, L"\xFF76\xFF9E" L"A", L"\x30AC\xFF21"), CSTR_EQUAL);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"file2", L"file10"), CSTR_LESS_THAN); IS(ORDER(0, L"file2", L"file10"), CSTR_GREATER_THAN);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"a10b", L"a010B"), CSTR_LESS_THAN); IS(ORDER(SORT_DIGITSASNUMBERS | NORM_IGNORECASE, L"a10b", L"a010B"), CSTR_EQUAL);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"a", L"a1"), CSTR_LESS_THAN); IS(ORDER(SORT_DIGITSASNUMBERS, L"a9z", L"a10"), CSTR_LESS_THAN);
+    IS(ORDER(0, L"caf\x00E9", L"cafe\x0301"), CSTR_EQUAL); CHECK(ORDER(0, L"cafe", L"cafe\x0301") == CSTR_LESS_THAN);
+    unsigned char k2[64], k10[64];
+    CHECK(LCMapStringEx(L"en-US", LCMAP_SORTKEY | SORT_DIGITSASNUMBERS, L"file2", -1, (WCHAR *)k2, 64, NULL, NULL, 0) && LCMapStringEx(L"en-US", LCMAP_SORTKEY | SORT_DIGITSASNUMBERS, L"file10", -1, (WCHAR *)k10, 64, NULL, NULL, 0));
+    CHECK(strcmp((char *)k2, (char *)k10) < 0);
     IS(FoldStringW(MAP_FOLDDIGITS, L"\x0663", 1, w, 64), 1);
     IS(w[0], '3');
     int n = IdnToAscii(0, L"b\x00FC" L"cher.example", -1, w, 64);
@@ -1628,6 +1654,93 @@ static void small() {
     for (auto &o : others) from(o[0], o[1], (FARPROC)NULL);
 }
 
+// Which processors a thread may run on and where it is, the background mode, and what an ended process used.
+static void processors() {
+    DWORD_PTR own = 0, all = 0;
+    CHECK(GetProcessAffinityMask(GetCurrentProcess(), &own, &all) && own == all && all);
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    CHECK(GetCurrentProcessorNumber() < si.dwNumberOfProcessors);
+    DWORD_PTR before = all;
+    for (DWORD i = 0; i < si.dwNumberOfProcessors; i++) {
+        IS(SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << i), before);
+        before = (DWORD_PTR)1 << i;
+        IS(GetCurrentProcessorNumber(), i);
+        PROCESSOR_NUMBER at; memset(&at, 0xAA, sizeof at); GetCurrentProcessorNumberEx(&at);
+        CHECK(at.Group == 0 && at.Number == i && at.Reserved == 0);
+    }
+    GROUP_AFFINITY g[2]; memset(g, 0xAA, sizeof g);
+    CHECK(GetThreadGroupAffinity(GetCurrentThread(), g) && g[0].Mask == before && g[0].Group == 0 && g[1].Group == 0xAAAA);
+    if (si.dwNumberOfProcessors < 8 * sizeof(DWORD_PTR)) FAILS(SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << si.dwNumberOfProcessors), 87);
+    FAILS(SetThreadAffinityMask(GetCurrentThread(), 0), 87);
+    IS(SetThreadAffinityMask(GetCurrentThread(), all), before);
+    if (si.dwNumberOfProcessors > 1) {
+        CHECK(SetProcessAffinityMask(GetCurrentProcess(), 1) && GetProcessAffinityMask(GetCurrentProcess(), &own, &all) && own == 1 && all != 1);
+        FAILS(SetThreadAffinityMask(GetCurrentThread(), 2), 87);
+        CHECK(SetProcessAffinityMask(GetCurrentProcess(), all));
+        IS(SetThreadIdealProcessor(GetCurrentThread(), 1), 0);
+        IS(SetThreadIdealProcessor(GetCurrentThread(), 8 * sizeof(void *)), 1);
+        ULONG sets[4] = { 256, 257 }, got[4] = {}, need = 9;
+        CHECK(SetThreadSelectedCpuSets(GetCurrentThread(), sets, 2));
+        FAILS(GetThreadSelectedCpuSets(GetCurrentThread(), got, 1, &need), 122);
+        CHECK(need == 2 && GetThreadSelectedCpuSets(GetCurrentThread(), got, 4, &need) && need == 2 && got[0] == 256 && got[1] == 257);
+        CHECK(SetThreadSelectedCpuSets(GetCurrentThread(), NULL, 0) && GetThreadSelectedCpuSets(GetCurrentThread(), got, 4, &need) && need == 0);
+    }
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL));
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN));
+    FAILS(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN), ERROR_THREAD_MODE_ALREADY_BACKGROUND);
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END));
+    FAILS(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END), ERROR_THREAD_MODE_NOT_BACKGROUND);
+    IS(GetThreadPriority(GetCurrentThread()), THREAD_PRIORITY_ABOVE_NORMAL);
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL));
+
+    MEMORYSTATUSEX m = { sizeof m }; MEMORYSTATUS o = { sizeof o };
+    CHECK(GlobalMemoryStatusEx(&m) && m.ullAvailPhys >= m.ullTotalPhys / 4 && m.ullAvailPhys <= m.ullTotalPhys);
+    long long share = 100 - (long long)(m.ullAvailPhys / (m.ullTotalPhys / 100)) - (long long)m.dwMemoryLoad;
+    CHECK(share >= -2 && share <= 2);
+    GlobalMemoryStatus(&o); CHECK(o.dwAvailPhys <= o.dwTotalPhys && o.dwMemoryLoad <= 75);
+
+    std::string line = "\"" + self + "\" busy";
+    STARTUPINFOA su = { sizeof su }; PROCESS_INFORMATION pi;
+    if (!CreateProcessA(NULL, &line[0], NULL, NULL, FALSE, 0, NULL, NULL, &su, &pi)) { fail("CreateProcess", __LINE__, GetLastError()); return; }
+    IS(WaitForSingleObject(pi.hProcess, 30000), 0);
+    ULONGLONG made = 0, ended = 0, kernel = 0, user = 0;
+    CHECK(GetProcessTimes(pi.hProcess, (FILETIME *)&made, (FILETIME *)&ended, (FILETIME *)&kernel, (FILETIME *)&user));
+    CHECK(made && ended > made && ended - made < 300000000ull);
+    CHECK(kernel + user >= 1000000ull && user);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
+
+// API sets by name, each with a function that isn't in the DLL that most of its neighbours are in.
+static void sets() {
+    static const char *const names[][2] = {
+        { "api-ms-win-core-heap-l2-1-0.dll", "GlobalAlloc" }, { "api-ms-win-core-heap-obsolete-l1-1-0.dll", "LocalSize" }, { "api-ms-win-core-com-l2-1-1.dll", "StgOpenStorage" },
+        { "api-ms-win-core-com-l1-1-0.dll", "CoCreateInstance" }, { "api-ms-win-core-com-midlproxystub-l1-1-0.dll", "NdrDllGetClassObject" },
+        { "api-ms-win-core-debug-minidump-l1-1-0.dll", "MiniDumpWriteDump" }, { "api-ms-win-core-perfcounters-l1-1-0.dll", "PerfStartProvider" },
+        { "api-ms-win-core-registry-l1-1-0.dll", "RegLoadAppKeyW" }, { "api-ms-win-core-registry-l1-1-0.dll", "RegOpenKeyExW" }, { "api-ms-win-core-registry-l2-1-0.dll", "RegOpenKeyW" },
+        { "api-ms-win-core-shutdown-l1-1-0.dll", "InitiateSystemShutdownExW" }, { "api-ms-win-core-string-l2-1-0.dll", "CharNextW" }, { "api-ms-win-core-string-l2-1-1.dll", "SHLoadIndirectString" },
+        { "api-ms-win-core-string-l1-1-0.dll", "MultiByteToWideChar" }, { "api-ms-win-core-stringansi-l1-1-0.dll", "CharNextA" }, { "api-ms-win-core-url-l1-1-0.dll", "PathCreateFromUrlW" },
+        { "api-ms-win-eventlog-legacy-l1-1-0.dll", "RegisterEventSourceW" }, { "api-ms-win-mm-time-l1-1-0.dll", "timeGetTime" }, { "api-ms-win-ntuser-sysparams-l1-1-0.dll", "GetSystemMetrics" },
+        { "api-ms-win-shell-shdirectory-l1-1-0.dll", "SHGetFolderPathW" }, { "api-ms-win-shcore-path-l1-1-0.dll", "PathIsUNCEx" }, { "api-ms-win-shcore-registry-l1-1-0.dll", "SHDeleteKeyA" },
+        { "api-ms-win-shcore-stream-l1-1-0.dll", "IStream_Copy" }, { "api-ms-win-shcore-unicodeansi-l1-1-0.dll", "SHAnsiToUnicode" }, { "api-ms-win-security-base-l1-2-0.dll", "CheckTokenMembershipEx" },
+        { "api-ms-win-core-processthreads-l1-1-0.dll", "SetThreadToken" }, { "api-ms-win-core-timezone-l1-1-0.dll", "EnumDynamicTimeZoneInformation" },
+    };
+    for (auto &n : names) from(n[0], n[1], (FARPROC)NULL);
+    // Of a function that two DLLs have it is the same one.
+    HMODULE a = LoadLibraryA("api-ms-win-core-heap-l2-1-0.dll"), b = GetModuleHandleA("kernel32.dll");
+    CHECK(a && GetProcAddress(a, "GlobalAlloc") == GetProcAddress(b, "GlobalAlloc"));
+
+    FROM("netapi32.dll", DWORD, NetStatisticsGet, (const WCHAR *, const WCHAR *, DWORD, DWORD, BYTE **)) FROM("netapi32.dll", DWORD, NetApiBufferFree, (void *)) {
+        BYTE *at = NULL; FILETIME f; GetSystemTimeAsFileTime(&f);
+        long long now = ((long long)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10000000 - 11644473600ll;
+        IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 0, 0, &at), 0);
+        CHECK(at && *(long long *)at > 0 && llabs(now - (long long)(GetTickCount64() / 1000) - *(long long *)at) < 5 && *(long long *)(at + 8) == 0);
+        IS(pNetApiBufferFree(at), 0);
+        IS(pNetStatisticsGet(NULL, L"LanmanServer", 0, 0, &at), 0); CHECK(at && *(DWORD *)at > 0); IS(pNetApiBufferFree(at), 0);
+        IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 1, 0, &at), 124);
+        IS(pNetStatisticsGet(NULL, L"Nobody", 0, 0, &at), 2185);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     char t[MAX_PATH];
@@ -1636,12 +1749,13 @@ int main(int argc, char **argv) {
     std::string what = argv[1];
     setvbuf(stdout, NULL, _IONBF, 0);
     if (what == "service") { SERVICE_TABLE_ENTRYA e[] = { { (LPSTR)"MastTest", service_main }, { NULL, NULL } }; return StartServiceCtrlDispatcherA(e) ? 0 : 1; }
+    if (what == "busy") { DWORD until = GetTickCount() + 300; volatile unsigned n = 0; while (GetTickCount() < until) n++; return 0; }
     static const struct { const char *name; void (*run)(); } parts[] = {
         { "power", power }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
-        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small },
+        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

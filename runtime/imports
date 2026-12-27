@@ -115,6 +115,8 @@ pthread_mutex_lock runtime::host::pthread_mutex_lock i>i
 pthread_mutex_unlock runtime::host::pthread_mutex_unlock i>i
 waitid runtime::host::waitid iiii>i
 tape_waitpid runtime::host::waitpid iii>i
+tape_wait4 runtime::host::wait4 iiii>i
+mast_cpu_number runtime::host::pthread_cpu_number_np i>i
 tape_kill runtime::host::kill ii>i
 dispatch_retain runtime::host::dispatch_retain i>i
 dispatch_release runtime::host::dispatch_release i>i
