@@ -93,6 +93,8 @@ const OLD_TIMER: u64 = 7;
 const IO: u64 = 8;
 /// BindIoCompletionCallback's, whose callback gets less.
 const OLD_IO: u64 = 9;
+/// A notice of power's, whose callback's result is a record of what happened and the memory with a setting, or 0.
+const NOTICE: u64 = 10;
 /// Of an item for I/O: how many operations StartThreadpoolIo announced that haven't ended, in DUE's place, and the
 /// object that its file has for a port, in OBJECT's, which has the item at IO_ITEM. A callback's result is a record of
 /// the OVERLAPPED, the error and the count of bytes.
@@ -204,7 +206,7 @@ fn unqueue<S: Sys>(s: &S, item: u64) {
         let e = peek(at);
         if peek(e + E_ITEM) == item {
             poke(at, peek(e + E_NEXT));
-            if peek(item + KIND) == IO || peek(item + KIND) == OLD_IO { give_back(peek(e + E_RESULT)); }
+            if peek(item + KIND) == IO || peek(item + KIND) == OLD_IO || peek(item + KIND) == NOTICE { give_back(peek(e + E_RESULT)); }
             give_back(e);
             poke(item + PENDING, peek(item + PENDING) - 1);
         } else {
@@ -256,6 +258,13 @@ fn run<S: Sys>(s: &S, item: u64, result: u64) -> Result<(), Fault> {
         IO => { let (o, e, b) = (peek(result), peek(result + 8), peek(result + 16)); give_back(result); s.call(f, &[n, c, o, e, b, item]) }
         OLD_IO => { let (o, e, b) = (peek(result), peek(result + 8), peek(result + 16)); give_back(result); s.call(f, &[e, b, o]) }
         OLD_WORK => s.call(f, &[c]),
+        NOTICE => {
+            let (what, setting) = (peek(result), peek(result + 8));
+            give_back(result);
+            let r = s.call(f, &[c, what, setting]);
+            if setting != 0 { crate::k_memory::free_guest(s, setting); }
+            r
+        }
         // WAITORTIMERCALLBACK: whether a timer or a timeout ended the wait.
         _ => s.call(f, &[c, result]),
     };
@@ -320,6 +329,30 @@ fn close<S: Sys>(s: &S, item: u64) {
     poke(item + CLOSED, 1);
     finished(s, item);
 }
+
+// Notices of power, see `display`: they come one after another in a thread of their own, which is there from the first on, as the host's
+// thread that tells of them can't make one.
+
+pub fn notice_item<S: Sys>(s: &S, function: u64, context: u64) -> u64 {
+    if s.p(NOTICE_POOL) == 0 {
+        let p = new_pool(s);
+        if p == 0 { return 0; }
+        poke(p + MOST, 1);
+        poke(p + LEAST, 1);
+        if start(s, p, threads::POOL_WORKER) == 0 { drop_record(s, p); return 0; }
+        poke(p + WORKERS, 1);
+        s.set_p(NOTICE_POOL, p);
+    }
+    new_item(s, NOTICE, function, context, s.p(NOTICE_POOL), 0, 0)
+}
+pub fn notice<S: Sys>(s: &S, item: u64, what: u64, setting: u64) {
+    let r = keep(16);
+    poke(r, what);
+    poke(r + 8, setting);
+    enqueue(s, item, r);
+}
+/// Nothing more comes; a callback that runs may be the one that asks for this.
+pub fn notice_ended<S: Sys>(s: &S, item: u64) { poke(item + RUNNING, peek(item + RUNNING) + 1); unqueue(s, item); poke(item + RUNNING, peek(item + RUNNING) - 1); close(s, item); }
 
 // Waiters.
 

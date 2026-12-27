@@ -505,7 +505,10 @@ pub const PIPES_MADE: u64 = 0x888;
 /// `KUSER_SHARED_DATA` lies above the one that the guest sees.
 pub const PLACES_AT: u64 = 0x890;
 pub const SHARED_MOVED: u64 = 0x898;
-pub const PROCESS_SIZE: u64 = 0x8A0;
+/// Whether the host tells of the Mac's power, see `display::watch_power`, and the thread pool of those callbacks.
+pub const POWER_WATCHED: u64 = 0x8A0;
+pub const NOTICE_POOL: u64 = 0x8A8;
+pub const PROCESS_SIZE: u64 = 0x8B0;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

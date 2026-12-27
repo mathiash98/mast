@@ -41,6 +41,55 @@ template <class T> static T from(const char *dll, const char *name, T) {
 }
 #define FROM(dll, result, name, args) typedef result (WINAPI *name##_t) args; name##_t p##name = from(dll, #name, (name##_t)NULL); if (p##name)
 
+// What a window and callbacks hear when the Mac sleeps and wakes, which run.sh makes up.
+#ifndef DEVICE_NOTIFY_CALLBACK
+#define DEVICE_NOTIFY_CALLBACK 2
+#endif
+static WPARAM heard[8]; static LONG heard_count;
+static ULONG CALLBACK power_callback(void *context, ULONG type, void *setting) {
+    auto *b = (POWERBROADCAST_SETTING *)setting;
+    LONG *of = (LONG *)context;
+    if (of[0] < 7) of[1 + of[0]] = type == PBT_POWERSETTINGCHANGE ? b->DataLength == 4 ? (LONG)(0x100 + b->Data[0]) : -1 : setting ? -2 : (LONG)type;
+    InterlockedIncrement(&of[0]);
+    return 0;
+}
+static LRESULT CALLBACK power_window(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_POWERBROADCAST && w != PBT_POWERSETTINGCHANGE && heard_count < 8) heard[heard_count++] = w;
+    return DefWindowProcA(h, m, w, l);
+}
+static void sleeps() {
+    static LONG slept[8], source[8], gone[8];
+    // DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    struct { ULONG (CALLBACK *call)(void *, ULONG, void *); void *context; } one = { power_callback, slept }, two = { power_callback, source }, three = { power_callback, gone };
+    HPOWERNOTIFY a = NULL, b = NULL, c = NULL;
+    FROM("powrprof.dll", DWORD, PowerRegisterSuspendResumeNotification, (DWORD, HANDLE, HPOWERNOTIFY *));
+    FROM("powrprof.dll", DWORD, PowerUnregisterSuspendResumeNotification, (HPOWERNOTIFY));
+    FROM("powrprof.dll", DWORD, PowerSettingRegisterNotification, (LPCGUID, DWORD, HANDLE, HPOWERNOTIFY *));
+    IS(pPowerRegisterSuspendResumeNotification(0, &one, &a), ERROR_INVALID_PARAMETER);
+    IS(pPowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &one, &a), 0);
+    IS(pPowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &three, &c), 0);
+    CHECK(a && c && a != c);
+    IS(pPowerUnregisterSuspendResumeNotification(c), 0);
+    IS(pPowerUnregisterSuspendResumeNotification(c), ERROR_INVALID_HANDLE);
+    SYSTEM_POWER_STATUS st; GetSystemPowerStatus(&st);
+    static const GUID mains = { 0x5D3E9A59, 0xE9D5, 0x4B00, { 0xA6, 0xBD, 0xFF, 0x34, 0xFF, 0x51, 0x65, 0x48 } };
+    IS(pPowerSettingRegisterNotification(&mains, DEVICE_NOTIFY_CALLBACK, &two, &b), 0);
+    // A window that never shows hears it, too.
+    WNDCLASSA wc = {}; wc.lpfnWndProc = power_window; wc.lpszClassName = "Sleeps"; wc.hInstance = GetModuleHandleA(NULL);
+    RegisterClassA(&wc);
+    HWND h = CreateWindowA("Sleeps", "", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    for (DWORD end = GetTickCount() + 10000; heard_count < 4 && GetTickCount() < end;) {
+        MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+        Sleep(20);
+    }
+    CHECK(heard_count == 4 && heard[0] == PBT_APMSUSPEND && heard[1] == PBT_APMRESUMEAUTOMATIC && heard[2] == PBT_APMRESUMESUSPEND && heard[3] == PBT_APMPOWERSTATUSCHANGE);
+    CHECK(slept[0] == 3 && slept[1] == PBT_APMSUSPEND && slept[2] == PBT_APMRESUMEAUTOMATIC && slept[3] == PBT_APMRESUMESUSPEND);
+    // The setting comes at once, and not again while it is the same.
+    CHECK(source[0] >= 1); IS(source[1], 0x100 + (st.ACLineStatus == 1 ? 0 : 1));
+    IS(gone[0], 0);
+    IS(pPowerUnregisterSuspendResumeNotification(a), 0);
+    DestroyWindow(h);
+}
 static void power() {
     SYSTEM_POWER_STATUS st;
     memset(&st, 0xAA, sizeof st);
@@ -1708,7 +1757,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     if (what == "service") { SERVICE_TABLE_ENTRYA e[] = { { (LPSTR)"MastTest", service_main }, { NULL, NULL } }; return StartServiceCtrlDispatcherA(e) ? 0 : 1; }
     static const struct { const char *name; void (*run)(); } parts[] = {
-        { "power", power }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
+        { "power", power }, { "sleeps", sleeps }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },

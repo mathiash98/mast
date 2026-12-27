@@ -79,6 +79,7 @@ const EV_TRAY: u64 = 14;
 const EV_LAYOUT: u64 = 15;
 const EV_SOON: u64 = 16;
 const EV_VOICE: u64 = 17;
+const EV_POWER: u64 = 18;
 /// A drag over a window, from the host to the window's thread: wParam has its event, see `dispatch`.
 pub const DRAG_MESSAGE: u64 = 0x7FFF0002;
 
@@ -601,6 +602,7 @@ pub fn start_ui<S: Sys>(s: &S) {
     if t == 0 { return; }
     s.set_p(UI_THREAD, t);
     s.ui(UI_START, t, 0, 0, 0, 0, 0);
+    crate::display::watch_power(s);
     crate::icons::announce_program(s);
 }
 
@@ -3172,6 +3174,7 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
     if kind == EV_TRAY { crate::tray::event(s, a, b, c, d); return; }
     if kind == EV_LAYOUT { layout_changed(s); return; }
     if kind == EV_VOICE { crate::voice::event(s, id, a, b, c, d); return; }
+    if kind == EV_POWER { crate::display::power_changed(s, a); return; }
     if kind == EV_QUIT { crate::quit::event(s, a); return; }
     let w = record(s, id);
     if w == 0 || !top_level(s, w) { return; }

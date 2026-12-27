@@ -35,6 +35,8 @@
 #include <IOKit/ps/IOPSKeys.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOBSD.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <IOKit/storage/IOBlockStorageDriver.h>
 #include <mach/mach.h>
 #include <sys/mount.h>
@@ -53,7 +55,7 @@ enum {
 };
 // The events that go to mast_ui_event.
 enum {
-    EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE
+    EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE, EV_POWER
 };
 // Window flags of UI_WINDOW_NEW.
 enum { W_TITLED = 1, W_RESIZABLE = 2, W_CLOSABLE = 4, W_MINIMIZABLE = 8, W_TOOL = 16, W_TOPMOST = 32, W_POPUP = 64, W_QUIET = 128, W_THROUGH = 256 };
@@ -168,6 +170,55 @@ void mast_ui_tray_event(uint64_t number, uint64_t what, int64_t x, int64_t y) { 
 void mast_ui_voice_event(uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { if (!mast_tape) to_runtime(EV_VOICE, id, a, b, c, d); }
 static Slot *slot_with(uint64_t id) { for (int i = 0; id && i < SLOTS; i++) if (slots[i].used && slots[i].id == id) return &slots[i]; return NULL; }
 NSView *mast_ui_voice_view(uint64_t id) { Slot *s = slot_with(id); return s && s->window && [s->window isVisible] ? s->view : nil; }
+
+// The Mac's sleep and power, for WM_POWERBROADCAST: what: 4 before it sleeps, 0x12 and 7 once it woke, 0xA when it changed between the mains
+// and the battery, or the battery's charge did. A program without a window has records of its own for this.
+static uint64_t power_record;
+uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+static io_connect_t power_port;
+static void power_event(uint64_t what) {
+    mast_runtime_lock();
+    mast_tape_event(power_record, EV_POWER, 0, what, 0, 0, 0);
+    mast_runtime_unlock();
+}
+static void power_told(void *queue, io_service_t service, natural_t type, void *about) {
+    (void)service;
+    if (type == kIOMessageCanSystemSleep) IOAllowPowerChange(power_port, (long)about);
+    else if (type == kIOMessageSystemWillSleep) {
+        // Windows gives programs two seconds at most; this is long enough to save something and to say goodbye to a server.
+        power_event(4);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), (dispatch_queue_t)queue, ^{ IOAllowPowerChange(power_port, (long)about); });
+    } else if (type == kIOMessageSystemHasPoweredOn) { power_event(0x12); power_event(7); }
+}
+static void watch_power(uint64_t record) {
+    if (power_record) return;
+    power_record = record;
+    dispatch_queue_t queue = dispatch_queue_create("mast.power", DISPATCH_QUEUE_SERIAL);
+    // MAST_POWER_EVENTS, for tests: these events a second apart, and nothing of the Mac's own.
+    const char *made = getenv("MAST_POWER_EVENTS");
+    if (made && *made) {
+        char *all = strdup(made);
+        dispatch_async(queue, ^{ for (char *p = all; *p;) { sleep(1); power_event(strtoull(p, &p, 0)); while (*p == ' ') p++; } free(all); });
+        return;
+    }
+    dispatch_async(queue, ^{
+        io_object_t notifier;
+        IONotificationPortRef port = NULL;
+        power_port = IORegisterForSystemPower(queue, &port, power_told, &notifier);
+        if (power_port && port) IONotificationPortSetDispatchQueue(port, queue);
+        static int source, time;
+        static uint64_t had;
+        had = mast_ui(UI_POWER, 0, 0, 0, 0, 0, 0);
+        void (^look)(int) = ^(int token) {
+            (void)token;
+            // Not each minute less that the battery lasts.
+            uint64_t now = mast_ui(UI_POWER, 0, 0, 0, 0, 0, 0);
+            if ((uint32_t)now != (uint32_t)had) { had = now; power_event(0xA); }
+        };
+        notify_register_dispatch(kIOPSNotifyPowerSource, &source, queue, look);
+        notify_register_dispatch(kIOPSNotifyTimeRemaining, &time, queue, look);
+    });
+}
 
 // The Mac's keyboard layout is another.
 static void layout_changed(void) { to_runtime(EV_LAYOUT, 0, 0, 0, 0, 0); }
@@ -2302,7 +2353,8 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
     }
     case UI_POWER: {
         // The Mac's power: bit 0: it has a battery, 1: it is on mains, 2: it charges; bits 8 to 15 percent; from bit 32
-        // the seconds left. 0: nothing is known.
+        // the seconds left. 0: nothing is known. With a: from now on the runtime hears of changes, by the thread's records b.
+        if (a) { watch_power(b); return 0; }
         CFTypeRef info = IOPSCopyPowerSourcesInfo();
         if (!info) return 0;
         CFArrayRef list = IOPSCopyPowerSourcesList(info);

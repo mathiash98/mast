@@ -444,7 +444,14 @@ const N_HANDLE: u64 = 8;
 const N_WINDOW: u64 = 16;
 const N_ALL: u64 = 24;
 const N_CLASS: u64 = 32;
-const N_SIZE: u64 = 48;
+/// One of power: whether it is for sleep and waking or for a setting; the setting's GUID is at N_CLASS, and what it was last; and the
+/// item of a callback's thread, see `pool`.
+const N_POWER: u64 = 48;
+const N_LAST: u64 = 56;
+const N_ITEM: u64 = 64;
+const N_SIZE: u64 = 72;
+const SLEEP: u64 = 1;
+const SETTING: u64 = 2;
 fn new_notice<S: Sys>(s: &S, window: u64) -> u64 {
     let n = keep(N_SIZE);
     s.set_p(NOTICE_NEXT, s.p(NOTICE_NEXT) + 1);
@@ -477,6 +484,7 @@ pub fn UnregisterDeviceNotification<S: Sys>(s: &S, h: u64) -> Answer {
     while n != 0 && peek(n + N_HANDLE) != h { before = n; n = peek(n + N_NEXT); }
     if n == 0 { set_last_error(s, 6); return Ok(0); }
     if before == 0 { s.set_p(NOTICES, peek(n + N_NEXT)); } else { poke(before + N_NEXT, peek(n + N_NEXT)); }
+    if peek(n + N_ITEM) != 0 { crate::pool::notice_ended(s, peek(n + N_ITEM)); }
     give_back(n);
     Ok(1)
 }
@@ -527,32 +535,116 @@ fn power_setting<S: Sys>(s: &S, id: (u64, u64)) -> Option<(u64, u64, u64)> {
         _ => return None,
     })
 }
-/// RegisterPowerSettingNotification: the window gets the value that a setting has now, as WM_POWERBROADCAST 0x218 with
-/// PBT_POWERSETTINGCHANGE 0x8013. Partial: what changes later isn't told.
+/// Has the host tell when the Mac goes to sleep, wakes, and changes from the mains to the battery or back; once it has a reason: a
+/// window, or a program that asked.
+pub fn watch_power<S: Sys>(s: &S) {
+    if s.p(POWER_WATCHED) != 0 { return; }
+    let t = if s.p(UI_THREAD) != 0 { s.p(UI_THREAD) } else { s.new_thread() };
+    if t == 0 { return; }
+    s.set_p(POWER_WATCHED, 1);
+    s.ui(crate::k_power::UI_POWER, 1, t, 0, 0, 0, 0);
+}
+/// WM_POWERBROADCAST for every top-level window: PBT_APMSUSPEND 4 before the Mac sleeps, PBT_APMRESUMEAUTOMATIC 0x12 and
+/// PBT_APMRESUMESUSPEND 7 when it wakes, PBT_APMPOWERSTATUSCHANGE 0xA. Who asked for sleep and waking by a callback gets the first
+/// three there, and who asked for a setting gets it if it is another now.
+pub fn power_changed<S: Sys>(s: &S, what: u64) {
+    let list = window::top_levels(s);
+    let mut i = 0u64;
+    while peek(list + 8 * i) != 0 {
+        let w = peek(list + 8 * i);
+        if !crate::foreign::is(w) { window::post(s, w, 0x218, what, 0); }
+        i += 1;
+    }
+    give_back(list);
+    let mut n = s.p(NOTICES);
+    while n != 0 {
+        let next = peek(n + N_NEXT);
+        if peek(n + N_POWER) == SLEEP && what != 0xA {
+            let w = window::record(s, peek(n + N_WINDOW));
+            // A top-level window has heard of it.
+            if peek(n + N_ITEM) != 0 { crate::pool::notice(s, peek(n + N_ITEM), what, 0); } else if w != 0 && !window::top_level(s, w) { window::post(s, w, 0x218, what, 0); }
+        }
+        if peek(n + N_POWER) == SETTING && what == 0xA { let _ = tell_setting(s, n, false); }
+        n = next;
+    }
+}
+/// Tells what a setting is as PBT_POWERSETTINGCHANGE 0x8013, if that is new: a POWERBROADCAST_SETTING, which a window gets later, so it
+/// stays; a callback's goes after it.
+fn tell_setting<S: Sys>(s: &S, n: u64, first: bool) -> Answer {
+    let id = (peek(n + N_CLASS), peek(n + N_CLASS + 8));
+    let Some((low, high, size)) = power_setting(s, id) else { return Ok(0); };
+    if !first && peek(n + N_LAST) == low { return Ok(0); }
+    poke(n + N_LAST, low);
+    let (item, w) = (peek(n + N_ITEM), window::record(s, peek(n + N_WINDOW)));
+    if item == 0 && w == 0 { return Ok(0); }
+    let at = crate::process::guest_keep(s, 40);
+    if at == 0 { return Ok(0); }
+    s.w64(at, id.0)?;
+    s.w64(at + 8, id.1)?;
+    s.w32(at + 16, size)?;
+    s.w64(at + 20, low)?;
+    s.w64(at + 28, high)?;
+    if item != 0 { crate::pool::notice(s, item, 0x8013, at); } else { window::post(s, w, 0x218, 0x8013, at); }
+    Ok(0)
+}
+/// A notice of power for a window (flags DEVICE_NOTIFY_WINDOW_HANDLE 0), a service (1), which hears nothing, or a callback (2), whose
+/// DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS are the function and its context. 0 for others.
+fn power_notice<S: Sys>(s: &S, kind: u64, recipient: u64, flags: u64) -> Answer {
+    let flags = flags & 0xFFFFFFFF;
+    let mut item = 0u64;
+    if flags > 2 { return Ok(0); }
+    if flags == 2 {
+        if recipient == 0 { return Ok(0); }
+        let (f, context) = (s.rp(recipient)?, s.rp(recipient + s.word(recipient))?);
+        if f == 0 { return Ok(0); }
+        item = crate::pool::notice_item(s, f, context);
+        if item == 0 { return Ok(0); }
+    }
+    let n = new_notice(s, if flags == 0 { recipient } else { 0 });
+    poke(n + N_POWER, kind);
+    poke(n + N_ITEM, item);
+    watch_power(s);
+    Ok(n)
+}
+/// RegisterPowerSettingNotification: who asks gets the value that a setting has now, and each time that it is another. Partial: of what
+/// `power_setting` knows only the mains and the battery change, and a service hears nothing.
 pub fn RegisterPowerSettingNotification<S: Sys>(s: &S, recipient: u64, setting: u64, flags: u64) -> Answer {
     let id = (s.r64(setting)?, s.r64(setting + 8)?);
-    let n = new_notice(s, 0);
-    let w = window::record(s, recipient);
-    if flags & 0xFFFFFFFF == 0 && w != 0 {
-        if let Some((low, high, size)) = power_setting(s, id) {
-            // POWERBROADCAST_SETTING. The message is taken later, so it stays.
-            let at = crate::process::guest_keep(s, 40);
-            if at != 0 {
-                s.w64(at, id.0)?;
-                s.w64(at + 8, id.1)?;
-                s.w32(at + 16, size)?;
-                s.w64(at + 20, low)?;
-                s.w64(at + 28, high)?;
-                window::post(s, w, 0x218, 0x8013, at);
-            }
-        }
-    }
-    Ok(peek(n + N_HANDLE))
+    let n = power_notice(s, SETTING, recipient, flags)?;
+    if n == 0 { return crate::k_base::fail(s, 87); }
+    poke(n + N_CLASS, id.0);
+    poke(n + N_CLASS + 8, id.1);
+    let h = peek(n + N_HANDLE);
+    tell_setting(s, n, true)?;
+    Ok(h)
 }
 pub fn UnregisterPowerSettingNotification<S: Sys>(s: &S, h: u64) -> Answer { UnregisterDeviceNotification(s, h) }
-/// Partial: as RegisterPowerSettingNotification.
-pub fn RegisterSuspendResumeNotification<S: Sys>(s: &S, _recipient: u64, _flags: u64) -> Answer { let n = new_notice(s, 0); Ok(peek(n + N_HANDLE)) }
+/// Partial: a service hears nothing.
+pub fn RegisterSuspendResumeNotification<S: Sys>(s: &S, recipient: u64, flags: u64) -> Answer {
+    let n = power_notice(s, SLEEP, recipient, flags)?;
+    if n == 0 { crate::k_base::fail(s, 87) } else { Ok(peek(n + N_HANDLE)) }
+}
 pub fn UnregisterSuspendResumeNotification<S: Sys>(s: &S, h: u64) -> Answer { UnregisterDeviceNotification(s, h) }
+/// powrprof's own: the recipient can only be a callback. An error is the answer, and the handle goes to `to`.
+pub fn PowerRegisterSuspendResumeNotification<S: Sys>(s: &S, flags: u64, recipient: u64, to: u64) -> Answer {
+    if to == 0 || flags & 0xFFFFFFFF != 2 { return Ok(87); }
+    s.span(to, s.word(to), WRITE)?;
+    let n = power_notice(s, SLEEP, recipient, flags)?;
+    if n == 0 { return Ok(87); }
+    s.wp(to, peek(n + N_HANDLE))?;
+    Ok(0)
+}
+/// Partial: as RegisterPowerSettingNotification.
+pub fn PowerSettingRegisterNotification<S: Sys>(s: &S, setting: u64, flags: u64, recipient: u64, to: u64) -> Answer {
+    if setting == 0 || to == 0 || flags & 3 == 0 { return Ok(87); }
+    s.span(to, s.word(to), WRITE)?;
+    let h = RegisterPowerSettingNotification(s, recipient, setting, flags)?;
+    if h == 0 { return Ok(87); }
+    s.wp(to, h)?;
+    Ok(0)
+}
+/// Both of powrprof's: ERROR_INVALID_HANDLE for one that isn't there.
+pub fn PowerUnregisterSuspendResumeNotification<S: Sys>(s: &S, h: u64) -> Answer { if UnregisterDeviceNotification(s, h)? != 0 { Ok(0) } else { Ok(6) } }
 
 // Touch and pens: there are none. The mouse as a pointer is in pointer.rt.
 

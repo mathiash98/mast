@@ -681,7 +681,8 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | **Several displays, scales, full screen** | As the program asks, while the Mac's display keeps its mode | ● |
 | **Input methods** | Type into programs. Programs can't draw the composition themselves | ◐ |
 | **Printing** | [The Mac's printers and panels](#printing), pages as pictures. Not yet tried with a real printer | ◐ |
-| **Dark mode, sleep and wake** | Not told to programs | ○ |
+| **Sleep, wake and power** | Told to programs by `WM_POWERBROADCAST` and the callbacks that they register | ● |
+| **Dark mode** | Not told to programs | ○ |
 | **[VoiceOver](#voiceover)** | Reads and uses standard controls, and what programs say through UI Automation or `IAccessible`. Not yet tried by a person | ◐ |
 
 #### COM, network, security, media
@@ -2117,7 +2118,7 @@ are the reference.
 | A table of exceptions for single programs, updates, a notarised release | Before the alpha |
 | The sandbox as the default, with a process outside of it that helps | After the alpha |
 | Macs or builds without the entitlement | After the alpha. [The build for Rosetta 2](rosetta.md) is there today |
-| Dark mode, sleep and wake, alternate data streams, composition by programs | Open |
+| Dark mode, alternate data streams, composition by programs | Open |
 
 The small gaps of each part are in its own section, under "Not there".
 

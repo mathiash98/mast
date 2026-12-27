@@ -85,13 +85,15 @@ PowerWriteValueMax u32(handle,ptr,ptr,u32) stub 5 -
 PowerWriteValueMin u32(handle,ptr,ptr,u32) stub 5 -
 PowerWriteValueUnitsSpecifier u32(handle,ptr,ptr,ptr,u32) stub 5 -
 
-module sys_rest powerbase
-PowerRegisterSuspendResumeNotification u32(u32,handle,ptr) partial
-PowerUnregisterSuspendResumeNotification u32(ptr) stub 0 -
+module display powerbase
+PowerRegisterSuspendResumeNotification u32(u32,handle,ptr) implemented
+PowerUnregisterSuspendResumeNotification u32(ptr) implemented
+
+module display powersetting
+PowerSettingRegisterNotification u32(ptr,u32,handle,ptr) partial
+PowerSettingUnregisterNotification = powrprof.PowerUnregisterSuspendResumeNotification
 
 module sys_rest powersetting
-PowerSettingRegisterNotification u32(ptr,u32,handle,ptr) partial
-PowerSettingUnregisterNotification u32(ptr) stub 0 -
 PowerRegisterForEffectivePowerModeNotifications i32(u32,ptr,ptr,ptr) implemented
 PowerUnregisterFromEffectivePowerModeNotifications i32(ptr) stub 0 -
 
