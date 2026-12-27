@@ -718,6 +718,7 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | Clipboard and OLE drag and drop, with the Mac's pasteboard both ways | `clipboard.rt`, `dragdrop.rt` |
 | Files' open and save dialogs, folders, colours and fonts as the Mac's panels; what a person picks becomes a grant for the container: a picked file's folder is a drive (`F:\notes.txt`), and a picked folder is a folder on its drive (`G:\SteamLibrary`), as programs like Steam take no drive's root | `comdlg.rt`, `com.rt`, `grants.rt` |
 | shell32 and shlwapi: known folders, ShellExecute, file operations, the Trash, shortcuts, notifications, icons | `shellapi.rt`, `shell.rt`, `shelllink.rt`, `shlwapi.rt` |
+| The shell's objects: known folders, `IFileOperation`, items with properties and pictures, collections. Jump lists, progress dialogs and the pictures of what is dragged are taken and not shown | `shellobjects.rt`, `com.rt` |
 | Mac apps for installed programs: a shortcut in the Start menu or on the desktop becomes a bundle in `~/Applications/Mast`, with the program's icon. Moved to the Trash, it asks whether to uninstall the program | `bundles.rt`, `host/bundles.m`, `host/app.m` |
 | Mast.app opens .exe and .msi files from Finder. A program without an icon shows Mast's | `host/app.m`, `host/ui.m` |
 | `mast_options` with a view to draw in (`MAST_WINDOWS_EMBED`), and events: ended, crashed, missing export | `include/mast.h`, `host/ui.m`, `host/events.c` |

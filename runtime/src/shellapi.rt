@@ -632,6 +632,37 @@ pub fn shell_icon<S: Sys>(s: &S, kind: u64, size: i64) -> u64 {
     }
     crate::icons::icon_from_pixels(s, p, size, size)
 }
+fn is_program(ext: Wide) -> bool { lower_is(ext, b"exe") || lower_is(ext, b"com") || lower_is(ext, b"scr") }
+/// What a person calls a file's kind.
+pub fn type_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Wide {
+    let ext = extension(path);
+    let mut b = Buffer::new(s);
+    if folder { b.ascii(b"File folder"); }
+    else if is_program(ext) { b.ascii(b"Application"); }
+    else if kind_of(s, path, ext).count != 0 { b.wide(kind_of(s, path, ext)); }
+    else if ext.count == 0 { b.ascii(b"File"); }
+    else { let mut i = 0u64; while i < ext.count { b.unit(text::upper(ext.get(i))); i += 1; } b.ascii(b" File"); }
+    b.done()
+}
+/// A new icon: a program's own, if one is named that has any, or one of the shell's.
+fn icon_of<S: Sys>(s: &S, program: Wide, index: u64, size: i64) -> Answer {
+    let mut icon = 0u64;
+    if program.count != 0 {
+        let g = guest_text(s, crate::path::full(s, program));
+        let p = crate::process::guest_keep(s, 8);
+        let _ = PrivateExtractIconsW(s, g, 0, size as u64, size as u64, p, 0, 1, 0)?;
+        icon = s.r64(p)?;
+        crate::k_memory::free_guest(s, p);
+        guest_free(s, g);
+    }
+    Ok(if icon != 0 { icon } else { shell_icon(s, index, size) })
+}
+/// The icon of a file or folder that is there, at a size.
+pub fn icon_at<S: Sys>(s: &S, path: Wide, size: i64) -> Answer {
+    let folder = attributes_of(s, path)? & 0x10 != 0;
+    let program = !folder && is_program(extension(path));
+    icon_of(s, if program { path } else { Wide { at: 0, count: 0 } }, if folder { ICON_FOLDER } else if program { ICON_PROGRAM } else { ICON_DOCUMENT }, size)
+}
 /// Partial: the icons are a program's own and the shell's four, not the Mac's for a type; the system's image list has the four alone.
 /// There are no overlays or links.
 ///
@@ -649,7 +680,7 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
     };
     let folder = attributes & 0x10 != 0;
     let ext = extension(path);
-    let program = !folder && (lower_is(ext, b"exe") || lower_is(ext, b"com") || lower_is(ext, b"scr"));
+    let program = !folder && is_program(ext);
     // SHGFI_EXETYPE: "PE" and Windows 6.0 for a program with windows.
     if flags & 0x2000 != 0 { return Ok(if program { 0x06004550 } else { 0 }); }
     let index = if folder { if flags & 2 != 0 { ICON_OPEN_FOLDER } else { ICON_FOLDER } } else if program { ICON_PROGRAM } else { ICON_DOCUMENT };
@@ -662,17 +693,8 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
             result = if small { a } else { b };
         }
         if flags & 0x100 != 0 {
-            // A program that is there has its own.
-            let mut icon = 0u64;
-            if program && flags & 0x10 == 0 {
-                let g = guest_text(s, crate::path::full(s, path));
-                let p = crate::process::guest_keep(s, 8);
-                let _ = PrivateExtractIconsW(s, g, 0, if small { 16 } else { 32 }, if small { 16 } else { 32 }, p, 0, 1, 0)?;
-                icon = s.r64(p)?;
-                crate::k_memory::free_guest(s, p);
-                guest_free(s, g);
-            }
-            s.w64(info, if icon != 0 { icon } else { shell_icon(s, index, if small { 16 } else { 32 }) })?;
+            let icon = icon_of(s, if program && flags & 0x10 == 0 { path } else { Wide { at: 0, count: 0 } }, index, if small { 16 } else { 32 })?;
+            s.w64(info, icon)?;
             s.w32(info + 8, index)?;
         }
         if flags & 0x200 != 0 {
@@ -680,13 +702,7 @@ fn file_info<S: Sys>(s: &S, path_at: u64, given: u64, info: u64, size: u64, flag
             write_text(s, info + 16, 260, if name.count == 0 { path } else { name }, narrow)?;
         }
         if flags & 0x400 != 0 {
-            let mut b = Buffer::new(s);
-            if folder { b.ascii(b"File folder"); }
-            else if program { b.ascii(b"Application"); }
-            else if kind_of(s, path, ext).count != 0 { b.wide(kind_of(s, path, ext)); }
-            else if ext.count == 0 { b.ascii(b"File"); }
-            else { let mut i = 0u64; while i < ext.count { b.unit(text::upper(ext.get(i))); i += 1; } b.ascii(b" File"); }
-            write_text(s, info + if narrow { 276 } else { 536 }, 80, b.done(), narrow)?;
+            write_text(s, info + if narrow { 276 } else { 536 }, 80, type_name(s, path, folder), narrow)?;
         }
         if flags & 0x800 != 0 {
             // SFGAO_FILESYSTEM, and for a folder SFGAO_FOLDER and SFGAO_FILESYSANCESTOR; copy, move, rename, delete.
@@ -724,6 +740,7 @@ const FOF_WANTMAPPINGHANDLE: u64 = 0x20;
 const FOF_ALLOWUNDO: u64 = 0x40;
 const FOF_FILESONLY: u64 = 0x80;
 const FOF_NORECURSION: u64 = 0x1000;
+const FOF_WANTNUKEWARNING: u64 = 0x4000;
 // What the function says where winerror's numbers have nothing, from its page.
 const DE_SAMEFILE: u64 = 0x71;
 const DE_MANYSRC1DEST: u64 = 0x72;
@@ -984,9 +1001,7 @@ fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
             let r = if attributes == NOTHING { 2 }
             // The folders that a pattern finds are none of the folder's own files.
             else if pattern && is_folder && flags & (FOF_FILESONLY | FOF_NORECURSION) != 0 { 0 }
-            else if what == FO_DELETE {
-                if (flags & FOF_ALLOWUNDO != 0 && trash(s, item)) || remove_all(s, item, flags & FOF_NORECURSION == 0)? { 0 } else { reason(s)? }
-            } else {
+            else if what == FO_DELETE { delete_one(s, item, flags)? } else {
                 // Into a folder that is there or is meant to be one, or as the name given.
                 let slash = named.get(named.count - 1) == 92 || named.get(named.count - 1) == 47;
                 let into = what != FO_RENAME && (pattern || (!each && (n > 1 || (slash && !is_folder) || crate::k_files::folder_exists(s, target))));
@@ -1001,6 +1016,16 @@ fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
     if failed != 0 { s.w32(op + 36, 1)?; }
     if flags & FOF_WANTMAPPINGHANDLE != 0 { let object = mappings(s, renamed.at, renamed.size / 32)?; s.w64(op + 40, object)?; }
     Ok(failed)
+}
+/// One thing deleted as FO_DELETE does it, 0 or an error: with FOF_ALLOWUNDO it goes to the Trash if that can be. If not it is gone, unless
+/// FOF_WANTNUKEWARNING wants somebody asked before, as nobody can say yes.
+pub fn delete_one<S: Sys>(s: &S, item: Wide, flags: u64) -> Answer {
+    if flags & FOF_ALLOWUNDO != 0 {
+        if trash(s, item) { return Ok(0); }
+        // ERROR_CANCELLED.
+        if flags & FOF_WANTNUKEWARNING != 0 { return Ok(1223); }
+    }
+    if remove_all(s, item, flags & FOF_NORECURSION == 0)? { Ok(0) } else { reason(s) }
 }
 /// Into the Mac's Trash, as the Recycle Bin.
 fn trash<S: Sys>(s: &S, item: Wide) -> bool {

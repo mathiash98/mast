@@ -826,6 +826,52 @@ pub fn PSCreateMemoryPropertyStore<S: Sys>(s: &S, iid: u64, to: u64) -> Answer {
     release(s, o)?;
     Ok(done)
 }
+/// A new store with what there is to say of a file or folder: its name, kind, size, times and attributes. 0 without memory.
+pub fn of_file<S: Sys>(s: &S, path: Wide) -> Answer {
+    let o = new(s, PROP_STORE, M_SIZE);
+    if o == 0 { return Ok(0); }
+    give_part(s, o, PROP_STORE_NAMED);
+    give_part(s, o, PROP_STORE_BAG);
+    let at = room(s, 40);
+    if at == 0 { return Ok(o); }
+    let g = crate::shellapi::guest_text(s, path);
+    let there = crate::k_files::GetFileAttributesExW(s, g, 0, at)? != 0;
+    crate::shellapi::guest_free(s, g);
+    if there {
+        // WIN32_FILE_ATTRIBUTE_DATA: the attributes, the times made, asked and written, and the size, its upper half first.
+        let bits = s.r32(at)?;
+        let folder = bits & 0x10 != 0;
+        let name = path.from(path.after_last(92));
+        let shown = if name.count == 0 { path } else { name };
+        let dot = name.after_last(46);
+        let ending = if folder || dot == 0 { Wide { at: 0, count: 0 } } else { name.from(dot - 1) };
+        file_text(s, o, 6, crate::shellapi::type_name(s, path, folder))?;
+        file_text(s, o, 7, shown)?;
+        file_text(s, o, 13, if folder { ascii(s, b"Directory") } else { ending })?;
+        file_text(s, o, 14, shown)?;
+        file_text(s, o, 15, path)?;
+        file_text(s, o, 16, ending)?;
+        file_text(s, o, 17, shown)?;
+        file_text(s, o, 18, path)?;
+        // VT_UI8 21 and VT_UI4 19.
+        if !folder { file_number(s, o, 8, 21, s.r32(at + 28)? << 32 | s.r32(at + 32)?)?; }
+        file_number(s, o, 9, 19, bits)?;
+        file_number(s, o, 10, FILETIME, s.r64(at + 20)?)?;
+        file_number(s, o, 11, FILETIME, s.r64(at + 4)?)?;
+        file_number(s, o, 12, FILETIME, s.r64(at + 12)?)?;
+    }
+    free(s, at);
+    Ok(o)
+}
+/// Puts one of the known properties into a new store.
+fn file_number<S: Sys>(s: &S, o: u64, which: u64, kind: u64, v: u64) -> Result<(), Fault> {
+    let e = new_entry(s, o)?;
+    if e == 0 { return Ok(()); }
+    put_key(s, e, known(which).1)?;
+    s.w16(e + E_VALUE, kind)?;
+    if kind == LPWSTR { put_word(s, e + E_VALUE + 8, v) } else { s.w64(e + E_VALUE + 8, v) }
+}
+fn file_text<S: Sys>(s: &S, o: u64, which: u64, w: Wide) -> Result<(), Fault> { if w.count == 0 { Ok(()) } else { file_number(s, o, which, LPWSTR, task_text(s, w)) } }
 pub fn gone<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
     let (list, n) = (s.r64(o + M_LIST)?, s.r64(o + M_COUNT)?);
     for i in 0..n { let e = list + ENTRY * i; crate::classes::PropVariantClear(s, e + E_VALUE)?; let p = s.r64(e + E_NAME)?; free(s, p); }

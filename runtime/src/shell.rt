@@ -20,7 +20,7 @@ const PATH_NOT_FOUND: u64 = 0x80070003;
 /// The names are of "Windows 8: Shell commands", https://learn.microsoft.com/en-us/archive/blogs/jasone/windows-8-shell-commands-getting-to-special-folders,
 /// and of the KNOWNFOLDERID page. A folder without one there has none here. Those of OneDrive, of which there is none, are left out,
 /// as are the samples and gadgets of older versions, and the libraries that are files.
-const FOLDERS: [(u64, u64, u64, &[u8], &[u8]); 81] = [
+const FOLDERS: [(u64, u64, u64, &[u8], &[u8]); FOLDER_COUNT] = [
     (0x4CF665F93EB685DB, 0x3D9F7265EFE33AA0, 0x1A, b"C:\\Users\\User\\AppData\\Roaming", b"AppData"), // RoamingAppData
     (0x4FCF6FBAF1B32785, 0x9170157F8E7B559D, 0x1C, b"C:\\Users\\User\\AppData\\Local", b"Local AppData"), // LocalAppData
     (0x4FF61780A520A1A4, 0x16AFC543731618BD, NONE, b"C:\\Users\\User\\AppData\\LocalLow", b"LocalAppDataLow"), // LocalAppDataLow
@@ -110,10 +110,20 @@ fn by_id(lo: u64, hi: u64) -> Option<&'static [u8]> {
     while i < FOLDERS.len() { if FOLDERS[i].0 == lo && FOLDERS[i].1 == hi { return Some(FOLDERS[i].3); } i += 1; }
     None
 }
+/// The CSIDL that FOLDERS has for one. CSIDL_DESKTOP is the desktop's folder in the file system too. The page on KNOWNFOLDERID gives
+/// the other names of four more: My Documents, both "alternate" startups and the common favourites.
+pub fn plain_csidl(csidl: u64) -> u64 { match csidl { 0 => 0x10, 0x0C => 0x05, 0x1D => 0x07, 0x1E => 0x18, 0x1F => 0x06, _ => csidl } }
+/// One of FOLDERS, for `shellobjects`.
+#[derive(Clone, Copy)]
+pub struct Folder { pub id: (u64, u64), pub csidl: u64, pub path: &'static [u8], pub name: &'static [u8] }
+pub const FOLDER_COUNT: usize = 81;
+/// The i-th of them as this kind of program has it.
+pub fn folder<S: Sys>(s: &S, i: usize) -> Option<Folder> {
+    let f = FOLDERS[i];
+    Some(Folder { id: (f.0, f.1), csidl: f.2, path: fitting(s, f.3, f.0)?, name: f.4 })
+}
 fn by_csidl(csidl: u64) -> Option<&'static [u8]> {
-    // CSIDL_DESKTOP is the desktop's folder in the file system too.
-    // The page on KNOWNFOLDERID gives the other names of four more: My Documents, both "alternate" startups and the common favourites.
-    let csidl = match csidl { 0 => 0x10, 0x0C => 0x05, 0x1D => 0x07, 0x1E => 0x18, 0x1F => 0x06, _ => csidl };
+    let csidl = plain_csidl(csidl);
     if csidl == NONE { return None; }
     let mut i = 0usize;
     while i < FOLDERS.len() { if FOLDERS[i].2 == csidl { return Some(FOLDERS[i].3); } i += 1; }

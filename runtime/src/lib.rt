@@ -132,6 +132,7 @@ pub mod shell_data;
 pub mod taskbar;
 pub mod shell_more;
 pub mod shell_rest;
+pub mod shellobjects;
 pub mod signed;
 pub mod drag;
 pub mod cab;
