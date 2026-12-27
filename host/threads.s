@@ -155,7 +155,9 @@ Lbegin:
     mov w0, #1
     bl _thread_set_x86_64_compat
     cbnz w0, Lunordered
+#ifndef MAST_IOS
     bl _mast_ec_begin
+#endif
     bl _mast_runtime_lock
     mov x0, x19
     bl _mast_thread_main

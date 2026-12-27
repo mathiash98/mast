@@ -68,11 +68,16 @@ Lrun:
     cbnz x9, 1f
     bl _x86_run
     b 2f
-1:  cmp x9, #ARM_MIXED
+1:
+#ifndef MAST_IOS
+    cmp x9, #ARM_MIXED
     b.eq 3f
+#endif
     bl _mast_arm_run
+#ifndef MAST_IOS
     b 2f
 3:  bl _mast_ec_run
+#endif
 2:  mov x20, x0
     // 2: it runs no guest code while it waits for the lock. Whoever drops translated code need not wait until this one gets it,
     // among all that want it. To one that asks for its registers it is still on its way: what it stopped for is in them.
