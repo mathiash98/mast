@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """tools/winmd.py FOLDER [--ids] NAME...: what Microsoft's metadata of the Windows Runtime says of types: an interface's identifier and its
 methods in order, a class's interfaces, an enumeration's values and a structure's fields. FOLDER has the .winmd files of the NuGet
-package microsoft.windows.sdk.contracts, see CLEANROOM.md; they stay outside of the repository. A name may end in `*`.
+package microsoft.windows.sdk.contracts, or that of microsoft.windows.sdk.win32metadata for the older interfaces, see CLEANROOM.md; they
+stay outside of the repository. A name may end in `*`. The number before a method is its place in the table of functions.
 With --ids it prints each interface's identifier as the runtime writes one, also of a generic one with its arguments, for example
 `Windows.Foundation.IReference<i32>`, whose identifier follows from its parts as Microsoft's "Windows Runtime type system" says.
 
@@ -124,6 +125,13 @@ class File:
         for k, (c, t) in enumerate(self.table.get(9, [])):
             if c == self.types[name] and any(a == 'DefaultAttribute' for a, _ in self.attributes(9, k + 1)): return self.reference(t)
         raise SystemExit(name + ' has no default interface')
+    def first(self, name):
+        """The place of an interface's first method: after those of what it is made from, or after IInspectable's six for the Windows Runtime's."""
+        if name.endswith('.Com.IUnknown'): return 0
+        bases = [self.reference(t) for c, t in self.table.get(9, []) if c == self.types[name]]
+        if not name.startswith('Windows.Win32.') or not bases: return 6 if not name.startswith('Windows.Win32.') else 0
+        if len(bases) != 1 or bases[0] not in self.types: raise SystemExit(name + ': where its methods begin is not in this file')
+        return self.first(bases[0]) + len(self.run(2, self.types[bases[0]], 5, 6))
     def show(self, name):
         i = self.types[name]; flags, _, _, base, _, _ = self.table[2][i - 1]
         base = self.reference(base) if base else ''; kind = 'interface' if flags & 0x20 else 'enum' if base == 'System.Enum' else 'struct' if base == 'System.ValueType' else 'delegate' if base == 'System.MulticastDelegate' else 'class'
@@ -143,11 +151,12 @@ class File:
                 if self.text(n) == 'value__': continue
                 v = values.get((4, f)); out.append('  %s %s' % (self.text(n), int.from_bytes(v, 'little', signed=True) if v is not None else self.type(self.blob(s), 1)[0]))
         elif kind != 'class':
+            first = self.first(name) if kind == 'interface' else 0
             for k, m in enumerate(self.run(2, i, 5, 6)):
                 _, _, _, n, s, _ = self.table[6][m - 1]
                 names = {self.table[8][p - 1][1]: self.text(self.table[8][p - 1][2]) for p in self.run(6, m, 5, 8)}
                 back, a = self.signature(s)
-                out.append('  %s %s(%s) -> %s' % (6 + k if kind == 'interface' else '-', self.text(n), ', '.join('%s %s' % (t, names.get(j + 1, '')) for j, t in enumerate(a)), back))
+                out.append('  %s %s(%s) -> %s' % (first + k if kind == 'interface' else '-', self.text(n), ', '.join('%s %s' % (t, names.get(j + 1, '')) for j, t in enumerate(a)), back))
         return '\n'.join(out)
 
 
