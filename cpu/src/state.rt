@@ -89,6 +89,8 @@ pub const UPPERS: u64 = 0x1000;
 /// 2 if they had as the code left and are to be them again, see `x87::begin`.
 pub const PARKED: u64 = 0x1100;
 pub const X87_FORMS: u64 = 0x1128;
+/// Memory for the instructions that the translator decoded for the block that it makes, see `decode::decode_at`, or 0.
+pub const MEMO: u64 = 0x1168;
 /// Which bytes the translator decoded for the block that it makes, see `jit::looked`: from its start on without a gap to before NEAR_TO,
 /// and elsewhere from the first to after the last.
 pub const NEAR_FROM: u64 = 0x1158;

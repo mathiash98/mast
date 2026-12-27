@@ -27,7 +27,7 @@
 use core::operations::{compare_exchange, copy_nonoverlapping, load, store};
 use crate::emit::*;
 use crate::host;
-use crate::decode::{Insn, decode_any, point};
+use crate::decode::{Insn, MEMO_SIZE, decode_any, point};
 use crate::memory::{EXECUTE, GUARD, allowed, peek};
 use crate::state::{Cpu, FAULT_AT, PAGES, RIP, Stop};
 use crate::translate::{self, PAST_SAFEPOINT, CHECK_KINDS, WIDE_KINDS, EXIT_BRANCH, EXIT_CALL, EXIT_CALL_ONWARD, EXIT_INDIRECT, EXIT_INTERPRET, EXIT_ONWARD, EXIT_RETURN, EXIT_SAFEPOINT, EXIT_FIRST, EXIT_AGAIN, EXIT_TAKEN, EXIT_TAKEN_ONWARD, EXIT_STOP, LAST_EXIT, T, exit_slot};
@@ -300,7 +300,7 @@ fn make() -> u64 {
     let index = host::memory(BUCKETS << 3);
     let exits = host::memory(EXIT_TABLE * (MOST_GENERATIONS + 1));
     let words = host::memory(3 * (256 << 4));
-    let seen = host::memory(LONGEST);
+    let seen = host::memory(LONGEST + MEMO_SIZE);
     let calm = host::memory(CALM_PLACES * CALM_SIZE);
     set(r.wrapping_add(SEEN_BYTES), seen);
     set(r.wrapping_add(CALM), calm);
@@ -632,6 +632,7 @@ pub fn find(cpu: Cpu, r: u64, rip: u64) -> u64 {
         let size = see(cpu, rip, seen);
         let mut t = T::new(bench.wrapping_add(BENCH_CODE), bench.wrapping_add(BENCH_CODE + MOST_BLOCK), bench.wrapping_add(FAKE_EXITS));
         t.unlocked = true;
+        t.memo = seen.wrapping_add(LONGEST);
         let stop = translate::block(cpu, &mut t, rip, translate::MOST_INSTRUCTIONS);
         host::lock();
         code = lookup(r, rip);
@@ -717,14 +718,14 @@ fn unchanged(cpu: Cpu, t: &T, rip: u64, seen: u64, size: u64) -> bool {
 /// Memory for one block: the next that is free, then at FAKE_EXITS what `ahead` has at the start of its memory, and
 /// the code.
 const BENCH_CODE: u64 = 1024;
-/// After the code, the bytes that it was made of.
+/// After the code, the bytes that it was made of, and after those the instructions.
 const BENCH_SEEN: u64 = BENCH_CODE + MOST_BLOCK + 256;
 const MOST_BENCHES: u64 = 32;
 fn take_bench(r: u64) -> u64 {
     let b = get(r.wrapping_add(BENCHES));
     if b != 0 { set(r.wrapping_add(BENCHES), get(b)); return b; }
     if get(r.wrapping_add(BENCH_COUNT)) >= MOST_BENCHES { return 0; }
-    let b = host::memory(BENCH_SEEN + LONGEST);
+    let b = host::memory(BENCH_SEEN + LONGEST + MEMO_SIZE);
     if failed(b) { return 0; }
     more(r, BENCH_COUNT);
     fake_exits(b);
@@ -948,6 +949,7 @@ fn translate(cpu: Cpu, r: u64, rip: u64) -> u64 {
     let code = at.wrapping_add(BLOCK_RECORD);
     let seen = get(r.wrapping_add(SEEN_BYTES));
     let mut t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code));
+    t.memo = seen.wrapping_add(LONGEST);
     let mut stop = 0u64;
     let mut tries = 0u64;
     expect(cpu, rip);
@@ -961,6 +963,7 @@ fn translate(cpu: Cpu, r: u64, rip: u64) -> u64 {
         tries = tries.wrapping_add(1);
         if tries == 4 { host::writable(0); return 0; }
         t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code));
+        t.memo = seen.wrapping_add(LONGEST);
     }
     more(r, TRANSLATED);
     note(r, rip);
@@ -1855,7 +1858,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
     if failed(scratch) || failed(seen) || failed(work) || failed(blocks) || failed(moves) { return 0; }
     let mut moved = 0u64;
     // Each block is made in one place, near to its exits, and then moved to the others.
-    let bench = host::memory(BENCH_CODE + MOST_BLOCK + 256);
+    let bench = host::memory(BENCH_SEEN + MEMO_SIZE);
     if failed(bench) { return 0; }
     fake_exits(bench);
     let made = bench.wrapping_add(BENCH_CODE);
@@ -1879,6 +1882,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
         next = next.wrapping_add(1);
         let mut t = T::new(made, made.wrapping_add(MOST_BLOCK), bench.wrapping_add(FAKE_EXITS));
         t.fixed = true;
+        t.memo = bench.wrapping_add(BENCH_SEEN);
         t.image = low;
         t.places = get(what.wrapping_add(64));
         t.image_end = high;
@@ -1924,7 +1928,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
         }
     }
     let written = write_out(bench, blocks, done, moves, moved, low, high, out, size);
-    host::release(bench, BENCH_CODE + MOST_BLOCK + 256);
+    host::release(bench, BENCH_SEEN + MEMO_SIZE);
     host::release(moves, MOST_RELOCATIONS << 3);
     host::release(scratch, AHEAD_CODE);
     host::release(seen, SEEN << 3);
