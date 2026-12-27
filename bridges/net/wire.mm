@@ -14,6 +14,9 @@
 #include "net.hpp"
 #undef BOOL
 #include "../../host/microsoft-roots.h"
+namespace issuers {
+#include "../../host/issuers.h"
+}
 
 namespace net {
 
@@ -70,20 +73,22 @@ static NSArray *microsofts() {
     return all;
 }
 
-DWORD check_trust(void *given, const std::string &host, bool revocation, Certificate &out) {
-    auto trust = static_cast<SecTrustRef>(given);
+DWORD check_trust(void *given, const std::string &host, bool revocation, bool fetch, Certificate &out, std::vector<std::string> &above) {
+    auto trust = static_cast<SecTrustRef>(const_cast<void *>(CFRetain(given)));
     NSMutableArray *policies = [NSMutableArray array];
     [policies addObject:CFBridgingRelease(SecPolicyCreateSSL(true, (__bridge CFStringRef) @(host.c_str())))];
     if (revocation) [policies addObject:CFBridgingRelease(SecPolicyCreateRevocation(kSecRevocationUseAnyAvailableMethod | kSecRevocationRequirePositiveResponse))];
     SecTrustSetPolicies(trust, (__bridge CFArrayRef)policies);
     CFErrorRef error = nullptr;
-    bool good = SecTrustEvaluateWithError(trust, &error);
+    auto judged = [&] { if (error) { CFRelease(error); error = nullptr; } return SecTrustEvaluateWithError(trust, &error); };
     // Microsoft's update servers end at a root of its own, which every Windows has and the Mac doesn't. All else is judged as before.
-    if (!good) {
-        if (error) { CFRelease(error); error = nullptr; }
-        SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)microsofts());
-        SecTrustSetAnchorCertificatesOnly(trust, false);
-        good = SecTrustEvaluateWithError(trust, &error);
+    auto by_microsoft = [&] { SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)microsofts()); SecTrustSetAnchorCertificatesOnly(trust, false); return judged(); };
+    bool by_the_mac = judged(), good = by_the_mac || by_microsoft();
+    if (!good && fetch) {
+        NSMutableArray *list = [CFBridgingRelease(SecTrustCopyCertificateChain(trust)) mutableCopy];
+        auto before = list.count;
+        if (before) issuers::complete(&trust, (__bridge CFMutableArrayRef)list, (__bridge CFArrayRef)policies);
+        if (list.count != before) { by_the_mac = judged(); good = by_the_mac || by_microsoft(); }
     }
     long code = error ? CFErrorGetCode(error) : 0;
     if (error) CFRelease(error);
@@ -103,30 +108,37 @@ DWORD check_trust(void *given, const std::string &host, bool revocation, Certifi
         if (SecCertificateCopyCommonName(leaf, &c) == errSecSuccess && c) { common = text(c); CFRelease(c); }
         named = has_names(leaf);
     }
-    if (good) return 0;
-    // All that is wrong, not only the worst of it, as a program may ignore one thing and not another.
+    if (by_the_mac) for (NSUInteger i = 1; i + 1 < chain.count; i++) {
+        NSData *der = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)chain[i]));
+        above.emplace_back(static_cast<const char *>(der.bytes), der.length);
+    }
+    // All that is wrong, not only the worst of it, as a program may ignore one thing and not another. So whatever isn't known here
+    // counts as an authority that isn't known, also beside a wrong name or date: AnchorTrusted, MissingIntermediate for a chain
+    // that ends too early, a weak key, and what only Apple asks of a certificate, such as how long it may last.
     DWORD wrong = 0;
-    NSDictionary *result = CFBridgingRelease(SecTrustCopyResult(trust));
+    NSDictionary *result = good ? nil : CFBridgingRelease(SecTrustCopyResult(trust));
+    CFRelease(trust);
+    if (good) return 0;
     NSArray *details = result[@"TrustResultDetails"];
     if ([details isKindOfClass:NSArray.class]) for (NSDictionary *d in details) for (NSString *k in d) {
-        if ([k isEqual:@"SSLHostname"]) wrong |= WRONG_NAME;
+        if ([k isEqual:@"StatusCodes"]) continue;               // the same as numbers
+        else if ([k isEqual:@"SSLHostname"]) wrong |= WRONG_NAME;
         else if ([k isEqual:@"TemporalValidity"] || [k isEqual:@"ValidLeaf"] || [k isEqual:@"ValidIntermediates"] || [k isEqual:@"ValidRoot"]) wrong |= WRONG_DATE;
         else if ([k isEqual:@"ExtendedKeyUsage"]) wrong |= WRONG_USAGE;
-        else if ([k isEqual:@"AnchorTrusted"]) wrong |= WRONG_CA;
         else if ([k isEqual:@"Revocation"]) wrong |= WRONG_REVOKED;
         else if ([k isEqual:@"RevocationResponseRequired"]) wrong |= WRONG_REVOCATION;
+        else wrong |= WRONG_CA;
     }
     switch (code) {
         case errSecHostNameMismatch: wrong |= WRONG_NAME; break;
         case errSecCertificateExpired: case errSecCertificateNotValidYet: wrong |= WRONG_DATE; break;
         case errSecCertificateRevoked: wrong |= WRONG_REVOKED; break;
         case errSecIncompleteCertRevocationCheck: wrong |= WRONG_REVOCATION; break;
-        case errSecNotTrusted: case errSecCreateChainFailed: if (!wrong) wrong |= WRONG_CA; break;
+        case errSecNotTrusted: case errSecCreateChainFailed: wrong |= WRONG_CA; break;
         default: break;
     }
     // A certificate without alternative names is for its common name on Windows. It is for no host on the Mac.
     if (wrong & WRONG_NAME && wrong & WRONG_CA && !named && matches(lower(common), lower(host))) wrong &= ~WRONG_NAME;
-    // What only Apple asks of a certificate, such as how long it may last, counts as an authority that isn't known.
     return wrong ? wrong : static_cast<DWORD>(WRONG_CA);
 }
 ClientCertificate client_certificate(const std::vector<std::string> &chain, void *key) {
@@ -332,9 +344,10 @@ public:
             sec_protocol_options_set_verify_block(o, ^(sec_protocol_metadata_t, sec_trust_t given, sec_protocol_verify_complete_t complete) {
                 SecTrustRef trust = sec_trust_copy_ref(given);
                 Certificate certificate;
-                DWORD wrong = not_ignored(check_trust(trust, name, revocation, certificate), ignore);
+                std::vector<std::string> above;
+                DWORD wrong = not_ignored(check_trust(trust, name, revocation, !(ignore & IGNORE_CA), certificate, above), ignore);
                 CFRelease(trust);
-                { std::lock_guard g(l->lock); l->security.certificate = certificate; l->security.wrong = wrong; }
+                { std::lock_guard g(l->lock); l->security.certificate = certificate; l->security.wrong = wrong; l->security.above = above; }
                 complete(!wrong);
             }, queue());
             sec_protocol_options_set_challenge_block(o, ^(sec_protocol_metadata_t about, sec_protocol_challenge_complete_t complete) {
