@@ -915,6 +915,18 @@ static void registry() {
         size = 64; IS(RegGetValueA(k, NULL, "RegisteredOwner", RRF_RT_REG_SZ, NULL, b, &size), 0); CHECK(b[0]);
         RegCloseKey(k);
     }
+    // Every font of the list is a file with fonts in it. Arial is there by Windows' name for its file.
+    int fonts = 0, bad = 0; bool arial = false;
+    IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0, KEY_READ, &k), 0);
+    for (;; fonts++) {
+        WCHAR face[1024], file[MAX_PATH]; DWORD length = 1024, kind = 0; size = sizeof file;
+        if (RegEnumValueW(k, fonts, face, &length, NULL, &kind, (BYTE *)file, &size)) break;
+        std::wstring whole = std::wstring(L"C:\\Windows\\Fonts\\") + file;
+        if (kind != REG_SZ || GetFileAttributesW(whole.c_str()) == INVALID_FILE_ATTRIBUTES) { if (bad++ < 5) printf("  no font: %ls, %ls\n", face, file); }
+        if (!wcscmp(face, L"Arial (TrueType)")) { arial = !_wcsicmp(file, L"arial.ttf"); IS(AddFontResourceExW(whole.c_str(), FR_PRIVATE, NULL), 1); RemoveFontResourceExW(whole.c_str(), FR_PRIVATE, NULL); }
+    }
+    RegCloseKey(k);
+    CHECK(fonts > 20 && !bad && arial);
     FILETIME ft; GetSystemTimeAsFileTime(&ft);
     DWORD now = (DWORD)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000 - 11644473600);
     CHECK(date[0] == date[1] && date[0] <= now && date[0] > now - 86400 && time / 10000000 - 11644473600 == date[0]);

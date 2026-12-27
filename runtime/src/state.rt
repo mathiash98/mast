@@ -508,7 +508,9 @@ pub const SHARED_MOVED: u64 = 0x898;
 /// Whether the host tells of the Mac's power, see `display::watch_power`, and the thread pool of those callbacks.
 pub const POWER_WATCHED: u64 = 0x8A0;
 pub const NOTICE_POOL: u64 = 0x8A8;
-pub const PROCESS_SIZE: u64 = 0x8B0;
+/// Whether the registry's list of fonts is there, see `gdi_fonts::font_values`.
+pub const FONTS_LISTED: u64 = 0x8B0;
+pub const PROCESS_SIZE: u64 = 0x8B8;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

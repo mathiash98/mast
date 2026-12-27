@@ -573,6 +573,7 @@ pub fn open<S: Sys>(s: &S, base: u64, path: Wide) -> Result<u64, u64> {
     if k == 0 { return Err(OBJECT_NAME_NOT_FOUND); }
     let name = name_of(k);
     if name.count == 19 && name.is(b"TimeZoneInformation") && name_of(parent_of(k)).is(b"Control") { crate::k_text::zone_values(s, k); }
+    if name.count == 5 && name.is(b"Fonts") && k == walk(s.p(REGISTRY), crate::own::ascii(s, b"Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts")) { crate::gdi_fonts::font_values(s, k); }
     Ok(k)
 }
 

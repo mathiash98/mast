@@ -69,6 +69,11 @@ PromptOnSecureDesktop = dword 1
 [Registry\Machine\Software\Wow6432Node\Microsoft\Windows\CurrentVersion]
 ProgramFilesDir = sz "C:\\Program Files (x86)"
 CommonFilesDir = sz "C:\\Program Files (x86)\\Common Files"
+# The fonts that are there, put in when a program opens the key, see font_values in runtime/src/gdi_fonts.rt; and what GDI draws these in.
+[Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\Fonts]
+[Registry\Machine\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes]
+"MS Shell Dlg" = sz "Helvetica"
+"MS Shell Dlg 2" = sz "Helvetica"
 # The Mac's zone, put in when a program opens the key, see zone_values in runtime/src/k_text.rt.
 [Registry\Machine\System\CurrentControlSet\Control\TimeZoneInformation]
 [Registry\Machine\System\CurrentControlSet\Control\Nls\CodePage]

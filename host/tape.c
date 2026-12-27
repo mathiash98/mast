@@ -1565,6 +1565,7 @@ u64 tape_gdi(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     case 14: return keep_string(mast_tape == TAPE_PLAYS ? 0 : r);  // G_FONT_FILE
     case 15: keep(a, a ? least(r, b) : 0); break;                  // G_FONT_FILES
     case 25: keep(a, a ? 2 * least(r, b) : 0); break;              // G_FAMILIES
+    case 31: keep(a, r <= b ? r : 0); break;                       // G_FONT_NAMES
     case 26: keep(c, c && d ? least(r, d) * 320 : 0); break;       // G_FACES
     case 27: if (r) { keep(b, 45 * 8); keep(c, 4 * 128 * 2); } break;    // G_FONT_OUTLINE
     case 28: if (r) { u64 *to = P(c); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, r); *to = at; } break; // G_FONT_DATA
