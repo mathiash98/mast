@@ -73,6 +73,8 @@ typedef double (API *Typed)(int32_t, double, float, const int32_t *, int32_t, fl
     X(const char *, ConstantText, (void)) X(const wchar_t *, WideText, (void)) X(int64_t, CallEvery, (Every)) X(int32_t, UseMaker, (Maker *, Thing *)) \
     X(uint32_t, CallAndLeave, (uint32_t (API *)(void *), void *, uint32_t, const Item *)) X(int64_t, SumOnThreads, (int64_t (API *)(void *, int64_t), void *)) \
     X(uint64_t, CallNamed, (uint64_t (API *)(uint32_t, double), uint32_t, double)) X(int32_t, ByHand, (const Item *, Item *)) X(uint32_t, IsNarrow, (void)) \
+    X(int32_t, MakeFresh, (int32_t, const GUID *, void **)) X(void, AddMany, (uint32_t, uint32_t)) X(int32_t, MakeNothing, (Thing **)) \
+    X(int32_t, WatchWindow, (HWND)) X(int32_t, UnwatchWindow, (HWND)) X(void, KeepFunction, (int64_t (API *)(void *, int64_t))) X(void *, KeptFunction, (void)) \
     X(HANDLE, MakeSignal, (void)) X(int32_t, WaitForHandle, (HANDLE, uint32_t)) X(const char *, Text, (void)) X(uint32_t *, OwnMemory, (int))
 #define X(result, name, arguments) static result (API *name) arguments;
 FUNCTIONS(X)
@@ -123,6 +125,51 @@ static uint32_t API enters(void *at) {
     // Two calls of the bridge are left at once.
     static const Item item = { 1, 1, "x", 0, 0, 0, 0, 0 };
     return CallAndLeave(leaves, at, 100, &item);
+}
+// The same with nothing but a jump, as .NET's handler does: nobody tells Mast.
+static void *place[5];
+static volatile int came_back;
+static uint32_t API jumps(void *at) { if (at) __builtin_longjmp(place, 1); return 5; }
+static const Item one = { 1, 1, "x", 0, 0, 0, 0, 0 };
+static __attribute__((noinline)) void leave_by_a_jump(void) { volatile char deep[4096]; deep[0] = 0; CallAndLeave(jumps, (void *)deep, 100, &one); came_back++; }
+static __attribute__((noinline)) uint32_t left_by_a_jump(void) {
+    if (!__builtin_setjmp(place)) leave_by_a_jump();
+    return came_back ? 0 : CallAndLeave(jumps, 0, 100, &one);
+}
+// Functions that are made while the program runs, at one place after the other.
+static void thunk(unsigned char *at, void *to) {
+#ifdef _WIN64
+    memcpy(at, "\x48\xB8", 2);         // mov rax, to; jmp rax
+    memcpy(at + 2, &to, 8);
+    memcpy(at + 10, "\xFF\xE0", 2);
+#else
+    at[0] = 0xB8;
+    memcpy(at + 1, &to, 4);
+    memcpy(at + 5, "\xFF\xE0", 2);
+#endif
+    FlushInstructionCache(GetCurrentProcess(), at, 16);
+}
+static uint32_t API is_there(void *at) { return at == (void *)&one ? 5 : 77; }
+// The method of a table where another's was, with other arguments.
+static int32_t API guest_other(Guest *g, int32_t a, double b) { return (int32_t)(a + b * 1000) + g->count; }
+static volatile LONG adding;
+static DWORD WINAPI adds_many(void *unused) {
+    (void)unused;
+    for (uint32_t i = 0; i < 400; i++) AddMany(1 + i * 100, 100);
+    adding = 0;
+    return 0;
+}
+static DWORD WINAPI makes_fresh(void *at) {
+    LONG *bad = at;
+    for (int i = 0; adding || i < 100; i++) {
+        Other *o = 0;
+        Thing *t = 0;
+        if (MakeFresh(i, &IID_IOther, (void **)&o) || !o || o->v->Twice(o, 0.5) != i || o->v->QueryInterface(o, &IID_IThing, (void **)&t) || t->v->Get(t) != i) InterlockedIncrement(bad);
+        if (t) t->v->Release(t);
+        if (o) o->v->Release(o);
+        if (i % 50 == 0) SwitchToThread();
+    }
+    return 0;
 }
 static int64_t API adds(void *context, int64_t i) { InterlockedExchangeAdd((LONG *)context, (LONG)i); return i * 3000000000; }
 static uint64_t API named(uint32_t a, double b) { return a * 5000000000ull + (uint64_t)b; }
@@ -318,6 +365,42 @@ int main(void) {
         if (setjmp(away)) { left++; continue; }
         CallAndLeave(enters, (void *)&left, 20000, &item);
     }
+    for (int i = 0; i < 3; i++) { uint32_t gave = left_by_a_jump(); CHECK(gave == 5 + 1 + 1 && !came_back, "%u, %d", gave, came_back); }
+    // An address that has another function than before, as those that .NET, Delphi and script languages make: with other arguments.
+    unsigned char *made_here = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    thunk(made_here, typed);
+    CHECK(CallTyped((Typed)made_here, 3) == 3 + 15 + 250 + 5000 + 80000 + 100 + 0.25);
+    thunk(made_here, is_there);
+    CHECK(CallAndLeave((void *)made_here, (void *)&one, 100, &one) == 5 + 1 + 1);
+    // And a table with other functions than before, which an object that came later has.
+    GuestMethods *table = HeapAlloc(GetProcessHeap(), 0, sizeof *table);
+    *table = guest_methods;
+    Guest first_guest = { table, 1 };
+    t->v->Set(t, 25, 1);
+    CHECK(t->v->Use(t, &first_guest) == 302);
+    *table = guest_methods;
+    table->Sum = guest_other;
+    Guest second_guest = { table, 1 };
+    used = t->v->Use(t, &second_guest);
+    CHECK(used == 527, "%d", used);
+    // A function that a bridge gives back is the program's, and can be called.
+    KeepFunction(adds);
+    CHECK(KeptFunction() == (void *)adds && ((int64_t (API *)(void *, int64_t))KeptFunction())(&total, 1) == 3000000000);
+    // A success that gave nothing: what the program had there stays, and nobody follows it.
+    Thing *nothing = (Thing *)(uintptr_t)(sizeof(void *) == 8 ? 0x123456789008 : 0x7FF8);
+    CHECK(MakeNothing(&nothing) == 1 && nothing == (Thing *)(uintptr_t)(sizeof(void *) == 8 ? 0x123456789008 : 0x7FF8));
+    // Interfaces that come while others are asked for.
+    HANDLE makers[4];
+    LONG wrong = 0;
+    adding = 1;
+    for (int i = 0; i < 4; i++) makers[i] = CreateThread(0, 0, i ? makes_fresh : adds_many, &wrong, 0, 0);
+    WaitForMultipleObjects(4, makers, TRUE, INFINITE);
+    CHECK(wrong == 0, "%ld objects without their methods", wrong);
+    // A window that nobody sees changes its size, and the bridge ends its events at once.
+    HWND window = CreateWindowExA(0, "Static", "", WS_POPUP, 0, 0, 100, 100, 0, 0, 0, 0);
+    CHECK(window && WatchWindow(window) == 0 && SetWindowPos(window, 0, 0, 0, 150, 100, SWP_NOZORDER | SWP_NOACTIVATE));
+    int32_t events = UnwatchWindow(window);
+    CHECK(events == 1 && DestroyWindow(window), "%d", events);
     CHECK(left == 2000 && CallAndLeave(leaves, 0, 10, &item) == 5 + 1 + 4 && Half(8) == 4);
 
     // Memory.

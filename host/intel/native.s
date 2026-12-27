@@ -210,7 +210,7 @@ Lface:
 
 // The doors between native code and a 64-bit program, see host/native.s: either could jump to a function of the other's, which has another
 // convention, and nothing would tell. So what stands in the vtables of the objects that both know is a door. It sees by the return
-// address who calls: the program has what is below 8 GB and two places more, see places in host.c. mast_doors has two addresses for
+// address who calls: the program has what is below 8 GB and two places more, see `guests` in host/bridge.c. mast_doors has two addresses for
 // each: where native code goes on, with the second in r10, and the second, where the program goes on. Only r10, r11 and the flags
 // change, which no call keeps in either convention.
 #define DOORS 32768
@@ -232,10 +232,11 @@ Ldoor:
     shr r10, 28
     cmp r10, 0x20
     jb 1f
-    sub r10, 0x1000
-    cmp r10, 0x1000
+    // From 0x7000000000 to 0x20000000000: what a program wants below 1 TB begins there, as a VirtualAlloc with a highest address does.
+    sub r10, 0x700
+    cmp r10, 0x2000 - 0x700
     jb 1f
-    sub r10, 0x7FF60 - 0x1000
+    sub r10, 0x7FF60 - 0x700
     cmp r10, 0x10
     jb 1f
     mov r10, [r11 + 8]

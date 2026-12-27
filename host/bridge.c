@@ -582,6 +582,8 @@ static uint32_t add_reached(void *function, const char *text, const void *const 
 
 // Interfaces, by their IIDs.
 
+// The table is read without the lock of `tables` while another bridge may add to it: its size stands in front of it, a larger one is
+// whole before anybody sees it, and the old ones stay, which together are smaller than the last.
 static const mbi_interface **interfaces;
 static size_t interface_room, interface_count;
 static uint64_t iid_hash(const uint8_t *iid) { uint64_t a, b; memcpy(&a, iid, 8); memcpy(&b, iid + 8, 8); return (a ^ b * 31) * 0x9E3779B97F4A7C15ull >> 20; }
@@ -590,9 +592,11 @@ static int as_windows(const mbi_interface *of) { return of->method_count && of->
 // Two engines may describe the same interface, each with its own convention: a program that has Direct3D 9 from Mullion and 11 from
 // D3DMetal has both. An object is only what its own engine says.
 static const mbi_interface *interface_of(const uint8_t *iid, int windows) {
-    if (!interface_room) return NULL;
-    for (size_t i = iid_hash(iid) & (interface_room - 1); interfaces[i]; i = (i + 1) & (interface_room - 1))
-        if (!memcmp(interfaces[i]->iid, iid, 16) && as_windows(interfaces[i]) == windows) return interfaces[i];
+    const mbi_interface **all = __atomic_load_n(&interfaces, __ATOMIC_ACQUIRE), *of;
+    if (!all) return NULL;
+    size_t room = (size_t)all[-1];
+    for (size_t i = iid_hash(iid) & (room - 1); (of = __atomic_load_n(&all[i], __ATOMIC_ACQUIRE)); i = (i + 1) & (room - 1))
+        if (!memcmp(of->iid, iid, 16) && as_windows(of) == windows) return of;
     return NULL;
 }
 // An interface that no bridge describes, as a private one of an engine's, has IUnknown's methods first all the same. A layer
@@ -619,20 +623,23 @@ const mbi_interface *bridge_named(const char *name) {
     bridge_unlock();
     return of;
 }
+static void put_interface(const mbi_interface **all, size_t room, const mbi_interface *of) {
+    size_t i = iid_hash(of->iid) & (room - 1);
+    while (all[i]) i = (i + 1) & (room - 1);
+    __atomic_store_n(&all[i], of, __ATOMIC_RELEASE);
+}
 static void add_interface(const mbi_interface *of) {
     if (interface_of(of->iid, as_windows(of))) return;
     if (2 * (interface_count + 1) > interface_room) {
-        const mbi_interface **old = interfaces;
-        size_t room = interface_room;
-        interface_room = room ? 2 * room : 1024;
-        interfaces = calloc(interface_room, sizeof *interfaces);
-        interface_count = 0;
-        for (size_t i = 0; i < room; i++) if (old[i]) add_interface(old[i]);
-        free(old);
+        size_t room = interface_room ? 2 * interface_room : 1024;
+        const mbi_interface **more = calloc(room + 1, sizeof *more);
+        if (!more) return;
+        *more++ = (const mbi_interface *)room;
+        for (size_t i = 0; i < interface_room; i++) if (interfaces[i]) put_interface(more, room, interfaces[i]);
+        __atomic_store_n(&interfaces, more, __ATOMIC_RELEASE);
+        interface_room = room;
     }
-    size_t i = iid_hash(of->iid) & (interface_room - 1);
-    while (interfaces[i]) i = (i + 1) & (interface_room - 1);
-    interfaces[i] = of;
+    put_interface(interfaces, interface_room, of);
     interface_count++;
 }
 
@@ -668,7 +675,8 @@ static int is_door(uint64_t at) { return at - (uint64_t)mast_first_door < 8 * DO
 static uint64_t door(uint64_t function, uint64_t native, uint64_t second) {
     uint64_t *there = table_find(&by_door, function), number = there ? *there - 1 : door_count;
     if (!there) {
-        if (door_count == DOORS) { bridge_say("there are more functions between the program and its bridges than Mast has doors for"); return function; }
+        static int said;
+        if (door_count == DOORS) { if (!said++ && DOORED) bridge_say("there are more functions between the program and its bridges than Mast has doors for"); return function; }
         mast_doors[number][0] = native;
         mast_doors[number][1] = second;
         door_count++;
@@ -698,7 +706,8 @@ static uint64_t door_out(uint64_t at) {
 #else
 #define INTO "\x0f\x05\xc3\xcc\xcc\xcc\xcc\xcc"
 #endif
-#if defined(__x86_64__)
+#if !defined(MAST_IOS)
+// In the arm64 build native code can call an x86 program's function by its own address, but each such call is a fault, which takes some 5 µs.
 uint64_t bridge_door_in(uint64_t function) {
     if (!guests(function)) return function;
     os_unfair_lock_lock(&tables);
@@ -764,6 +773,7 @@ static Table code_said;             // a method whose code's protection the prog
 #define READ_WRITE 0x04
 #define EXECUTE_READ 0x20
 static int peeked(uint64_t at, uint64_t *to);
+static int is_object(uint64_t at);
 // `tables` is held for all of these.
 static void remember(uint64_t vtable) {
     if (table_find(&table_before, vtable)) return;
@@ -930,9 +940,14 @@ static void see_guest_object(uint64_t object, const mbi_interface *of, Scope *sc
     if (vtable & 7 || !guests(vtable) || !(page_of(vtable) & PAGE_READ) || !(page_of(vtable + 8 * of->method_count - 1) & PAGE_READ)) return;
     uint64_t key = pair(vtable, (uint64_t)of), doors[256];
     uint32_t count = DOORED ? of->method_count < 256 ? of->method_count : 256 : 0, some = 0;
+    // A vtable that was made while the program runs may stand where another was, and has other functions then: `now` is made of all of
+    // them. With doors one of the functions stands there itself.
+    uint64_t now = 1, new = 0;
+    if (count) for (uint32_t i = 0; i < count && !new; i++) new = ((uint64_t *)vtable)[i] && !is_door(((uint64_t *)vtable)[i]);
+    else for (uint32_t i = 0; i < of->method_count; i++) now = (now ^ ((uint64_t *)vtable)[i]) * 0x9E3779B97F4A7C15ull;
     os_unfair_lock_lock(&tables);
-    // A vtable that was made while the program runs may stand where another was.
-    if (!table_find(&by_vtable, key) || (count && !is_door(*(uint64_t *)vtable))) {
+    uint64_t *there = table_find(&by_vtable, key);
+    if (!there || new || *there != now) {
         scope = scope_home(of, scope);
         for (uint32_t i = 0; i < of->method_count; i++) {
             const Types *types = types_of(of->methods[i].types, of->methods[i].refs, scope);
@@ -941,7 +956,7 @@ static void see_guest_object(uint64_t object, const mbi_interface *of, Scope *sc
             if (i < count) doors[i] = function && !is_door(function) ? door(function, (uint64_t)mast_guest_entry, function) : 0;
         }
         some = count;
-        table_put(&by_vtable, key, 1);
+        table_put(&by_vtable, key, now);
     }
     os_unfair_lock_unlock(&tables);
     for (uint32_t i = 0; i < some; i++) if (doors[i]) mast_bridge_asks(ASK_PUT, vtable + 8 * i, doors[i], 0, 0);
@@ -950,9 +965,11 @@ void bridge_see_function(uint64_t function, const char *text, const void *const 
     function = bridge_door_out(function);
     if (!function || !text || !guests(function)) return;
     os_unfair_lock_lock(&tables);
-    if (!table_find(&by_guest, function)) {
+    // A function that a program makes while it runs may stand where another was, which had other types.
+    uint64_t *there = table_find(&by_guest, function);
+    if (!there || ((const Types *)*there)->text != text) {
         const Types *types = types_of(text, refs, scope);
-        if (types) table_put(&by_guest, function, (uint64_t)types);
+        if (types) put_guest(function, types);
     }
     os_unfair_lock_unlock(&tables);
 }
@@ -1102,6 +1119,8 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #if defined(__x86_64__)
             case 'p': if (!guests(v) || (page_of(v) & (PAGE_EXECUTE | PAGE_WRITE)) != PAGE_EXECUTE) break;  // or go on
             case 'c': v = door_in(v); break;
+#elif !defined(MAST_IOS)
+            case 'c': v = bridge_door_in(v); break;
 #endif
             }
             if (a->where == 0) { registers[a->at] = v; continue; }
@@ -1128,6 +1147,8 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #if defined(__x86_64__)
             case 'p': if (!guests(v) || (page_of(v) & (PAGE_EXECUTE | PAGE_WRITE)) != PAGE_EXECUTE) break;  // or go on
             case 'c': v = door_in(v); break;
+#elif !defined(MAST_IOS)
+            case 'c': v = bridge_door_in(v); break;
 #endif
             case 'f':
                 if (a->where == 1) registers[8 + a->at] = (uint32_t)real; else *(uint32_t *)(out + a->at) = (uint32_t)real;
@@ -1197,7 +1218,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #endif
         }
     // What the function gives in memory, and its address, before the guest's stack can change.
-    uint64_t gives[4], iid[4], arrays[4], lengths[4], had[4][8];
+    uint64_t gives[4], given[4], iid[4], arrays[4], lengths[4], had[4][8];
     const mbi_interface *of[4];
     int count = 0, array_count = 0;
     if (types->after) {
@@ -1215,6 +1236,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             }
             else if ((kind == 'o' || kind == 'Q') && v && count < 4) {
                 gives[count] = v;
+                given[count] = guests(v) && (page_of(v) & PAGE_READ) ? *(uint64_t *)v : 0;
                 iid[count++] = (kind == 'o' ? (uint64_t)types->a[i].ref : (uint64_t)(last ? asked_for((const uint8_t *)last, types) : NULL));
                 if (kind == 'Q' && last && (iid[count - 1] == (uint64_t)&unknown || iid[count - 1] == (uint64_t)&unknown_windows) && bridge_level >= MBI_LOG_INFO && memcmp((const void *)last, unknown.iid, 16)) {
                     const uint32_t *g = (const uint32_t *)last;
@@ -1224,8 +1246,8 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             }
         }
     }
-    // A function may give fewer objects than there is room for. What the program had in the rest is no object of a bridge's, and may
-    // be nothing at all.
+    // A function may give fewer objects than there is room for, or none with S_FALSE, which is a success. What the program had there is no
+    // object of a bridge's then, and may be nothing at all.
     for (int i = 0; i < array_count; i++)
         for (uint64_t k = 0; k < 8; k++) {
             uint64_t at = arrays[i] + 8 * k;
@@ -1248,7 +1270,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
             uint64_t *to = types->a[i].kind == 'p' || (types->a[i].kind == '{' && types->a[i].way != 'i') ? (uint64_t *)slot_of(t, types, stack, i) : NULL;
             if (to && !((uint64_t)to & 7) && guests((uint64_t)to) && (page_of((uint64_t)to) & (PAGE_READ | PAGE_WRITE)) == (PAGE_READ | PAGE_WRITE) && is_door(*to)) *to = door_out(*to);
         }
-    }
+    } else if (doors_in) result = door_out(result);     // and what is in memory is found out when the program calls it, see fetch
     switch (types->result) {
     case 'b': result = (uint32_t)(int32_t)(int8_t)result; break;
     case 'B': result = (uint8_t)result; break;
@@ -1261,7 +1283,11 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
         // An HRESULT that is a failure says that nothing was given.
         if (types->result != 'i' || (int32_t)result >= 0) {
             for (int i = 0; i < count; i++) behind_there((uint64_t *)gives[i]);
-            for (int i = 0; i < count; i++) if (iid[i]) see_object(*(uint64_t *)gives[i], (const mbi_interface *)iid[i], types->scope);
+            for (int i = 0; i < count; i++) {
+                uint64_t object = *(uint64_t *)gives[i];
+                if (types->result == 'i' && (int32_t)result > 0 && object == given[i] && !is_object(object)) continue;
+                if (iid[i]) see_object(object, (const mbi_interface *)iid[i], types->scope);
+            }
             for (int i = 0; i < array_count; i++)
                 for (uint64_t k = 0; arrays[i] && k < lengths[i]; k++) {
                     behind_there(&((uint64_t *)arrays[i])[k]);
@@ -1329,7 +1355,7 @@ uint64_t mast_native(uint64_t t, uint32_t number) {
 uint64_t mast_native_free(uint64_t t, uint32_t number) {
     Native *n = native(number);
     if (!n) return 1;
-    if (bridge_narrow) return mast_native_narrow(t, n, 0);
+    if (__builtin_expect(bridge_narrow, 0)) return mast_native_narrow(t, n, 0);
 #ifndef MAST_IOS
     if (n->types->direct && !call_direct(t, n)) return 0;
 #endif
@@ -1472,6 +1498,9 @@ const mbi_interface *bridge_longer(uint64_t object, const mbi_interface *of, uin
 
 static uint64_t fetch(uint64_t t, uint64_t at) {
     if (guests(at)) return 0;
+    // A function of its own that a bridge gave back as it got it.
+    uint64_t own = door_out(at);
+    if (own != at) return own;
     if (mast_tape) mast_tape_engine(NULL);
     os_unfair_lock_lock(&tables);
     uint64_t *there = table_find(&by_function, at);
@@ -1995,7 +2024,7 @@ static mbi_addr host_export_for_program(const char *module, const char *name) {
     return 0;
 }
 static mbi_status host_describe_program_function(mbi_addr function, const char *text, const void *const *refs) {
-    function = BEHIND(function);
+    function = door_out(BEHIND(function));
     if (!guests(function)) return MBI_BAD_ARGUMENT;
     Scope *scope = CALLERS_SCOPE();
     os_unfair_lock_lock(&tables);

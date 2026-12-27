@@ -42,6 +42,7 @@ typedef struct Layer {
 static Layer *layers;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static dispatch_queue_t events;     // where the bridges' callbacks run, one at a time
+static char on_events;              // a key that this queue alone has
 
 static Layer *layer_of(uint64_t hwnd) { for (Layer *l = layers; l; l = l->next) if (l->hwnd == (uint32_t)hwnd && !l->gone) return l; return NULL; }
 
@@ -185,7 +186,11 @@ uint64_t mast_bridge_window_event(uint64_t thread, uint64_t hwnd, uint64_t event
 static Layer *known(uint64_t hwnd, int64_t *numbers) {
     if (!mast_bridge_asks(ASK_WINDOW, hwnd, (uint64_t)numbers, 0, 0) || !mast_bridge_asks(ASK_LAYER, hwnd, 0, 0, 0)) return NULL;
     pthread_mutex_lock(&lock);
-    if (!events) events = dispatch_queue_create("mast.windows", DISPATCH_QUEUE_SERIAL);
+    if (!events) {
+        dispatch_queue_t made = dispatch_queue_create("mast.windows", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(made, &on_events, &on_events, NULL);
+        events = made;
+    }
     Layer *l = layer_of(hwnd);
     if (!l) {
         l = calloc(1, sizeof *l);
@@ -273,7 +278,10 @@ static void window_events_end(mbi_hwnd window, mbi_window_callback callback, voi
     Layer *l = layer_of(window);
     for (Listener **at = l ? &l->listeners : NULL; at && *at; at = &(*at)->next)
         if ((*at)->callback == callback && (*at)->context == context) { Listener *k = *at; *at = k->next; free(k); break; }
+    dispatch_queue_t queue = events;
     pthread_mutex_unlock(&lock);
+    // One that is on its way still has the context, which the bridge frees next.
+    if (queue && !dispatch_get_specific(&on_events)) dispatch_sync(queue, ^{});
 }
 
 static mbi_status window_info(mbi_hwnd window, mbi_window *out) {

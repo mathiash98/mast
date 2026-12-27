@@ -578,8 +578,9 @@ static uint64_t beyond(uint64_t t, uint32_t slot) {
     return 0;
 }
 
-// The program called this native function. The runtime's lock is held as this begins and as it ends if it is `locked`, and else not at all.
-// It gives 0, or the address of an argument on the program's stack that isn't there, or 1 if it needs the lock.
+// The program called this native function. With `locked` the runtime's lock is held as this begins and as it ends. It gives 0, or the
+// address of an argument on the program's stack that isn't there. Without the lock anything but 0 says that nothing was done, and that
+// it is to be called with it, see mast_native_free.
 uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked) {
     const Types *types = n->types;
     if (__builtin_expect(n->module == past, 0)) return locked ? beyond(t, n->slot) : 1;

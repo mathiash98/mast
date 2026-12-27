@@ -86,11 +86,13 @@ typedef struct {
 extern int bridge_level, bridge_narrow;     // what is logged; whether the process is a 32-bit program's
 extern int bridge_arm;                      // or an ARM64 program's
 // Whether both sides could run the other's functions, with nothing to tell of it: then what each calls the other's by are doors.
-#if defined(__x86_64__)
-#define DOORED (!bridge_narrow)
-// A 32-bit program's functions need one too, and what comes back may be one.
+#if !defined(MAST_IOS)
+// What native code calls a function of the program's by, and what the program has for one that comes back.
 uint64_t bridge_door_in(uint64_t function);
 uint64_t bridge_door_out(uint64_t at);
+#endif
+#if defined(__x86_64__)
+#define DOORED (!bridge_narrow)
 #elif defined(MAST_IOS)
 // What native code may call for a function of the program's: iOS runs no code but what is signed.
 uint64_t mast_ios_door(uint64_t function);
@@ -98,8 +100,6 @@ uint64_t mast_ios_door(uint64_t function);
 #define bridge_door_out(at) bridge_near(at)
 #define DOORED bridge_arm
 #else
-#define bridge_door_in(function) (function)
-#define bridge_door_out(at) (at)
 #define DOORED bridge_arm
 #endif
 extern uint8_t **bridge_pages;              // the guest's page table
