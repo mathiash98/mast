@@ -3,7 +3,8 @@
 
 //! kernel32's activation contexts: what a manifest, as a file or as a resource, says of the assemblies that a program
 //! or a DLL needs. Mast's own DLLs are the newest ones whatever a manifest asks, and a program's private assemblies
-//! are found where any DLL is, so a context answers what is asked of it, and loads and classes don't depend on it.
+//! are found where any DLL is, so a context answers what is asked of it, and loads don't depend on it. The classes that its
+//! manifests name (COM without registration) are found by it.
 
 use crate::effects::*;
 use crate::exception;
@@ -37,14 +38,21 @@ const C_LEVEL: u64 = 80;
 const C_ACCESS: u64 = 88;
 const C_HANDLE: u64 = 96; // the one that CreateActCtx gave
 
-// An assembly: the next, its name and version and its identity's text, each a kept Wide, and its files, a list of the
-// next and a kept Wide.
+// An assembly: the next, its name and version and its identity's text, each a kept Wide, its files, a list of the
+// next and a kept Wide, its classes, and whether the manifest of one that is needed was looked for.
 const A_NEXT: u64 = 0;
 const A_NAME: u64 = 8;
 const A_VERSION: u64 = 24;
 const A_IDENTITY: u64 = 40;
 const A_FILES: u64 = 56;
-const ASSEMBLY: u64 = 64;
+const A_CLASSES: u64 = 64;
+const A_LOOKED: u64 = 72;
+const ASSEMBLY: u64 = 80;
+
+// A class of COM's that a manifest names: the next, its CLSID, and its ProgID and its DLL's path, each a kept Wide.
+const K_CLASS: u64 = 8;
+const K_NAME: u64 = 24;
+const K_PATH: u64 = 40;
 
 /// The parts of an identity's text after the name, and the attributes they are from.
 const PARTS: [(&[u8], &[u8]); 4] = [(b",processorArchitecture=\"", b"processorArchitecture"), (b",publicKeyToken=\"", b"publicKeyToken"), (b",type=\"", b"type"), (b",version=\"", b"version")];
@@ -65,6 +73,8 @@ pub fn closed(o: u64) {
         for at in [A_NAME, A_VERSION, A_IDENTITY].iter() { if peek(a + *at) != 0 { give_back(peek(a + *at)); } }
         let mut f = peek(a + A_FILES);
         while f != 0 { let next = peek(f); if peek(f + 8) != 0 { give_back(peek(f + 8)); } give_back(f); f = next; }
+        let mut k = peek(a + A_CLASSES);
+        while k != 0 { let next = peek(k); for at in [K_NAME, K_PATH].iter() { if peek(k + *at) != 0 { give_back(peek(k + *at)); } } give_back(k); k = next; }
         let next = peek(a + A_NEXT);
         give_back(a);
         a = next;
@@ -96,6 +106,8 @@ fn attribute(e: Wide, name: &[u8]) -> Wide {
     Wide { at: 0, count: 0 }
 }
 
+/// Where a context's manifest is, with the `\\` at its end.
+fn folder(o: u64) -> Wide { let source = text_at(o + C_SOURCE); source.first(source.after_last(92)) }
 /// Fills a context from a manifest's bytes: whether they are one.
 fn parse<S: Sys>(s: &S, o: u64, b: u64, size: u64) -> bool {
     let w = if size >= 2 && peek16(b) == 0xFEFF { Wide { at: b + 2, count: (size - 2) / 2 } } else {
@@ -150,6 +162,21 @@ fn parse<S: Sys>(s: &S, o: u64, b: u64, size: u64) -> bool {
             poke(f, peek(own + A_FILES));
             poke(own + A_FILES, f);
         }
+        // Of the file before it.
+        if name.is(b"comClass") && own != 0 && peek(own + A_FILES) != 0 {
+            if let Some((x, y)) = crate::dragdrop::guid_of_text(s, attribute(e, b"clsid")) {
+                let k = keep(56);
+                poke(k + K_CLASS, x);
+                poke(k + K_CLASS + 8, y);
+                put_text(k + K_NAME, attribute(e, b"progid"));
+                let mut p = Buffer::new(s);
+                p.wide(folder(o));
+                p.wide(text_at(peek(own + A_FILES) + 8));
+                put_text(k + K_PATH, p.done());
+                poke(k, peek(own + A_CLASSES));
+                poke(own + A_CLASSES, k);
+            }
+        }
         if name.is(b"requestedExecutionLevel") {
             let level = attribute(e, b"level");
             poke(o + C_LEVEL, if level.is(b"asInvoker") { 1 } else if level.is(b"highestAvailable") { 2 } else if level.is(b"requireAdministrator") { 3 } else { 0 });
@@ -189,6 +216,12 @@ fn own_context<S: Sys>(s: &S) -> u64 {
         let nothing = Wide { at: 0, count: 0 };
         if let Ok(entry) = pe::resource(s, image, (RT_MANIFEST, nothing), (1, nothing), 0) {
             if let Ok(e) = s.span(entry, 16, READ) { if let Ok(p) = image.at(s, peek32(e), peek32(e + 4)) { parse(s, o, p, peek32(e + 4)); } }
+        } else {
+            // A program without one in it may have it beside it.
+            let mut b = Buffer::new(s);
+            b.wide(module::full_path(m));
+            b.ascii(b".manifest");
+            if let Ok((at, n)) = whole_file(s, b.done()) { parse(s, o, at, n); give_back(at); }
         }
         poke(o + COUNT, 1);
         s.set_p(OWN_CONTEXT, o);
@@ -197,6 +230,59 @@ fn own_context<S: Sys>(s: &S) -> u64 {
 }
 /// The context that the thread is in, or the process's own.
 fn active<S: Sys>(s: &S) -> u64 { let e = s.t(CONTEXT_STACK); if e != 0 && peek(e + S_CONTEXT) != 0 { peek(e + S_CONTEXT) } else { own_context(s) } }
+
+/// The classes of an assembly that a manifest needs, from the assembly's own manifest: in its DLL or beside it, in the folder or in
+/// one of its name. Windows' own assemblies are Mast's DLLs.
+fn look_in<S: Sys>(s: &S, o: u64, a: u64) {
+    if peek(a + A_LOOKED) != 0 { return; }
+    poke(a + A_LOOKED, 1);
+    let name = text_at(a + A_NAME);
+    if name.count == 0 || name.starts(b"Microsoft.") { return; }
+    let nothing = Wide { at: 0, count: 0 };
+    for way in 0..4u64 {
+        let mut b = Buffer::new(s);
+        b.wide(folder(o));
+        if way > 1 { b.wide(name); b.unit(92); }
+        b.wide(name);
+        b.ascii(if way & 1 == 0 { b".dll" } else { b".manifest" });
+        let path = b.done();
+        let found = if way & 1 == 0 { k_resources::in_file(s, path, (RT_MANIFEST, nothing), (1, nothing)) } else { whole_file(s, path).map(|(b, n)| (b, b, n)) };
+        let Ok((block, at, n)) = found else { continue; };
+        let t = object::held(s, HELD_CONTEXT);
+        poke(t + COUNT, 1);
+        put_text(t + C_SOURCE, path);
+        let good = parse(s, t, at, n);
+        give_back(block);
+        let first = peek(t + C_FIRST);
+        if good && first != 0 { poke(a + A_CLASSES, peek(first + A_CLASSES)); poke(first + A_CLASSES, 0); }
+        object::release(s, t);
+        if good { return; }
+    }
+}
+/// A class that the thread's context names, by its CLSID or else its ProgID: its record and its assembly's number.
+fn class_in<S: Sys>(s: &S, class: Option<(u64, u64)>, name: Wide) -> Option<(u64, u64)> {
+    let o = active(s);
+    let (mut a, mut n) = (peek(o + C_FIRST), 1u64);
+    while a != 0 {
+        if n > 1 { look_in(s, o, a); }
+        let mut k = peek(a + A_CLASSES);
+        while k != 0 {
+            let same = match class { Some((x, y)) => peek(k + K_CLASS) == x && peek(k + K_CLASS + 8) == y, None => name.count != 0 && text::same(text_at(k + K_NAME), name) };
+            if same { return Some((k, n)); }
+            k = peek(k);
+        }
+        n += 1;
+        a = peek(a + A_NEXT);
+    }
+    None
+}
+fn copied<S: Sys>(s: &S, w: Wide) -> Wide { let mut b = Buffer::new(s); b.wide(w); b.done() }
+/// The DLL of a class that the thread's context names, or empty.
+pub fn class_path<S: Sys>(s: &S, class: (u64, u64)) -> Wide { match class_in(s, Some(class), Wide { at: 0, count: 0 }) { Some((k, _)) => copied(s, text_at(k + K_PATH)), None => Wide { at: 0, count: 0 } } }
+/// Its ProgID, or empty.
+pub fn class_name<S: Sys>(s: &S, class: (u64, u64)) -> Wide { match class_in(s, Some(class), Wide { at: 0, count: 0 }) { Some((k, _)) => copied(s, text_at(k + K_NAME)), None => Wide { at: 0, count: 0 } } }
+/// The class of a ProgID.
+pub fn class_named<S: Sys>(s: &S, name: Wide) -> Option<(u64, u64)> { match class_in(s, None, name) { Some((k, _)) => Some((peek(k + K_CLASS), peek(k + K_CLASS + 8))), None => None } }
 
 /// CreateActCtx, of an ACTCTX of 56 bytes: its size, the flags, the source, the processor, the language, the
 /// directory of assemblies, the resource's name, the application's, and the module.
@@ -360,7 +446,14 @@ fn find<S: Sys>(s: &S, flags: u64, extension: u64, section: u64, w: Wide, to: u6
 }
 pub fn FindActCtxSectionStringW<S: Sys>(s: &S, flags: u64, extension: u64, section: u64, name: u64, to: u64) -> Answer { let w = s.wide(name)?; find(s, flags, extension, section, w, to) }
 pub fn FindActCtxSectionStringA<S: Sys>(s: &S, flags: u64, extension: u64, section: u64, name: u64, to: u64) -> Answer { let w = narrow_in(s, name)?; find(s, flags, extension, section, w, to) }
-pub fn FindActCtxSectionGuid<S: Sys>(s: &S, _flags: u64, _extension: u64, _section: u64, guid: u64, _to: u64) -> Answer { s.span(guid, 16, READ)?; fail(s, KEY_NOT_FOUND) }
+/// ACTIVATION_CONTEXT_SECTION_COM_SERVER_REDIRECTION 4, by a CLSID.
+/// Partial: as with the texts, a section's own data isn't given, and other sections have no keys.
+pub fn FindActCtxSectionGuid<S: Sys>(s: &S, flags: u64, extension: u64, section: u64, guid: u64, to: u64) -> Answer {
+    let class = (s.r64(guid)?, s.r64(guid + 8)?);
+    if extension != 0 || flags & 0xFFFFFFF8 != 0 || to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    if section & 0xFFFFFFFF != 4 { return fail(s, KEY_NOT_FOUND); }
+    match class_in(s, Some(class), Wide { at: 0, count: 0 }) { Some((_, n)) => found(s, flags, active(s), n, to), None => fail(s, KEY_NOT_FOUND) }
+}
 
 /// QueryActCtxW: ActivationContextBasicInformation 1, ActivationContextDetailedInformation 2,
 /// AssemblyDetailedInformationInActivationContext 3 and RunlevelInformationInActivationContext 5.

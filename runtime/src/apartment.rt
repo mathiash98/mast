@@ -189,6 +189,22 @@ fn end<S: Sys>(s: &S, a: u64) -> Result<(), Fault> {
     show_kind(s, 0);
     Ok(())
 }
+/// A thread ends that may have left out CoUninitialize: it no longer counts for the others, and its record goes. What it held of
+/// the program's stays, as no code of the program's runs any more in it.
+pub fn thread_ended<S: Sys>(s: &S) {
+    let a = s.t(OLE_THREAD);
+    if a == 0 { return; }
+    if s.p(OLE_RECORD) != 0 && peek(a + A_COUNT) != 0 {
+        let (c, context) = (record(s), peek(a + A_CONTEXT));
+        if context != 0 { poke(context + X_THREAD, ENDED); }
+        if peek(a + A_KIND) == MANY { poke(c + C_MANY, peek(c + C_MANY) - 1); }
+        if peek(c + C_MAIN) == s.thread() { poke(c + C_MAIN, 0); }
+    }
+    show_kind(s, 0);
+    while peek(a + A_SPIES) != 0 { let spy = peek(a + A_SPIES); poke(a + A_SPIES, peek(spy)); give_back(spy); }
+    s.set_t(OLE_THREAD, 0);
+    give_back(a);
+}
 pub fn CoInitializeEx<S: Sys>(s: &S, reserved: u64, model: u64) -> Answer {
     let model = model & 0xFFFFFFFF;
     if reserved != 0 || model & !0xE != 0 { return Ok(E_INVALIDARG); }
@@ -273,14 +289,13 @@ pub fn CoIncrementMTAUsage<S: Sys>(s: &S, cookie: u64) -> Answer {
     if cookie == 0 { return Ok(E_INVALIDARG); }
     let c = record(s);
     poke(c + C_MANY, peek(c + C_MANY) + 1);
-    s.w64(cookie, keep(8))?;
+    s.w64(cookie, next_number(s))?;
     Ok(S_OK)
 }
 pub fn CoDecrementMTAUsage<S: Sys>(s: &S, cookie: u64) -> Answer {
     if cookie == 0 { return Ok(E_INVALIDARG); }
     let c = record(s);
     if peek(c + C_MANY) != 0 { poke(c + C_MANY, peek(c + C_MANY) - 1); }
-    give_back(cookie);
     Ok(S_OK)
 }
 
@@ -313,10 +328,10 @@ pub fn RoRegisterForApartmentShutdown<S: Sys>(s: &S, callback: u64, identifier: 
     if callback == 0 || cookie == 0 { return Ok(E_INVALIDARG); }
     if kind_of(s) == 0 { return Ok(NOT_STARTED); }
     if identifier != 0 { RoGetApartmentIdentifier(s, identifier)?; }
-    s.w64(cookie, keep(8))?;
+    s.w64(cookie, next_number(s))?;
     Ok(S_OK)
 }
-pub fn RoUnregisterForApartmentShutdown<S: Sys>(_s: &S, cookie: u64) -> Answer { if cookie == 0 { return Ok(E_INVALIDARG); } give_back(cookie); Ok(S_OK) }
+pub fn RoUnregisterForApartmentShutdown<S: Sys>(_s: &S, cookie: u64) -> Answer { Ok(if cookie == 0 { E_INVALIDARG } else { S_OK }) }
 
 // The context of an apartment, one object: vtables at 0, 16 and 24, the thread whose it is at 32, 0 for the
 // multithreaded one.

@@ -65,7 +65,9 @@ fn set_class_value<S: Sys>(s: &S, class: (u64, u64), after: &[u8], value: Wide) 
 pub fn ProgIDFromCLSID<S: Sys>(s: &S, class: u64, to: u64) -> Answer {
     if class == 0 || to == 0 { return Ok(E_INVALIDARG); }
     s.w64(to, 0)?;
-    let v = class_value(s, guid(s, class)?, b"\\ProgID");
+    let g = guid(s, class)?;
+    let v = crate::k_actctx::class_name(s, g);
+    let v = if v.count != 0 { v } else { class_value(s, g, b"\\ProgID") };
     if v.count == 0 { return Ok(NOT_REGISTERED); }
     let t = task_text(s, v);
     s.w64(to, t)?;

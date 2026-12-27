@@ -28,7 +28,10 @@ const OBJECT: u64 = 16;
 const CONTEXT: u64 = 24;
 const FLAGS: u64 = 32;
 const CLASS: u64 = 40;
-const SIZE: u64 = 56;
+/// How many calls into the object go on, and whether it was revoked meanwhile: the last of them then lets it go.
+const USERS: u64 = 56;
+const GONE: u64 = 64;
+const SIZE: u64 = 72;
 
 /// REGCLS_SUSPENDED of a registration's flags.
 const SUSPENDED: u64 = 4;
@@ -82,13 +85,19 @@ fn class_object<S: Sys>(s: &S, class: u64, context: u64, iid: u64, to: u64) -> A
             let o = peek(r + OBJECT);
             // REGCLS_SINGLEUSE: it makes one object only.
             if peek(r + FLAGS) & 3 == 0 { poke(r + CLASS, 0); poke(r + CLASS + 8, 0); }
-            return crate::comobj::query_at(s, o, iid, to);
+            poke(r + USERS, peek(r + USERS) + 1);
+            let done = crate::comobj::query_at(s, o, iid, to);
+            poke(r + USERS, peek(r + USERS) - 1);
+            if peek(r + USERS) == 0 && peek(r + GONE) != 0 { give_back(r); release(s, o)?; }
+            return done;
         }
         r = peek(r + NEXT);
     }
     if context & 0xFFFF != 0 && context & INPROC == 0 && !(context & 4 != 0 && of_service(s, class)?) { return Ok(NOT_REGISTERED); }
     if is_own(a, b) { return own_factory(s, (a, b), iid, to); }
-    let path = server(s, class)?;
+    // What a manifest names comes before what is registered.
+    let path = crate::k_actctx::class_path(s, (a, b));
+    let path = if path.count != 0 { path } else { server(s, class)? };
     if path.count == 0 {
         if s.p(TRACE) != 0 {
             let mut b = Buffer::new(s);
@@ -246,6 +255,7 @@ pub fn CoRevokeClassObject<S: Sys>(s: &S, cookie: u64) -> Answer {
         let r = peek(at);
         if peek(r + COOKIE) == cookie & 0xFFFFFFFF {
             poke(at, peek(r + NEXT));
+            if peek(r + USERS) != 0 { poke(r + GONE, 1); return Ok(0); }
             let o = peek(r + OBJECT);
             give_back(r);
             release(s, o)?;
