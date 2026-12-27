@@ -652,7 +652,8 @@ arm64 build, together with x86-64 ones in the same process. To the program it is
 - Recording such a program with a tape.
 - Types for a call from a thread that the Mac's frameworks started before the process had any ARM64EC code. That takes an x86-64 program that
   loads its first ARM64EC DLL late. On such a thread the DLL's functions get numbers and pointers as they should, but an object of a bridge's
-  that Mast hasn't met yet can't be used, and thread-local data can't either. New threads and the program's own have no such limit.
+  that Mast hasn't met yet can't be used, and thread-local data can't either. The same goes for a thread
+  on which a framework runs code that it made itself. The program's own threads and all others have no such limit.
 
 Code: `runtime/src/ec.rt`, `host/ec.c`, `host/ec.s`, `host/ec.h`. Tests: `tests/arm/ec`, and `KIND=arm64ec tests/arm/suites.sh` for the suites of x86-64 programs. Tests of `threads` that are
 written in x86-64's own instructions, or are about the cache of translated code, are left out there.
