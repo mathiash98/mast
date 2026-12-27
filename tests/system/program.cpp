@@ -867,7 +867,73 @@ static void images() {
     }
 }
 
+static void fresh(const char *path, const char *what) { HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n; WriteFile(h, what, strlen(what), &n, NULL); CloseHandle(h); }
+static std::string has(const char *path) {
+    char t[64]; DWORD n = 0;
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES ? "nothing" : "folder";
+    ReadFile(h, t, sizeof t, &n, NULL); CloseHandle(h);
+    return std::string(t, n);
+}
+static int operation(UINT what, const char *from, const char *to, int flags, BOOL *aborted = NULL, LPVOID *names = NULL) {
+    // Texts with a | between them, and two zeros at the end.
+    auto list = [](const char *t) { std::string s(t); for (char &c : s) if (c == '|') c = 0; s += '\0'; return s; };
+    std::string a = list(from), b = list(to ? to : "");
+    SHFILEOPSTRUCTA op = { 0, what, a.c_str(), to ? b.c_str() : NULL, (FILEOP_FLAGS)(FOF_NO_UI | flags) };
+    int r = SHFileOperationA(&op);
+    if (aborted) *aborted = op.fAnyOperationsAborted;
+    if (names) *names = op.hNameMappings;
+    return r;
+}
+// SHFileOperation, with what its page says of names that are taken, folders that aren't there and places inside the source.
+static void files() {
+    SHCreateDirectoryExA(NULL, "C:\\ops\\x\\in", NULL);
+    CreateDirectoryA("C:\\ops\\y", NULL);
+    fresh("C:\\ops\\x\\f.txt", "new"); fresh("C:\\ops\\x\\g.txt", "g"); fresh("C:\\ops\\x\\in\\deep.txt", "deep"); fresh("C:\\ops\\y\\f.txt", "old");
+    BOOL aborted = 5;
+    struct { UINT n; SHNAMEMAPPINGW *all; } *names = NULL;
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\y", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, &aborted, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f.txt") == "old" && has("C:\\ops\\y\\f (2).txt") == "new" && has("C:\\ops\\y\\g.txt") == "g" && !aborted);
+    CHECK(names && names->n == 1 && !wcscmp(names->all->pszOldPath, L"C:\\ops\\y\\f.txt") && !wcscmp(names->all->pszNewPath, L"C:\\ops\\y\\f (2).txt") && names->all->cchOldPath == 14 && names->all->cchNewPath == 18);
+    SHFreeNameMappings(names);
+    IS(operation(FO_MOVE, "C:\\ops\\y\\g.txt", "C:\\ops\\y\\f.txt", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, NULL, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f.txt") == "old" && has("C:\\ops\\y\\f (3).txt") == "g" && has("C:\\ops\\y\\g.txt") == "nothing");
+    SHFreeNameMappings(names);
+    IS(operation(FO_COPY, "C:\\ops\\y\\f.txt", "C:\\ops\\y", FOF_RENAMEONCOLLISION | FOF_WANTMAPPINGHANDLE, NULL, (LPVOID *)&names), 0);
+    CHECK(has("C:\\ops\\y\\f (4).txt") == "old");
+    SHFreeNameMappings(names);
+    // The same file, one under the source, and several to one name: nothing is lost and nothing is made.
+    IS(operation(FO_COPY, "C:\\ops\\y\\f.txt", "C:\\ops\\Y", 0, &aborted), 0x71);
+    CHECK(aborted && has("C:\\ops\\y\\f.txt") == "old");
+    IS(operation(FO_COPY, "C:\\ops\\x", "C:\\ops\\X\\new\\er", 0), 0x76);
+    IS(operation(FO_MOVE, "C:\\ops\\x\\", "\\\\?\\C:\\ops\\x\\in", 0), 0x76);
+    CHECK(has("C:\\ops\\x\\new") == "nothing" && has("C:\\ops\\x\\in\\x") == "nothing" && has("C:\\ops\\x\\f.txt") == "new");
+    IS(operation(FO_COPY, "C:\\ops\\x\\*", "C:\\ops\\x\\in", 0), 0x76);
+    CHECK(has("C:\\ops\\x\\in\\f.txt") == "new" && has("C:\\ops\\x\\in\\in") == "nothing");
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\one", FOF_MULTIDESTFILES), 0x72);
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\one", 0), 0);
+    CHECK(has("C:\\ops\\one\\f.txt") == "new" && has("C:\\ops\\one\\g.txt") == "g");
+    IS(operation(FO_COPY, "C:\\ops\\x\\f.txt|C:\\ops\\x\\g.txt", "C:\\ops\\p\\q\\1|C:\\ops\\r\\2", FOF_MULTIDESTFILES), 0);
+    CHECK(has("C:\\ops\\p\\q\\1") == "new" && has("C:\\ops\\r\\2") == "g");
+    // A folder onto one of its name: what both have is in it after.
+    SHCreateDirectoryExA(NULL, "C:\\ops\\z\\x\\in", NULL);
+    fresh("C:\\ops\\z\\x\\in\\own.txt", "own");
+    IS(operation(FO_COPY, "C:\\ops\\x", "C:\\ops\\w", FOF_NORECURSION), 0);
+    CHECK(has("C:\\ops\\w\\f.txt") == "new" && has("C:\\ops\\w\\in") == "nothing");
+    IS(operation(FO_MOVE, "C:\\ops\\x", "C:\\ops\\z", 0), 0);
+    CHECK(has("C:\\ops\\z\\x\\in\\own.txt") == "own" && has("C:\\ops\\z\\x\\in\\deep.txt") == "deep" && has("C:\\ops\\z\\x\\f.txt") == "new" && has("C:\\ops\\x") == "nothing");
+    IS(operation(FO_COPY, "C:\\ops\\z", "C:\\ops\\y\\f.txt", 0), 0x7E);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\f.txt", 0), 0x73);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\y\\f (2).txt", 0), ERROR_ALREADY_EXISTS);
+    IS(operation(FO_RENAME, "C:\\ops\\y\\f.txt", "C:\\ops\\y\\F.TXT", 0), 0);
+    IS(operation(FO_DELETE, "C:\\ops\\z\\x", NULL, FOF_NORECURSION), 0);
+    CHECK(has("C:\\ops\\z\\x\\f.txt") == "nothing" && has("C:\\ops\\z\\x\\in\\own.txt") == "own");
+    IS(operation(FO_DELETE, "C:\\ops\\no.txt", NULL, 0), 2);
+    IS(operation(FO_DELETE, "C:\\ops", NULL, 0), 0);
+    CHECK(has("C:\\ops") == "nothing");
+}
 static void shell() {
+    files();
     SHSTOCKICONINFO i = { sizeof i };
     IS(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &i), S_OK);
     CHECK(i.hIcon && DestroyIcon(i.hIcon));

@@ -6839,6 +6839,7 @@ mast_shellapi_SHGetFileInfoW runtime::api::shellapi_SHGetFileInfoW iiiiii>i
 mast_shellapi_SHGetFileInfoA runtime::api::shellapi_SHGetFileInfoA iiiiii>i
 mast_shellapi_SHFileOperationW runtime::api::shellapi_SHFileOperationW ii>i
 mast_shellapi_SHFileOperationA runtime::api::shellapi_SHFileOperationA ii>i
+mast_shellapi_SHFreeNameMappings runtime::api::shellapi_SHFreeNameMappings ii>i
 mast_shellapi_ExtractIconW runtime::api::shellapi_ExtractIconW iiii>i
 mast_shellapi_ExtractIconA runtime::api::shellapi_ExtractIconA iiii>i
 mast_shellapi_ExtractIconExW runtime::api::shellapi_ExtractIconExW iiiiii>i

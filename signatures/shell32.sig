@@ -41,6 +41,7 @@ SHGetFileInfoW u64(wstr,u32,ptr,u32,u32) partial
 SHGetFileInfoA u64(str,u32,ptr,u32,u32) partial
 SHFileOperationW i32(ptr) partial
 SHFileOperationA i32(ptr) partial
+SHFreeNameMappings void(ptr) implemented
 ExtractIconW handle(handle,wstr,u32) partial
 ExtractIconA handle(handle,str,u32) partial
 ExtractIconExW u32(wstr,i32,ptr,ptr,u32) partial
@@ -471,7 +472,6 @@ StrNCmpW = shlwapi.StrCmpNW
 StrNCmpIA = shlwapi.StrCmpNIA
 StrNCmpIW = shlwapi.StrCmpNIW
 StrCpyNW = shlwapi.StrCpyNW
-SHFreeNameMappings void(handle) stub 0 -
 SHInvokePrinterCommandW bool(handle,u32,wstr,wstr,bool) stub 0 -
 SHInvokePrinterCommandA bool(handle,u32,str,str,bool) stub 0 -
 SHIsFileAvailableOffline i32(wstr,ptr) stub 0x80004005 -

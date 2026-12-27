@@ -703,7 +703,7 @@ pub fn Shell_GetImageLists<S: Sys>(s: &S, large: u64, small: u64) -> Answer {
 }
 
 // Copying, moving, renaming and deleting, as the shell does. Partial: there is no progress window and no question
-// when a name is taken, which it replaces; hNameMappings stays empty.
+// when a name is taken, which it replaces unless FOF_RENAMEONCOLLISION is there, or before it makes a folder.
 // SHFILEOPSTRUCT, hwnd 0, wFunc 8, pFrom 16, pTo 24,
 // fFlags 32, fAnyOperationsAborted 36, hNameMappings 40, lpszProgressTitle 48.
 
@@ -712,8 +712,21 @@ const FO_COPY: u64 = 2;
 const FO_DELETE: u64 = 3;
 const FO_RENAME: u64 = 4;
 const FOF_MULTIDESTFILES: u64 = 0x1;
+const FOF_RENAMEONCOLLISION: u64 = 0x8;
+const FOF_WANTMAPPINGHANDLE: u64 = 0x20;
 const FOF_ALLOWUNDO: u64 = 0x40;
 const FOF_FILESONLY: u64 = 0x80;
+const FOF_NORECURSION: u64 = 0x1000;
+// What the function says where winerror's numbers have nothing, from its page.
+const DE_SAMEFILE: u64 = 0x71;
+const DE_MANYSRC1DEST: u64 = 0x72;
+const DE_DIFFDIR: u64 = 0x73;
+const DE_ROOTDIR: u64 = 0x74;
+const DE_DESTSUBTREE: u64 = 0x76;
+const DE_INVALIDFILES: u64 = 0x7C;
+const DE_FLDDESTISFILE: u64 = 0x7E;
+const DE_FILEDESTISFLD: u64 = 0x80;
+const NOTHING: u64 = 0xFFFFFFFF;
 
 fn attributes_of<S: Sys>(s: &S, w: Wide) -> Result<u64, Fault> {
     let g = guest_text(s, w);
@@ -751,20 +764,22 @@ pub fn names<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Result<(u64, u64), F
     guest_free(s, find);
     Ok((list.at, n))
 }
-fn remove_all<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
+/// Takes away a file, or a folder with all that is in it; without `deep` the folders in that one stay, and it with them.
+fn remove_all<S: Sys>(s: &S, path: Wide, deep: bool) -> Result<bool, Fault> {
     let a = attributes_of(s, path)?;
-    if a == 0xFFFFFFFF { return Ok(false); }
+    if a == NOTHING { return Ok(false); }
     let g = guest_text(s, path);
     if a & 0x10 != 0 {
         let (list, n) = names(s, path, ascii(s, b"*"))?;
+        let mut kept = false;
         let mut i = 0u64;
         while i < n {
             let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
-            let _ = remove_all(s, join(s, path, name))?;
+            if !deep && peek(list + 24 * i + 16) & 0x10 != 0 { kept = true; } else { let _ = remove_all(s, join(s, path, name), deep)?; }
             give_back(name.at);
             i += 1;
         }
-        let ok = crate::k_files::RemoveDirectoryW(s, g)? != 0;
+        let ok = kept || crate::k_files::RemoveDirectoryW(s, g)? != 0;
         guest_free(s, g);
         return Ok(ok);
     }
@@ -781,33 +796,77 @@ pub fn empty_folder<S: Sys>(s: &S, path: Wide, only_files: bool) -> Result<bool,
     while i < n {
         let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
         let w = join(s, path, name);
-        if !(only_files && attributes_of(s, w)? & 0x10 != 0) && !remove_all(s, w)? { all = false; }
+        if !(only_files && attributes_of(s, w)? & 0x10 != 0) && !remove_all(s, w, true)? { all = false; }
         give_back(name.at);
         i += 1;
     }
     Ok(all)
 }
-fn copy_all<S: Sys>(s: &S, from: Wide, to: Wide) -> Result<bool, Fault> {
+/// Why the last thing didn't work, never 0.
+fn reason<S: Sys>(s: &S) -> Answer { let e = crate::k_base::GetLastError(s)?; Ok(if e == 0 { 5 } else { e }) }
+/// Copies or moves a file or a folder to a name, 0 or an error. A folder that is there by that name keeps what it has and gets what
+/// the other one has. Without `deep` the folders in a folder are left out.
+fn transfer<S: Sys>(s: &S, from: Wide, to: Wide, moves: bool, deep: bool) -> Answer {
     let a = attributes_of(s, from)?;
-    if a == 0xFFFFFFFF { return Ok(false); }
-    let (gf, gt) = (guest_text(s, from), guest_text(s, to));
-    if a & 0x10 != 0 {
-        let _ = crate::k_files::CreateDirectoryW(s, gt, 0)?;
-        guest_free(s, gf); guest_free(s, gt);
-        let (list, n) = names(s, from, ascii(s, b"*"))?;
-        let mut all = true;
-        let mut i = 0u64;
-        while i < n {
-            let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
-            if !copy_all(s, join(s, from, name), join(s, to, name))? { all = false; }
-            give_back(name.at);
-            i += 1;
-        }
-        return Ok(all);
+    if a == NOTHING { return reason(s); }
+    let there = attributes_of(s, to)?;
+    if a & 0x10 == 0 {
+        if there != NOTHING && there & 0x10 != 0 { return Ok(DE_FILEDESTISFLD); }
+        // MOVEFILE_COPY_ALLOWED and REPLACE_EXISTING.
+        let ok = if moves { crate::k_files::moved(s, from, to, 3)? } else { crate::k_files::copied(s, from, to, false)? };
+        return if ok != 0 { Ok(0) } else { reason(s) };
     }
-    let ok = crate::k_files::CopyFileW(s, gf, gt, 0)? != 0;
-    guest_free(s, gf); guest_free(s, gt);
-    Ok(ok)
+    if there != NOTHING && there & 0x10 == 0 { return Ok(DE_FLDDESTISFILE); }
+    if there == NOTHING && moves && deep {
+        if crate::k_files::moved(s, from, to, 0)? != 0 { return Ok(0); }
+        // ERROR_NOT_SAME_DEVICE: to another drive it goes piece by piece.
+        let e = reason(s)?;
+        if e != 17 { return Ok(e); }
+    }
+    // What is in it is listed before anything new may be there.
+    let (list, n) = names(s, from, ascii(s, b"*"))?;
+    let mut failed = if there == NOTHING && crate::k_files::create_folder(s, to)? == 0 { reason(s)? } else { 0 };
+    let made = failed == 0;
+    let mut all = true;
+    let mut i = 0u64;
+    while i < n {
+        let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
+        if !deep && peek(list + 24 * i + 16) & 0x10 != 0 { all = false; }
+        else if made {
+            let r = transfer(s, join(s, from, name), join(s, to, name), moves, deep)?;
+            if failed == 0 { failed = r; }
+        }
+        give_back(name.at);
+        i += 1;
+    }
+    if moves && all && failed == 0 && crate::k_files::remove_folder(s, from)? == 0 { return reason(s); }
+    Ok(failed)
+}
+/// A path as the comparisons here need it: whole, without `\\?\`, and without a backslash at its end unless it is a drive's.
+fn plain<S: Sys>(s: &S, w: Wide) -> Wide {
+    let mut w = crate::path::full(s, if w.starts(b"\\\\?\\") && w.get(5) == 58 { w.from(4) } else { w });
+    while w.count > 3 && w.get(w.count - 1) == 92 { w = w.first(w.count - 1); }
+    w
+}
+/// Whether a path is somewhere in a folder.
+fn within(path: Wide, folder: Wide) -> bool {
+    path.count > folder.count && same_path(path.first(folder.count), folder) && (path.get(folder.count) == 92 || folder.get(folder.count - 1) == 92)
+}
+/// The first name like a path's that is free: `name (2).ext`, as PathMakeUniqueName's page has them.
+fn free_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Result<Wide, Fault> {
+    let start = path.after_last(92);
+    let dot = path.from(start).after_last(46);
+    let stem = if folder || dot < 2 { path.count } else { start + dot - 1 };
+    let mut n = 2u64;
+    loop {
+        let mut b = Buffer::new(s);
+        b.wide(path.first(stem));
+        b.ascii(b" ("); b.number(n, true); b.unit(41);
+        b.wide(path.from(stem));
+        let w = b.done();
+        if attributes_of(s, w)? == NOTHING { return Ok(w); }
+        n += 1;
+    }
 }
 fn list_of_texts<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<(u64, u64), Fault> {
     let mut list = Buffer::new(s);
@@ -817,76 +876,123 @@ fn list_of_texts<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<(u64, u64), Fau
     loop {
         let w = read_text(s, p, narrow)?;
         if w.count == 0 { break; }
-        let k = keep_wide(w);
+        let mut b = Buffer::new(s);
+        b.wide(w);
+        let k = b.done();
         list.u64(k.at); list.u64(k.count);
         n += 1;
         p += if narrow { s.length(p, 1)? + 1 } else { 2 * (w.count + 1) };
     }
     Ok((list.at, n))
 }
+/// One thing to a place, as FO_COPY, FO_MOVE or FO_RENAME: 0 or an error. What got another name, since its own was taken, goes to `renamed`:
+/// the path that it would have had and the one that it has.
+fn place_one<S: Sys>(s: &S, what: u64, flags: u64, item: Wide, folder: bool, target: Wide, renamed: &mut Buffer<S>) -> Answer {
+    let mut target = target;
+    let same = same_path(item, target);
+    if what == FO_RENAME && !same_path(item.first(item.after_last(92)), target.first(target.after_last(92))) { return Ok(DE_DIFFDIR); }
+    if same && what != FO_COPY {
+        // Its own name in other letters.
+        if crate::own::same(item.at, target.at, 2 * item.count) { return Ok(DE_SAMEFILE); }
+        return if crate::k_files::moved(s, item, target, 0)? != 0 { Ok(0) } else { reason(s) };
+    }
+    if folder && within(target, item) { return Ok(DE_DESTSUBTREE); }
+    if flags & FOF_RENAMEONCOLLISION != 0 && attributes_of(s, target)? != NOTHING {
+        let free = free_name(s, target, folder)?;
+        renamed.u64(target.at); renamed.u64(target.count); renamed.u64(free.at); renamed.u64(free.count);
+        target = free;
+    } else if same { return Ok(DE_SAMEFILE); }
+    if what == FO_RENAME { return if crate::k_files::moved(s, item, target, 0)? != 0 { Ok(0) } else { reason(s) }; }
+    let parent = target.first(most(target.after_last(92), 1) - 1);
+    if !crate::k_files::folder_exists(s, parent) { let _ = crate::shell::make_all(s, parent); }
+    transfer(s, item, target, what == FO_MOVE, flags & FOF_NORECURSION == 0)
+}
+/// The object of FOF_WANTMAPPINGHANDLE, in one block: how many and where they are, then SHNAMEMAPPINGs, pszOldPath, pszNewPath,
+/// cchOldPath and cchNewPath, then the texts, which are wide in both forms of the function.
+fn mappings<S: Sys>(s: &S, list: u64, n: u64) -> Answer {
+    if n == 0 { return Ok(0); }
+    let word = if s.narrow() { 4 } else { 8 };
+    let one = 2 * word + 8;
+    let mut size = 2 * word + one * n;
+    let mut i = 0u64;
+    while i < 2 * n { size += 2 * (peek(list + 16 * i + 8) + 1); i += 1; }
+    let block = guest_alloc(s, size);
+    if block == 0 { return Ok(0); }
+    s.w32(block, n)?;
+    s.wp(block + word, block + 2 * word)?;
+    let mut text_at = block + 2 * word + one * n;
+    let mut i = 0u64;
+    while i < 2 * n {
+        let w = Wide { at: peek(list + 16 * i), count: peek(list + 16 * i + 8) };
+        let row = block + 2 * word + one * (i / 2);
+        s.wp(row + word * (i % 2), text_at)?;
+        s.w32(row + 2 * word + 4 * (i % 2), w.count)?;
+        s.give_wide(text_at, w)?;
+        s.w16(text_at + 2 * w.count, 0)?;
+        text_at += 2 * (w.count + 1);
+        i += 1;
+    }
+    Ok(block)
+}
+pub fn SHFreeNameMappings<S: Sys>(s: &S, object: u64) -> Answer { guest_free(s, object); Ok(0) }
 fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
     if op == 0 { return Ok(E_INVALIDARG); }
     let what = s.r32(op + 8)?;
     let flags = s.r16(op + 32)?;
     s.w32(op + 36, 0)?;
+    if flags & FOF_WANTMAPPINGHANDLE != 0 { s.w64(op + 40, 0)?; }
+    if what < FO_MOVE || what > FO_RENAME { return Ok(87); }
     let (sources, n) = list_of_texts(s, s.r64(op + 16)?, narrow)?;
     let (targets, m) = list_of_texts(s, s.r64(op + 24)?, narrow)?;
-    if n == 0 { return Ok(0x7C); }
+    if n == 0 || (m == 0 && what != FO_DELETE) { return Ok(DE_INVALIDFILES); }
+    let each = flags & FOF_MULTIDESTFILES != 0;
+    // Else one file would go over the other.
+    if n > 1 && (what == FO_RENAME || (what != FO_DELETE && each && m < n)) { return Ok(DE_MANYSRC1DEST); }
+    let mut renamed = Buffer::new(s);
     let mut failed = 0u64;
     let mut i = 0u64;
     while i < n {
-        let source = crate::path::full(s, Wide { at: peek(sources + 16 * i), count: peek(sources + 16 * i + 8) });
+        let source = plain(s, Wide { at: peek(sources + 16 * i), count: peek(sources + 16 * i + 8) });
+        let at = source.after_last(92);
+        let last = source.from(at);
+        // A whole drive is nothing to move, and nothing to delete by accident.
+        if last.count == 0 && what != FO_COPY { if failed == 0 { failed = DE_ROOTDIR; } i += 1; continue; }
         // A pattern in the last name: each that fits it.
-        let last = source.from(source.after_last(92));
-        let folder = source.first(if source.after_last(92) > 0 { source.after_last(92) - 1 } else { 0 });
+        let folder = source.first(if at > 0 { at - 1 } else { 0 });
         let pattern = last.find(42) < last.count || last.find(63) < last.count;
-        let mut items = 0u64;
-        let mut k = 1u64;
-        if pattern {
-            let (found, count) = names(s, folder, last)?;
-            items = found;
-            k = count;
-        } else {
-            let kk = keep_wide(last);
-            let attrs = attributes_of(s, source)?;
-            items = scratch(s, 24);
-            poke(items, kk.at); poke(items + 8, kk.count); poke(items + 16, attrs);
-        }
+        let (items, k) = if pattern { names(s, folder, last)? } else {
+            let one = scratch(s, 24);
+            let name = keep_wide(last);
+            poke(one, name.at); poke(one + 8, name.count); poke(one + 16, attributes_of(s, source)?);
+            (one, 1)
+        };
+        let named = if what == FO_DELETE { Wide { at: 0, count: 0 } } else { let t = if each { 16 * i } else { 0 }; Wide { at: peek(targets + t), count: peek(targets + t + 8) } };
+        let target = if what == FO_DELETE { named } else { plain(s, named) };
         let mut j = 0u64;
         while j < k {
             let name = Wide { at: peek(items + 24 * j), count: peek(items + 24 * j + 8) };
-            let attrs = peek(items + 24 * j + 16) & 0xFFFFFFFF;
+            let attributes = peek(items + 24 * j + 16) & 0xFFFFFFFF;
+            let is_folder = attributes & 0x10 != 0;
             let item = join(s, folder, name);
-            if attrs == 0xFFFFFFFF { failed = 2; j += 1; continue; }
-            if flags & FOF_FILESONLY != 0 && attrs & 0x10 != 0 && k > 1 { j += 1; continue; }
-            let ok = if what == FO_DELETE {
-                let trashed = if flags & FOF_ALLOWUNDO != 0 { trash(s, item) } else { false };
-                if trashed { true } else { remove_all(s, item)? }
+            let r = if attributes == NOTHING { 2 }
+            // The folders that a pattern finds are none of the folder's own files.
+            else if pattern && is_folder && flags & (FOF_FILESONLY | FOF_NORECURSION) != 0 { 0 }
+            else if what == FO_DELETE {
+                if (flags & FOF_ALLOWUNDO != 0 && trash(s, item)) || remove_all(s, item, flags & FOF_NORECURSION == 0)? { 0 } else { reason(s)? }
             } else {
-                let target_raw = if m == 0 { Wide { at: 0, count: 0 } } else if flags & FOF_MULTIDESTFILES != 0 && i < m {
-                    Wide { at: peek(targets + 16 * i), count: peek(targets + 16 * i + 8) }
-                } else { Wide { at: peek(targets), count: peek(targets + 8) } };
-                if target_raw.count == 0 { failed = 0x7C; j += 1; continue; }
-                let target_full = crate::path::full(s, target_raw);
-                // Into a folder that is there, or as the name given.
-                let into = what != FO_RENAME && (k > 1 || (attributes_of(s, target_full)? != 0xFFFFFFFF && attributes_of(s, target_full)? & 0x10 != 0 && flags & FOF_MULTIDESTFILES == 0));
-                let target = if into { join(s, target_full, name) } else { target_full };
-                if into { let gt = guest_text(s, target_full); let _ = crate::k_files::CreateDirectoryW(s, gt, 0)?; guest_free(s, gt); }
-                if what == FO_COPY { copy_all(s, item, target)? } else {
-                    let gf = guest_text(s, item);
-                    let gt = guest_text(s, target);
-                    // MOVEFILE_COPY_ALLOWED, and REPLACE_EXISTING for a move.
-                    let ok = crate::k_files::MoveFileExW(s, gf, gt, if what == FO_MOVE { 3 } else { 0 })? != 0;
-                    guest_free(s, gf); guest_free(s, gt);
-                    ok
-                }
+                // Into a folder that is there or is meant to be one, or as the name given.
+                let slash = named.get(named.count - 1) == 92 || named.get(named.count - 1) == 47;
+                let into = what != FO_RENAME && (pattern || (!each && (n > 1 || (slash && !is_folder) || crate::k_files::folder_exists(s, target))));
+                place_one(s, what, flags, item, is_folder, if into { join(s, target, name) } else { target }, &mut renamed)?
             };
-            if !ok && failed == 0 { failed = crate::k_base::GetLastError(s)?; if failed == 0 { failed = 5; } }
+            if failed == 0 { failed = r; }
             give_back(name.at);
             j += 1;
         }
         i += 1;
     }
+    if failed != 0 { s.w32(op + 36, 1)?; }
+    if flags & FOF_WANTMAPPINGHANDLE != 0 { let object = mappings(s, renamed.at, renamed.size / 32)?; s.w64(op + 40, object)?; }
     Ok(failed)
 }
 /// Into the Mac's Trash, as the Recycle Bin.

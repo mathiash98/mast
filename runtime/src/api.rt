@@ -6813,6 +6813,7 @@ pub fn shellapi_SHGetFileInfoW(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u
 pub fn shellapi_SHGetFileInfoA(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::SHGetFileInfoA(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn shellapi_SHFileOperationW(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::SHFileOperationW(&s, a0); finish(&s, m, r) }
 pub fn shellapi_SHFileOperationA(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::SHFileOperationA(&s, a0); finish(&s, m, r) }
+pub fn shellapi_SHFreeNameMappings(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::SHFreeNameMappings(&s, a0); finish(&s, m, r) }
 pub fn shellapi_ExtractIconW(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::ExtractIconW(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn shellapi_ExtractIconA(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::ExtractIconA(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn shellapi_ExtractIconExW(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::shellapi::ExtractIconExW(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
