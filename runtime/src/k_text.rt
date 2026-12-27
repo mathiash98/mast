@@ -163,7 +163,7 @@ fn formed<S: Sys>(s: &S, w: Wide, flags: u64) -> Wide {
 }
 fn digit(w: Wide, i: u64) -> Option<u64> { if i >= w.count { return None; } let c = w.get(i); if c >= 48 && c < 58 { Some(c - 48) } else if c >= 0xFF10 && c < 0xFF1A { Some(c - 0xFF10) } else { None } }
 /// Where the digits from `i` on begin to count, after the zeros before them, and where they end.
-fn number(w: Wide, i: u64) -> (u64, u64) {
+fn digits_from(w: Wide, i: u64) -> (u64, u64) {
     let (mut from, mut to) = (i, i);
     while digit(w, to).is_some() { if digit(w, to) == Some(0) && from == to { from += 1; } to += 1; }
     (from, to)
@@ -182,7 +182,7 @@ fn numbered(a: Wide, b: Wide, flags: u64) -> u64 {
         if plain != 2 { return plain; }
         if second == 2 { second = linguistic(x, y, flags); }
         if p >= a.count || q >= b.count { return if p >= a.count && q >= b.count { second } else if p >= a.count { 1 } else { 3 }; }
-        let ((u, m), (v, n)) = (number(a, p), number(b, q));
+        let ((u, m), (v, n)) = (digits_from(a, p), digits_from(b, q));
         if m - u != n - v { return if m - u < n - v { 1 } else { 3 }; }
         let mut k = 0u64;
         while k < m - u { let (c, d) = (digit(a, u + k), digit(b, v + k)); if c != d { return if c < d { 1 } else { 3 }; } k += 1; }
@@ -244,7 +244,7 @@ fn map_string<S: Sys>(s: &S, v: u64, flags: u64, from: u64, count: u64, to: u64,
         while i < w.count {
             // A number: how many digits, then they.
             if flags & SORT_DIGITSASNUMBERS != 0 && digit(w, i).is_some() {
-                let (from, to) = number(w, i);
+                let (from, to) = digits_from(w, i);
                 b.byte(5);
                 b.byte(least(to - from + 1, 255));
                 for k in from..to { b.byte(digit(w, k).unwrap_or(0) + 2); }
