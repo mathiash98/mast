@@ -205,6 +205,13 @@ pub fn start(count: u64, arguments: u64, environment: u64) -> u64 {
 }
 /// Takes all addresses that the guest may have. Those below 1 TB only if the Mac has nothing there.
 fn take_space(s: &Mac) -> bool {
+    // A host that can't give the usual ones has them already, and a table of where: the PLACES, and its page of KUSER_SHARED_DATA.
+    let own = host::own_places();
+    if own != 0 {
+        s.set_p(PLACES_AT, own);
+        s.set_p(SHARED_MOVED, peek(own + 16 * vm::PLACES.len() as u64).wrapping_sub(vm::SHARED));
+        return true;
+    }
     if host::release_low() & 0xFFFFFFFF != 0 { return false; }
     let (below, end) = vm::BELOW_1_TB;
     for (low, high) in vm::PLACES.iter() { if *low != below && !mac::reserve(*low, *high - *low) { return false; } }

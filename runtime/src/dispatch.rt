@@ -275,7 +275,7 @@ pub fn trace(t: u64) -> u64 {
 }
 
 /// The interpreter is about to read the page of the clocks. The thread holds the runtime's lock for it.
-pub fn clock_page(t: u64, _page: u64) -> u64 { crate::process::clocks(&Mac { thread: t }); 0 }
+pub fn clock_page(t: u64, _page: u64) -> u64 { let s = Mac { thread: t }; crate::process::clocks(&s); s.p(SHARED_MOVED) }
 
 /// What a new thread runs, holding the runtime's lock, see `threads::run`.
 pub fn thread_main(t: u64) -> u64 { crate::threads::run(&Mac { thread: t }) }

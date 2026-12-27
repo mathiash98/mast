@@ -25,7 +25,7 @@ CHANGES = [
     # A bridge writes its stubs without asking.
     ('runtime/src/bridge.rt', 'if s.arm() { 0x40 } else { 0x20 }', '0x40'),
     # The shared page is read as it is, and the runtime has a view of its own.
-    ('runtime/src/effects.rt', 'if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED }', 'self.p(ARM_SHARED)'),
+    ('runtime/src/effects.rt', 'if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED.wrapping_add(self.p(SHARED_MOVED)) }', 'self.p(ARM_SHARED)'),
     ('runtime/src/process.rt', '    if !s.arm() { vm::shared(s); }\n', ''),
     ('runtime/src/process.rt', '    if s.arm() { return; }\n    let ticks = s.ticks();\n', '    if s.p(CLOCKS_READY) != 0 { return; }\n    let ticks = s.ticks();\n'),
     ('runtime/src/start.rt', '    if s.arm() {\n        vm::shared(s);\n', '    {\n        host::mast_arm_start();\n        vm::shared(s);\n'),

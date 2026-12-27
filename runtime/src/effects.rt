@@ -131,7 +131,7 @@ pub trait Vm: Place {
     /// Makes pages ones that the processor runs as they are, once they were looked through.
     fn make_code(&self, at: u64, size: u64) -> bool;
     /// Where the runtime reads KUSER_SHARED_DATA.
-    fn shared_page(&self) -> u64 { if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED } }
+    fn shared_page(&self) -> u64 { if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED.wrapping_add(self.p(SHARED_MOVED)) } }
     /// An ARM64 program reads KUSER_SHARED_DATA for the first time: from now on it is kept up to date all the time.
     fn show_clocks(&self);
     /// Puts the instruction at an address of an ARM64 program's into a page of the thread's own, with a stop after it: where.

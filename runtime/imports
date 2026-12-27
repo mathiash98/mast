@@ -77,6 +77,7 @@ mast_format_double runtime::host::format_double iiiid>i
 mast_run_guest runtime::host::run_guest i>i
 mast_resume_guest runtime::host::resume_guest i>i
 mast_release_low runtime::host::release_low >i
+mast_own_places runtime::host::own_places >i
 mast_opcodes runtime::host::opcodes >i
 mast_forms runtime::host::forms >i
 mast_table_pages runtime::host::table_pages >i

@@ -417,7 +417,7 @@ pub fn leave<S: Sys>(s: &S, code: u64) -> ! {
 
 /// What each read of `KUSER_SHARED_DATA` finds. The offsets are those of Microsoft's page on it.
 pub fn clocks<S: Sys>(s: &S) {
-    let k = vm::SHARED;
+    let k = vm::shared_here(s);
     if s.p(CLOCKS_READY) == 0 {
         s.set_p(CLOCKS_READY, 1);
         poke32(k + 0x04, 0x0FA00000);

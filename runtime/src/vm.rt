@@ -55,6 +55,12 @@ pub const BELOW_1_TB: (u64, u64) = (0x8000000000, 0x10000000000);
 /// The last 64 KB below 4 GB are for a 64-bit program that asks for them by their address, as protections do to see what a
 /// processor does at the end of 32-bit code. Nothing else gets them.
 const LAST_LOW: u64 = 0xFFFF0000;
+/// The PLACES on this host: the usual ones, or those of the host's own table. iOS has nothing below 4 GB and fewer bits of address,
+/// so there the host finds room, and a place that it can't give is empty. The others are in the order of PLACES as well.
+fn place<S: Place>(s: &S, i: usize) -> (u64, u64) {
+    let table = s.p(PLACES_AT);
+    if table == 0 { PLACES[i] } else { (peek(table + 16 * i as u64), peek(table + 16 * i as u64 + 8)) }
+}
 pub const HIGHEST: u64 = 0x7FFFFFFEFFFF;
 pub const SHARED: u64 = 0x7FFE0000;
 
@@ -145,9 +151,9 @@ fn hint<S: Place>(s: &S, place: u64, class: u64) -> u64 { s.p(REGIONS) + HINTS +
 fn note_free<S: Place>(s: &S, i: u64) {
     let before = if i == 0 { 0 } else { round_up(peek(region(s, i - 1)) + peek(region(s, i - 1) + 8), 0x10000) };
     let next = if i < s.p(REGION_COUNT) { peek(region(s, i)) } else { HIGHEST + 1 };
-    let mut place = 0u64;
-    for (low, high) in PLACES.iter() {
-        let (from, to) = (most(*low, before), least(*high, next));
+    for place in 0..PLACES.len() as u64 {
+        let (low, high) = self::place(s, place as usize);
+        let (from, to) = (most(low, before), least(high, next));
         if from < to {
             let units = round_up(to - from, 0x10000) >> 16;
             let mut class = 0u64;
@@ -157,7 +163,6 @@ fn note_free<S: Place>(s: &S, i: u64) {
                 class += 1;
             }
         }
-        place += 1;
     }
 }
 
@@ -191,8 +196,9 @@ fn free<S: Place>(s: &S, at: u64, size: u64) -> bool {
 
 fn inside<S: Place>(s: &S, at: u64, size: u64) -> bool {
     if s.narrow() && (at >= s.p(NARROW) || size > s.p(NARROW) - at) { return false; }
-    for (low, high) in PLACES.iter() {
-        if at >= *low && at < *high && size <= *high - at { return true; }
+    for i in 0..PLACES.len() {
+        let (low, high) = place(s, i);
+        if at >= low && at < high && size <= high - at { return true; }
     }
     false
 }
@@ -217,8 +223,8 @@ pub fn withhold<S: Place>(s: &S, at: u64, size: u64) { add(s, at, size, 0x01, ME
 
 /// A free place of this size in one of the PLACES, from the bottom or the top.
 fn look<S: Place>(s: &S, place: usize, size: u64, down: bool) -> Option<u64> {
-    let (low, high) = PLACES[place];
-    let high = if place == 1 { LAST_LOW } else { high };
+    let (low, high) = self::place(s, place);
+    let high = if place == 1 && high > LAST_LOW { LAST_LOW } else { high };
     if size > high - low { return None; }
     if down {
         let mut at = (high - size) & !0xFFFF;
@@ -448,7 +454,7 @@ pub fn fill_placeholder<S: Vm>(s: &S, at: u64, size: u64, kind: u64, protect: u6
 pub fn place_between<S: Vm>(s: &S, size: u64, lowest: u64, highest: u64, align: u64, down: bool) -> Option<u64> {
     let order: [usize; 6] = if s.narrow() { [0, 1, 1, 1, 1, 1] } else { [3, 1, 0, 2, 6, 4] };
     for place in order.iter() {
-        let (low, high) = PLACES[*place];
+        let (low, high) = self::place(s, *place);
         let low = most(low, lowest);
         let end = least(high, if s.narrow() { least(highest + 1, s.p(NARROW)) } else { highest + 1 });
         if end <= low || size > end - low { continue; }
@@ -525,12 +531,13 @@ pub fn query<S: Place>(s: &S, at: u64) -> Option<(u64, u64, u64, u64, u64, u64, 
     let next = if i < s.p(REGION_COUNT) { peek(region(s, i)) } else { HIGHEST + 1 };
     if next > base {
         // Between regions it is free, or the host's, which the guest is told is reserved.
-        let (low, high) = BELOW_1_TB;
+        let (low, high) = self::place(s, 6);
         if base >= low && base < high { return Some((base, 0, 0, least(high, next) - base, MEM_FREE, 0x01, 0)); }
-        if base >= PLACES[2].1 && base < low { return Some((base, base, 0x01, least(low, next) - base, MEM_RESERVE, 0, MEM_PRIVATE)); }
-        for (low, high) in PLACES.iter() {
-            if base < *low { return Some((base, base, 0x01, least(*low, next) - base, MEM_RESERVE, 0, MEM_PRIVATE)); }
-            if base < *high { return Some((base, 0, 0, least(*high, next) - base, MEM_FREE, 0x01, 0)); }
+        if base >= self::place(s, 2).1 && base < low { return Some((base, base, 0x01, least(low, next) - base, MEM_RESERVE, 0, MEM_PRIVATE)); }
+        for i in 0..PLACES.len() {
+            let (low, high) = self::place(s, i);
+            if base < low { return Some((base, base, 0x01, least(low, next) - base, MEM_RESERVE, 0, MEM_PRIVATE)); }
+            if base < high { return Some((base, 0, 0, least(high, next) - base, MEM_FREE, 0x01, 0)); }
         }
         return Some((base, base, 0x01, next - base, MEM_RESERVE, 0, MEM_PRIVATE));
     }
@@ -555,7 +562,7 @@ pub fn image<S: Vm>(s: &S, wanted: u64, size: u64, library: bool) -> Option<u64>
     let place = if inside(s, wanted, whole) && wanted & 0xFFFF == 0 && free(s, wanted, whole) { Some(wanted) } else { None };
     let found = match place {
         Some(at) => Some(at),
-        None => if s.narrow() { look(s, 0, whole, true) } else if let (true, Some(at)) = (library, place_between(s, whole, PLACES[4].0, LIBRARIES_END - 1, 0x10000, true)) { Some(at) } else { match look(s, if library { 4 } else { 2 }, whole, true) { Some(at) => Some(at), None => look(s, 4, whole, true) } },
+        None => if s.narrow() { look(s, 0, whole, true) } else if let (true, Some(at)) = (library, place_between(s, whole, self::place(s, 4).0, LIBRARIES_END - 1, 0x10000, true)) { Some(at) } else { match look(s, if library { 4 } else { 2 }, whole, true) { Some(at) => Some(at), None => look(s, 4, whole, true) } },
     };
     let Some(at) = found else { return None; };
     if !add(s, at, whole, 0x80, MEM_IMAGE) { return None; }
@@ -632,8 +639,11 @@ pub fn drop_image<S: Vm>(s: &S, at: u64) {
     }
 }
 
+/// Where the host has the page that the guest sees at SHARED.
+pub fn shared_here<S: Place>(s: &S) -> u64 { SHARED.wrapping_add(s.p(SHARED_MOVED)) }
+
 /// `KUSER_SHARED_DATA`, which is in none of the regions that a program can free.
-pub fn shared<S: Vm>(s: &S) { if s.commit(SHARED, 4096) { set_page(s.t(PAGES), SHARED, READ | CLOCKS | COMMITTED_PAGE); } }
+pub fn shared<S: Vm>(s: &S) { if s.commit(shared_here(s), 4096) { set_page(s.t(PAGES), SHARED, READ | CLOCKS | COMMITTED_PAGE); } }
 
 /// Whether the page at this address is a guard of the thread's own stack. If so it becomes a part of the stack
 /// and the one below gets to be the guard. False with no room left.

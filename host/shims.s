@@ -79,6 +79,15 @@ _mast_release_low:
     mov x2, #0x100000000
     b _mach_vm_deallocate
 
+// mast_own_places(): 0, as a Mac gives the guest its usual addresses. iOS's own answers with a table: where each begins and ends, of all
+// the PLACES in runtime/src/vm.rt, then where the page of KUSER_SHARED_DATA is.
+#ifndef MAST_IOS
+.globl _mast_own_places
+_mast_own_places:
+    mov x0, #0
+    ret
+#endif
+
 .macro place name, symbol
 .globl \name
 \name:

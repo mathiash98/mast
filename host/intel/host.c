@@ -117,6 +117,8 @@ uint64_t mast_release_low(void) {
     for (int i = 0; i < 2; i++) if (mach_vm_deallocate(mach_task_self(), places[i][0], places[i][1] - places[i][0])) return 1;
     return 0;
 }
+// 0, as a Mac gives the program its usual addresses, see host/shims.s.
+uint64_t mast_own_places(void) { return 0; }
 
 static _Noreturn void say(const char *text) { write(2, text, strlen(text)); _exit(126); }
 static uint64_t given[3];
