@@ -22,7 +22,7 @@
 #include "build/readers/readers.h"
 
 enum { G_FILL = 1, G_BLIT, G_LINE, G_SHAPE, G_FONT_NEW, G_FONT_METRICS, G_TEXT_EXTENT, G_TEXT, G_CONVERT, G_FONT_FREE, G_FONT_NAME, G_DECODE, G_OUTLINE = 13, G_FONT_FILE, G_FONT_FILES, G_FONT_ROOT,
-    G_PATH, G_PATH_MAKE, G_PATH_ROWS, G_ARC, G_TEXT_PATH, G_BLIT_MAPPED, G_FONT_ADD, G_FONT_REMOVE, G_FAMILIES, G_FACES, G_FONT_OUTLINE, G_FONT_DATA, G_KERNING, G_GLYPHS, G_BRING, G_CONVERT_CHANGED, G_PROFILE };
+    G_PATH, G_PATH_MAKE, G_PATH_ROWS, G_ARC, G_TEXT_PATH, G_BLIT_MAPPED, G_FONT_ADD, G_FONT_REMOVE, G_FAMILIES, G_FACES, G_FONT_OUTLINE, G_FONT_DATA, G_KERNING, G_GLYPHS, G_BRING, G_CONVERT_CHANGED, G_PROFILE, G_FONT_NAMES };
 
 // Where drawing goes: 32-bit pixels (B, G, R, then a byte GDI leaves 0), clipped to rectangles of device
 // coordinates, each left, top, right and bottom. `guest` is 0, or the Layout of a DIB section's bits in another format, which
@@ -1447,6 +1447,62 @@ static void know_font_paths(void) {
     static dispatch_once_t once;
     dispatch_once_f(&once, NULL, find_font_paths);
 }
+// What the registry's list of fonts has: the faces of a file and its name in C:\Windows\Fonts, each with an end, one behind the other. A
+// file that has one of Windows' names, too, is there by that; one that stands in for a face of Windows' has that face's name besides.
+typedef struct { char *face, *file; } FontFace;
+static char *font_names;
+static size_t font_names_size;
+static int by_file(const void *a, const void *b) { const FontFace *x = a, *y = b; int r = strcasecmp(x->file, y->file); return r ? r : strcmp(x->face, y->face); }
+static void find_font_names(void *unused) {
+    (void)unused;
+    know_font_paths();
+    CTFontCollectionRef every = CTFontCollectionCreateFromAvailableFonts(NULL);
+    CFArrayRef list = every ? CTFontCollectionCreateMatchingFontDescriptors(every) : NULL;
+    CFIndex n = list ? CFArrayGetCount(list) : 0, count = 0;
+    FontFace *faces = calloc((size_t)n + 1, sizeof *faces);
+    for (CFIndex i = 0; faces && i < n; i++) {
+        CTFontDescriptorRef d = CFArrayGetValueAtIndex(list, i);
+        CFStringRef face = CTFontDescriptorCopyAttribute(d, kCTFontDisplayNameAttribute);
+        CFURLRef url = CTFontDescriptorCopyAttribute(d, kCTFontURLAttribute);
+        char name[256], path[4096];
+        if (face && url && CFStringGetCString(face, name, sizeof name, kCFStringEncodingUTF8) && CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof path)) {
+            FontPath wanted = { strrchr(path, '/') ? strrchr(path, '/') + 1 : path, NULL };
+            FontPath *file = font_path_count && *name && *name != '.' ? bsearch(&wanted, font_paths, font_path_count, sizeof *font_paths, by_name) : NULL;
+            if (file && (faces[count].face = strdup(name))) faces[count++].file = file->name;
+        }
+        if (face) CFRelease(face);
+        if (url) CFRelease(url);
+    }
+    if (list) CFRelease(list);
+    if (every) CFRelease(every);
+    if (count) qsort(faces, (size_t)count, sizeof *faces, by_file);
+    char *to = NULL;
+    size_t size = 0;
+    FILE *out = open_memstream(&to, &size);
+    for (CFIndex i = 0; out && i < count;) {
+        const char *file = faces[i].file, *dot = strrchr(file, '.'), *known = NULL;
+        const char *kind = !dot ? NULL : !strcasecmp(dot, ".ttf") || !strcasecmp(dot, ".ttc") ? "TrueType" : !strcasecmp(dot, ".otf") || !strcasecmp(dot, ".otc") ? "OpenType" : NULL;
+        for (size_t k = 0; k < sizeof windows_names / sizeof *windows_names; k++) if (!strcasecmp(windows_names[k].file, file)) { known = windows_names[k].name; break; }
+        CFIndex next = i + 1;
+        while (next < count && faces[next].file == file) next++;
+        if (kind) {
+            for (CFIndex k = i; k < next; k++) fprintf(out, "%s%s", k > i ? " & " : "", faces[k].face);
+            fprintf(out, " (%s)%c%s%c", kind, 0, known ? known : file, 0);
+            // "Selawik Bold" is "Segoe UI Bold" as well.
+            for (size_t k = 0; known && next == i + 1 && k < sizeof substitutes / sizeof *substitutes; k++) {
+                size_t part = strlen(substitutes[k][1]);
+                if (!strcmp(substitutes[k][0], substitutes[k][1]) || strncmp(faces[i].face, substitutes[k][1], part) || (faces[i].face[part] && faces[i].face[part] != ' ')) continue;
+                const char *rest = faces[i].face + part;
+                fprintf(out, "%s%s (%s)%c%s%c", substitutes[k][0], strcmp(rest, " Regular") ? rest : "", kind, 0, known, 0);
+                break;
+            }
+        }
+        i = next;
+    }
+    if (out && !fclose(out)) { font_names = to; font_names_size = size; }
+    for (CFIndex i = 0; i < count; i++) free(faces[i].face);
+    free(faces);
+}
 
 uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     switch (what) {
@@ -1641,6 +1697,13 @@ uint64_t mast_gdi(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             size += n;
         }
         return size;
+    }
+    // The faces and files for the registry, into room for b bytes at a, and how many bytes they take.
+    case G_FONT_NAMES: {
+        static dispatch_once_t once;
+        dispatch_once_f(&once, NULL, find_font_names);
+        if (font_names_size && font_names_size <= b) memcpy((char *)a, font_names, font_names_size);
+        return font_names_size;
     }
     // The folder that those paths are from, one more than its descriptor.
 #ifdef MAST_IOS

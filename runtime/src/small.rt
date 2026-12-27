@@ -86,6 +86,30 @@ fn text_block<S: Sys>(s: &S, w: Wide, narrow: bool) -> Result<(u64, u64), Fault>
     Ok((g, size))
 }
 pub fn WTSFreeMemory<S: Sys>(s: &S, at: u64) -> Answer { if at != 0 { free_guest(s, at); } Ok(0) }
+/// WTSINFO for the kind 24, and WTSINFOEX of level 1 for 25: the session is active and isn't locked, as WTSRegisterSessionNotification
+/// never says that it is. Who uses the Mac logged on when it started, the last input is now as for GetLastInputInfo, and nothing went
+/// over a network. The names and the times have another order in each.
+fn session_block<S: Sys>(s: &S, more: bool, narrow: bool) -> Result<(u64, u64), Fault> {
+    // The size, and where the station, the domain, the user and the times are.
+    let (size, station, domain, user, times) = match (more, narrow) {
+        (false, false) => (216u64, 32u64, 96u64, 130u64, 176u64), (false, true) => (144, 32, 64, 81, 104),
+        (true, false) => (232, 20, 128, 86, 168), (true, true) => (160, 20, 74, 53, 96),
+    };
+    let g = guest_keep(s, size);
+    if g == 0 { return Ok((0, 0)); }
+    s.clear(g, size)?;
+    // Level 1, the session 1, active, WTS_SESSIONSTATE_UNLOCK 1; or active and the session 1.
+    if more { s.w32(g, 1)?; s.w32(g + 8, 1)?; s.w32(g + 16, 1)?; } else { s.w32(g + 4, 1)?; }
+    for (at, text) in [(station, b"Console" as &[u8]), (domain, b"DESKTOP"), (user, b"User")].iter() {
+        let w = ascii(s, *text);
+        if narrow { put_narrow(s, g + *at, 16, w)?; } else { s.give_wide(g + *at, w)?; }
+    }
+    let now = s.now();
+    let start = now.wrapping_sub(s.ticks());
+    let list = if more { [start, start, 0, now, now] } else { [start, 0, now, start, now] };
+    for i in 0..5usize { s.w64(g + times + 8 * i as u64, list[i])?; }
+    Ok((g, size))
+}
 /// WTSQuerySessionInformation: WTS_INFO_CLASS's kinds 0 to 16. The session's own: its number 4, the user 5, the station 6,
 /// the domain 7, that it is active 8, and the protocol 16, 0 for the console. The others are of a client, and empty.
 fn session_info<S: Sys>(s: &S, session: u64, class: u64, to: u64, size_at: u64, narrow: bool) -> Answer {
@@ -99,8 +123,11 @@ fn session_info<S: Sys>(s: &S, session: u64, class: u64, to: u64, size_at: u64, 
         let g = guest_keep(s, 8);
         if g != 0 { s.w64(g, v)?; }
         (g, n)
-    } else {
-        let w = match class { 5 => ascii(s, b"User"), 6 => ascii(s, b"Console"), 7 => ascii(s, b"DESKTOP"), 0 | 1 | 2 | 3 | 10 | 11 => ascii(s, b""), 14 | 15 => return fail(s, ERROR_NOT_SUPPORTED), _ => return fail(s, ERROR_BAD_PARAMETER) };
+    } else if class == 24 || class == 25 { session_block(s, class == 25, narrow)? }
+    // WTSIsRemoteSession: no.
+    else if class == 29 { let g = guest_keep(s, 8); if g != 0 { s.w64(g, 0)?; } (g, 1) }
+    else {
+        let w = match class { 5 => ascii(s, b"User"), 6 => ascii(s, b"Console"), 7 => ascii(s, b"DESKTOP"), 0 | 1 | 2 | 3 | 10 | 11 => ascii(s, b""), 14 | 15 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 26 | 27 | 28 => return fail(s, ERROR_NOT_SUPPORTED), _ => return fail(s, ERROR_BAD_PARAMETER) };
         text_block(s, w, narrow)?
     };
     if g == 0 { return fail(s, ERROR_NOT_ENOUGH_MEMORY); }
@@ -108,7 +135,8 @@ fn session_info<S: Sys>(s: &S, session: u64, class: u64, to: u64, size_at: u64, 
     s.w32(size_at, size)?;
     Ok(1)
 }
-/// Partial: WTSClientAddress 14 and WTSClientDisplay 15, and the kinds from 17 on, aren't told.
+/// Partial: what is of a client that sits elsewhere isn't told: WTSClientAddress 14, WTSClientDisplay 15, WTSClientInfo 23,
+/// WTSConfigInfo 26 and WTSSessionAddressV4 28. Windows itself doesn't support 17 to 22 and 27.
 pub fn WTSQuerySessionInformationW<S: Sys>(s: &S, _server: u64, session: u64, class: u64, to: u64, size_at: u64) -> Answer { session_info(s, session, class, to, size_at, false) }
 /// Partial as WTSQuerySessionInformationW.
 pub fn WTSQuerySessionInformationA<S: Sys>(s: &S, _server: u64, session: u64, class: u64, to: u64, size_at: u64) -> Answer { session_info(s, session, class, to, size_at, true) }

@@ -8,7 +8,7 @@ use crate::locale;
 use crate::effects::*;
 use crate::k_base::{fail, maybe_narrow, maybe_wide, narrow_in, put_narrow, put_wide};
 use crate::nt::unix;
-use crate::own::{Buffer, Wide, ascii, copy, fill};
+use crate::own::{Buffer, Wide, ascii, scratch, copy, fill};
 use crate::rtl::set_last_error;
 use crate::state::*;
 use crate::status::*;
@@ -579,6 +579,32 @@ pub fn zone<S: Sys>(s: &S, p: u64, time: u64) -> u64 {
         poke16(p + *at + 10, local / 60 % 60);
     }
     if summer { 2 } else { 1 }
+}
+/// What the registry's key TimeZoneInformation has of the Mac's zone, for this process alone, as the zone may change between two
+/// programs. No page lists the values: they have the names and the contents of DYNAMIC_TIME_ZONE_INFORMATION's fields, and
+/// ActiveTimeBias is the bias with what is added now.
+pub fn zone_values<S: Sys>(s: &S, key: u64) {
+    let p = scratch(s, 172);
+    let now = zone(s, p, s.now());
+    let bias = peek32(p).wrapping_add(peek32(p + if now == 2 { 168 } else { 84 }));
+    let put = |name: &[u8], kind: u64, at: u64, size: u64| { crate::registry::put_own(key, ascii(s, name), kind, at, size); };
+    let mut b = Buffer::new(s);
+    b.wide(zone_called(s));
+    b.unit(0);
+    put(b"TimeZoneKeyName", 1, b.at, b.size);
+    for (name, at) in [(b"StandardName" as &[u8], 4u64), (b"DaylightName", 88)].iter() {
+        let mut n = 0u64;
+        while n < 31 && peek16(p + *at + 2 * n) != 0 { n += 1; }
+        put(*name, 1, p + *at, 2 * n + 2);
+    }
+    for (name, at, kind, size) in [(b"Bias" as &[u8], 0u64, 4u64, 4u64), (b"StandardBias", 84, 4, 4), (b"DaylightBias", 168, 4, 4), (b"StandardStart", 68, 3, 16), (b"DaylightStart", 152, 3, 16)].iter() {
+        put(*name, *kind, p + *at, *size);
+    }
+    let n = scratch(s, 8);
+    poke(n, bias & 0xFFFFFFFF);
+    put(b"ActiveTimeBias", 4, n, 4);
+    poke(n, 0);
+    put(b"DynamicDaylightTimeDisabled", 4, n, 4);
 }
 pub fn GetTimeZoneInformation<S: Sys>(s: &S, to: u64) -> Answer { let p = s.span(to, 172, WRITE)?; Ok(zone(s, p, s.now())) }
 pub fn GetDynamicTimeZoneInformation<S: Sys>(s: &S, to: u64) -> Answer { let p = s.span(to, 432, WRITE)?;

@@ -400,10 +400,6 @@ pub fn SymUnloadModule<S: Sys>(s: &S, process: u64, base: u64) -> Answer { crate
 // powrprof.
 
 pub fn GetActivePwrScheme<S: Sys>(s: &S, to: u64) -> Answer { s.w32(to, 0)?; Ok(1) }
-/// PowerRegisterSuspendResumeNotification. Partial: the Mac's sleep isn't told of.
-pub fn PowerRegisterSuspendResumeNotification<S: Sys>(s: &S, _flags: u64, _recipient: u64, to: u64) -> Answer { if to == 0 { return Ok(BAD_PARAMETER); } s.wp(to, 1)?; Ok(0) }
-/// PowerSettingRegisterNotification. Partial: no change is told of.
-pub fn PowerSettingRegisterNotification<S: Sys>(s: &S, setting: u64, _flags: u64, _recipient: u64, to: u64) -> Answer { if setting == 0 || to == 0 { return Ok(BAD_PARAMETER); } s.wp(to, 1)?; Ok(0) }
 /// PowerRegisterForEffectivePowerModeNotifications: it tells the mode at once, EffectivePowerModeBalanced 2, which stays.
 pub fn PowerRegisterForEffectivePowerModeNotifications<S: Sys>(s: &S, version: u64, callback: u64, data: u64, to: u64) -> Answer {
     let v = version & 0xFFFFFFFF;

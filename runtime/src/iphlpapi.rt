@@ -593,6 +593,62 @@ fn adapters_info<S: Sys>(s: &S, i: &Interfaces, to: u64, size_at: u64) -> Answer
     s.w32(size_at, need)?;
     Ok(0)
 }
+/// The adapters in the registry, as GetAdaptersInfo has them: `Tcpip\Parameters\Interfaces` by their GUIDs, and `NetworkCards` by their
+/// place. They are this process's own and are there while it runs. Partial: which addresses came from DHCP the host doesn't say, and so they
+/// are all given as set by hand, as there.
+pub fn in_registry<S: Sys>(s: &S) {
+    let Some(i) = gather(s) else { return; };
+    let view = s.t(KEY_VIEW);
+    let each = scratch(s, 8 * 64);
+    let mut card = 0u64;
+    for k in 0..i.count {
+        let r = i.at + I_SIZE * k;
+        let n = addresses_of(&i, r, AF_INET, each);
+        if n == 0 || peek(r + I_TYPE) == IF_TYPE_LOOPBACK { continue; }
+        card += 1;
+        let guid = scratch(s, 40);
+        guid_text(peek(r + I_INDEX), guid);
+        let mut b = Buffer::new(s);
+        b.ascii(b"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\");
+        for j in 0..38u64 { b.unit(peek8(guid + j)); }
+        let path = b.done();
+        if let Ok((key, _)) = crate::registry::create(s, 0, path, true) {
+            let none = scratch(s, 8);
+            poke(none, 0);
+            crate::registry::put_own(key, ascii(s, b"EnableDHCP"), 4, none, 4);
+            for (name, from) in [(&b"IPAddress"[..], 24u64), (&b"SubnetMask"[..], 32)].iter() {
+                let mut list = Buffer::new(s);
+                for j in 0..n {
+                    let a = peek(peek(each + 8 * j) + *from);
+                    if a == 0 { continue; }
+                    let text = scratch(s, 16);
+                    fill(text, 0, 16);
+                    dotted(s, a + 4, text);
+                    for c in 0..c_length(text) { list.unit(peek8(text + c)); }
+                    list.unit(0);
+                }
+                list.unit(0);
+                crate::registry::put_own(key, ascii(s, name), 7, list.at, list.size);
+            }
+        }
+        let mut b = Buffer::new(s);
+        b.ascii(b"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\NetworkCards\\");
+        b.number(card, true);
+        let place = b.done();
+        let mut title = Buffer::new(s);
+        title.wide(name_of(s, r));
+        let title = title.done();
+        for v in [0x100u64, 0x200].iter() {
+            s.set_t(KEY_VIEW, *v);
+            if let Ok((key, _)) = crate::registry::create(s, 0, place, true) {
+                crate::registry::put_own(key, ascii(s, b"ServiceName"), 1, path.at + 2 * (path.count - 38), 78);
+                crate::registry::put_own(key, ascii(s, b"Description"), 1, title.at, 2 * title.count + 2);
+            }
+        }
+        s.set_t(KEY_VIEW, view);
+    }
+    release(s, &i);
+}
 /// An IPv4 address of four bytes at `from`, as dotted text in 16 bytes at `to`.
 fn dotted<S: Sys>(s: &S, from: u64, to: u64) {
     let mut b = Buffer::new(s);

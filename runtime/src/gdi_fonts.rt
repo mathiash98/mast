@@ -22,9 +22,34 @@ const G_FACES: u64 = 26;
 const G_FONT_OUTLINE: u64 = 27;
 const G_FONT_DATA: u64 = 28;
 const G_KERNING: u64 = 29;
+const G_FONT_NAMES: u64 = 34;
 
 /// A text with a zero after it.
 fn ended<S: Sys>(s: &S, w: Wide) -> u64 { let p = scratch(s, 2 * w.count + 2); copy(p, w.at, 2 * w.count); poke16(p + 2 * w.count, 0); p }
+
+/// What `Windows NT\CurrentVersion\Fonts` has, for a program that opens it: the Mac's fonts, each a value with its faces' names and
+/// "(TrueType)", whose text is the file's name in C:\Windows\Fonts. A program that installs a font puts its value beside these.
+pub fn font_values<S: Sys>(s: &S, key: u64) {
+    if s.p(FONTS_LISTED) != 0 { return; }
+    s.set_p(FONTS_LISTED, 1);
+    let size = s.gdi(G_FONT_NAMES, 0, 0, 0, 0, 0, 0);
+    let list = crate::own::keep(size + 1);
+    if s.gdi(G_FONT_NAMES, list, size, 0, 0, 0, 0) == size {
+        let mut at = list;
+        while at < list + size {
+            let mark = s.t(crate::own::SCRATCH);
+            let n = crate::own::size_of_text(at);
+            let name = text::widen(s, text::UTF8, at, n).0;
+            at += n + 1;
+            let n = crate::own::size_of_text(at);
+            let file = text::widen(s, text::UTF8, at, n).0;
+            at += n + 1;
+            crate::registry::put_own(key, name, 1, ended(s, file), 2 * file.count + 2);
+            s.set_t(crate::own::SCRATCH, mark);
+        }
+    }
+    give_back(list);
+}
 
 // Fonts of programs.
 

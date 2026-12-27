@@ -130,6 +130,26 @@ fn set_context<S: Sys>(s: &S, h: u64, from: u64) -> Result<u64, Fault> {
     Ok(SUCCESS)
 }
 
+/// All registers of a thread for a dump, into a CONTEXT that the runtime made; whether they are there. Those of the thread that writes the
+/// dump are where MiniDumpWriteDump, whose seven arguments a 32-bit program has on the stack, returns to.
+pub fn registers<S: Sys>(s: &S, o: u64, place: u64) -> bool {
+    let (narrow, arm) = (s.narrow(), s.arm());
+    let (at, flags) = if narrow { (0, 0x1003F) } else if arm { (0, 0x40001F) } else { (0x30, 0x10001F) };
+    poke32(place + at, flags);
+    let t = threads::records_of(o);
+    if t == 0 { return crate::far::is(o) && match crate::far::get(s, o, place, narrow) { Ok(()) => true, Err(_) => false }; }
+    stopped(s, t);
+    if narrow {
+        crate::narrow_exception::capture_at(t, place, flags);
+        if t == s.thread() { let sp = s.t(RSP); poke32(place + 0xB8, s.r32(sp).unwrap_or(0)); poke32(place + 0xC4, sp + 32); }
+    } else if t == s.thread() {
+        let Ok(c) = crate::rtl::caller(s) else { return false; };
+        copy(place, c, crate::rtl::size_of(s));
+    } else if arm { crate::arm::capture_other(t, place); } else { exception::capture_at(t, place); }
+    poke32(place + at, flags);
+    true
+}
+
 pub fn GetThreadContext<S: Sys>(s: &S, h: u64, to: u64) -> Answer { let r = get_context(s, h, to)?; crate::k_base::truth(s, r) }
 pub fn SetThreadContext<S: Sys>(s: &S, h: u64, from: u64) -> Answer { let r = set_context(s, h, from)?; crate::k_base::truth(s, r) }
 pub fn NtGetContextThread<S: Sys>(s: &S, h: u64, to: u64) -> Answer { get_context(s, h, to) }

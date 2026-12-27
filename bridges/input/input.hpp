@@ -67,3 +67,5 @@ std::vector<mbi_structure> dinput_structures();
 std::vector<mbi_module> hid_modules();
 std::vector<mbi_module> setup_modules();
 std::vector<mbi_structure> setup_structures();
+// A HID device came or went, for those who asked with CM_Register_Notification. It only notes it, so it never waits.
+void device_told(const std::string &path, bool came);

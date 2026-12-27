@@ -170,13 +170,17 @@ pub fn OpenSCManagerW<S: Sys>(s: &S, machine: u64, database: u64, _access: u64) 
 pub fn OpenSCManagerA<S: Sys>(s: &S, machine: u64, database: u64, _access: u64) -> Answer { manager(s, machine, database, true) }
 /// Windows' own services whose work Mast does itself, in each program: they run whenever a program looks, and can't be
 /// stopped. A name and the name shown.
-pub const OWN: [(&[u8], &[u8]); 17] = [
+pub const OWN: [(&[u8], &[u8]); 24] = [
     (b"seclogon", b"Secondary Logon"), (b"RpcSs", b"Remote Procedure Call (RPC)"), (b"RpcEptMapper", b"RPC Endpoint Mapper"),
     (b"DcomLaunch", b"DCOM Server Process Launcher"), (b"CryptSvc", b"Cryptographic Services"), (b"Audiosrv", b"Windows Audio"),
     (b"AudioEndpointBuilder", b"Windows Audio Endpoint Builder"), (b"Dnscache", b"DNS Client"), (b"Dhcp", b"DHCP Client"),
     (b"nsi", b"Network Store Interface Service"), (b"PlugPlay", b"Plug and Play"), (b"Power", b"Power"),
     (b"ProfSvc", b"User Profile Service"), (b"SamSs", b"Security Accounts Manager"), (b"Themes", b"Themes"),
     (b"mpssvc", b"Windows Defender Firewall"), (b"BFE", b"Base Filtering Engine"),
+    // WMI, transfers, tasks and the installer in bridges/services and msi_run.rt; netapi32 and netprofm.dll.
+    (b"Winmgmt", b"Windows Management Instrumentation"), (b"BITS", b"Background Intelligent Transfer Service"), (b"Schedule", b"Task Scheduler"),
+    (b"msiserver", b"Windows Installer"), (b"LanmanWorkstation", b"Workstation"), (b"NlaSvc", b"Network Location Awareness"),
+    (b"netprofm", b"Network List Service"),
 ];
 fn own_place<S: Sys>(s: &S, name: Wide) -> usize {
     let mut i = 0usize;

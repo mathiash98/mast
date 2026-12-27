@@ -15,8 +15,8 @@ const ERROR_INVALID_PARAMETER: u64 = 87;
 
 /// The call of `host/ui.m` that tells of the battery: bit 0 if the Mac has one, 1 if it runs on the mains, 2 if it
 /// charges, from bit 8 the percentage, and from bit 32 the seconds left, or 0 if they aren't known. A host that
-/// doesn't know the call gives 0, which is a Mac without a battery.
-const UI_POWER: u64 = 60;
+/// doesn't know the call gives 0, which is a Mac without a battery. With 1 and a thread's records it tells of changes, see `display`.
+pub const UI_POWER: u64 = 60;
 /// Keeps the system, and the display, from sleeping.
 const UI_AWAKE: u64 = 38;
 
@@ -267,6 +267,7 @@ pub fn held_closed<S: Sys>(s: &S, o: u64) {
         object::HELD_POWER => request_closed(s, o),
         object::HELD_UPDATE => crate::k_resources::update_closed(o),
         object::HELD_SERVICE => crate::services::closed(o),
+        object::HELD_QUERY => crate::pdh::closed(o),
         object::HELD_CONTEXT => crate::k_actctx::closed(o),
         object::HELD_ASKED => crate::net_more::asked_closed(s, o),
         object::HELD_STATION | object::HELD_DESKTOP => crate::desktops::closed(s, o),

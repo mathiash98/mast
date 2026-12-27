@@ -681,7 +681,8 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | **Several displays, scales, full screen** | As the program asks, while the Mac's display keeps its mode | ● |
 | **Input methods** | Type into programs. Programs can't draw the composition themselves | ◐ |
 | **Printing** | [The Mac's printers and panels](#printing), pages as pictures. Not yet tried with a real printer | ◐ |
-| **Dark mode, sleep and wake** | Not told to programs | ○ |
+| **Sleep, wake and power** | Told to programs by `WM_POWERBROADCAST` and the callbacks that they register | ● |
+| **Dark mode** | Not told to programs | ○ |
 | **[VoiceOver](#voiceover)** | Reads and uses standard controls, and what programs say through UI Automation or `IAccessible`. Not yet tried by a person | ◐ |
 
 #### COM, network, security, media
@@ -965,7 +966,8 @@ AddWorkItem, EditWorkItem or Load.
 **WMI** (`wbem.cpp`, `wql.cpp`, `wmidata.cpp`, `wbemdisp.cpp`): queries, enumerations and objects by path, also asynchronous,
 for the classes that games and launchers ask for: the system, its processors, memory, graphics, disks, networks, sound,
 services and processes, of which Win32_Process can Create and Terminate. The values come from Mast's own functions, so they agree with
-what a program finds without WMI, and serial numbers are the container's, not the Mac's. AntiVirusProduct, Win32_Battery and
+what a program finds without WMI, and serial numbers are the container's, not the Mac's. `MSFT_PhysicalDisk` in
+`root\Microsoft\Windows\Storage` says that the disk is an SSD. AntiVirusProduct, Win32_Battery and
 Win32_QuickFixEngineering are empty. `winmgmts:` and SWbemLocator work for scripts, by name only. A process's command line is told
 only to itself.
 
@@ -1798,7 +1800,7 @@ its questions are right.
 | `MAST_OWN_IMAGES` | Each process has its images for itself | ● |
 | `MAST_ALWAYS_CALM` | Drops all translated code at each wait | ● |
 | `MAST_CALLS=all` | Direct3D 11 calls that change nothing go to the engine too, and each draw by itself, see `host/calls.c`; `draws` is only the latter | ● |
-| Minidumps | Written for a program that asks | ◐ |
+| Minidumps | Written for a program that asks, with all threads, stacks and memory by the type; LLDB reads them. No handles or unloaded modules | ◐ |
 | [Crash reports](#crash-reports) in `~/Library/Logs/Mast` | The exception, registers, calls, threads and DLLs, without the user's name | ● |
 | [`mast trace`](#traces) | The calls of each process in a file of its own | ● |
 | [Record and replay](#record-and-replay) | Each answer of the Mac and the order of threads on a tape, so a failure happens again. Up to the first call of an engine, such as graphics | ◐ |
@@ -2131,7 +2133,7 @@ are the reference.
 | A table of exceptions for single programs, updates, a notarised release | Before the alpha |
 | The sandbox as the default, with a process outside of it that helps | After the alpha |
 | Macs or builds without the entitlement | After the alpha. [The build for Rosetta 2](rosetta.md) is there today |
-| Dark mode, sleep and wake, alternate data streams, composition by programs | Open |
+| Dark mode, alternate data streams, composition by programs | Open |
 
 The small gaps of each part are in its own section, under "Not there".
 

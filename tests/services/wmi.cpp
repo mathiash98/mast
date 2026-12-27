@@ -80,6 +80,8 @@ static void machine() {
         same_text(o, L"BuildNumber", std::to_wstring(v.dwBuildNumber));
         same_text(o, L"Caption", L"Microsoft " + key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductName"));
         same_text(o, L"OSArchitecture", L"64-bit");
+        same_text(o, L"SerialNumber", key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"ProductId")); check(!get(o, L"SerialNumber").empty(), "Windows has a number");
+        check(get(o, L"InstallDate").size() == 25, "InstallDate");
         wchar_t t[MAX_PATH];
         GetWindowsDirectoryW(t, MAX_PATH);
         check(!_wcsicmp(get(o, L"WindowsDirectory").c_str(), t), "WindowsDirectory");
@@ -195,6 +197,16 @@ static void devices() {
     drop(all);
     all = ask(L"SELECT * FROM Win32_DiskDrive");
     if (number(all.size(), 1, "one disk")) { check(!get(all[0], L"Model").empty() && get(all[0], L"Model") != L"(null)", "Model"); check(_wcstoui64(get(all[0], L"Size").c_str(), nullptr, 10) > 1000000000, "the disk's size"); }
+    // Its partition and its medium, which Steam asks for with it.
+    auto parts = ask(L"SELECT * FROM Win32_DiskPartition"), media = ask(L"SELECT * FROM Win32_PhysicalMedia");
+    if (all.size() == 1 && number(parts.size(), 1, "one partition") && number(media.size(), 1, "one medium")) {
+        auto big = [](IWbemClassObject *o, const wchar_t *name) { return _wcstoui64(get(o, name).c_str(), nullptr, 10); };
+        same_text(parts[0], L"DeviceID", L"Disk #0, Partition #0"); same_text(parts[0], L"DiskIndex", get(all[0], L"Index"));
+        check(big(parts[0], L"Size") && big(parts[0], L"Size") + big(parts[0], L"StartingOffset") <= big(all[0], L"Size"), "the partition is on the disk");
+        check(big(parts[0], L"NumberOfBlocks") * big(parts[0], L"BlockSize") <= big(parts[0], L"Size"), "its blocks");
+        same_text(media[0], L"Tag", get(all[0], L"DeviceID")); same_text(media[0], L"SerialNumber", get(all[0], L"SerialNumber"));
+    }
+    drop(parts); drop(media);
     drop(all);
     // The adapters as GetAdaptersAddresses has them.
     std::vector<BYTE> room(65536);
@@ -359,6 +371,21 @@ static void without_waiting() {
 static void more(IWbemLocator *l) {
     IWbemServices *s = nullptr, *none = nullptr;
     if (ok(l->ConnectServer(Bstr(L"root\\SecurityCenter2"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "SecurityCenter2")) { auto a = ask(L"SELECT * FROM AntiVirusProduct", S_OK, s); number(a.size(), 0, "no antivirus"); drop(a); s->Release(); }
+    // Whether the disk is an SSD, which only this namespace says; the rest as the disk itself has it.
+    if (ok(l->ConnectServer(Bstr(L"root\\Microsoft\\Windows\\Storage"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "Storage")) {
+        auto a = ask(L"SELECT * FROM MSFT_PhysicalDisk", S_OK, s), b = ask(L"SELECT * FROM Win32_DiskDrive");
+        if (number(a.size(), 1, "one physical disk") && b.size() == 1) {
+            struct { DWORD property, kind; BYTE more[4]; } query = { 0, 0, {} };
+            BYTE told[1024] = {}; DWORD n = 0;
+            HANDLE h = CreateFileW(L"\\\\.\\PhysicalDrive0", 0, 3, nullptr, OPEN_EXISTING, 0, nullptr);
+            check(DeviceIoControl(h, 0x2D1400, &query, 12, told, sizeof told, &n, nullptr), "the disk's descriptor");
+            CloseHandle(h);
+            same_text(a[0], L"BusType", std::to_wstring(*reinterpret_cast<DWORD *>(told + 28)));
+            same_text(a[0], L"MediaType", L"4"); same_text(a[0], L"SpindleSpeed", L"0"); same_text(a[0], L"DeviceId", L"0");
+            same_text(a[0], L"SerialNumber", get(b[0], L"SerialNumber")); same_text(a[0], L"FriendlyName", get(b[0], L"Model")); same_text(a[0], L"Size", get(b[0], L"Size"));
+        }
+        drop(a); drop(b); s->Release();
+    }
     is(l->ConnectServer(Bstr(L"root\\nothing"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &none), WBEM_E_INVALID_NAMESPACE, "no such namespace");
     is(l->ConnectServer(Bstr(L"root\\cimv2"), Bstr(L"somebody"), Bstr(L"x"), nullptr, 0, nullptr, nullptr, &none), WBEM_E_LOCAL_CREDENTIALS, "as another user");
     if (ok(l->ConnectServer(Bstr(L"\\\\.\\root"), nullptr, nullptr, nullptr, 0, nullptr, nullptr, &s), "root")) { IWbemServices *in = nullptr; if (ok(s->OpenNamespace(Bstr(L"cimv2"), 0, nullptr, &in, nullptr), "OpenNamespace")) in->Release(); s->Release(); }

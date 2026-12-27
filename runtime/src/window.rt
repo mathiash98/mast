@@ -630,6 +630,7 @@ pub fn start_ui<S: Sys>(s: &S) {
     if t == 0 { return; }
     s.set_p(UI_THREAD, t);
     s.ui(UI_START, t, 0, 0, 0, 0, 0);
+    crate::display::watch_power(s);
     crate::icons::announce_program(s);
 }
 
@@ -3418,10 +3419,10 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
     if kind == EV_TRAY { crate::tray::event(s, a, b, c, d); return; }
     if kind == EV_LAYOUT { layout_changed(s); return; }
     if kind == EV_VOICE { crate::voice::event(s, id, a, b, c, d); return; }
+    if kind == EV_POWER { crate::display::power_changed(s, a); return; }
     if kind == EV_QUIT { crate::quit::event(s, a); return; }
     if kind == EV_KEYS { keys_elsewhere(s, a != 0, b); return; }
     if kind == EV_SCREEN { crate::display::changed(s); return; }
-    if kind == EV_POWER { crate::display::power_changed(s, a); return; }
     let w = record(s, id);
     if w == 0 || !top_level(s, w) { return; }
     let i = input(s);

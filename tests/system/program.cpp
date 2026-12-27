@@ -8,6 +8,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <sddl.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #include <powrprof.h>
@@ -16,6 +17,7 @@
 #include <wincred.h>
 #include <wincrypt.h>
 #include <dbghelp.h>
+#include <wtsapi32.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -41,6 +43,55 @@ template <class T> static T from(const char *dll, const char *name, T) {
 }
 #define FROM(dll, result, name, args) typedef result (WINAPI *name##_t) args; name##_t p##name = from(dll, #name, (name##_t)NULL); if (p##name)
 
+// What a window and callbacks hear when the Mac sleeps and wakes, which run.sh makes up.
+#ifndef DEVICE_NOTIFY_CALLBACK
+#define DEVICE_NOTIFY_CALLBACK 2
+#endif
+static WPARAM heard[8]; static LONG heard_count;
+static ULONG CALLBACK power_callback(void *context, ULONG type, void *setting) {
+    auto *b = (POWERBROADCAST_SETTING *)setting;
+    LONG *of = (LONG *)context;
+    if (of[0] < 7) of[1 + of[0]] = type == PBT_POWERSETTINGCHANGE ? b->DataLength == 4 ? (LONG)(0x100 + b->Data[0]) : -1 : setting ? -2 : (LONG)type;
+    InterlockedIncrement(&of[0]);
+    return 0;
+}
+static LRESULT CALLBACK power_window(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_POWERBROADCAST && w != PBT_POWERSETTINGCHANGE && heard_count < 8) heard[heard_count++] = w;
+    return DefWindowProcA(h, m, w, l);
+}
+static void sleeps() {
+    static LONG slept[8], source[8], gone[8];
+    // DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    struct { ULONG (CALLBACK *call)(void *, ULONG, void *); void *context; } one = { power_callback, slept }, two = { power_callback, source }, three = { power_callback, gone };
+    HPOWERNOTIFY a = NULL, b = NULL, c = NULL;
+    FROM("powrprof.dll", DWORD, PowerRegisterSuspendResumeNotification, (DWORD, HANDLE, HPOWERNOTIFY *));
+    FROM("powrprof.dll", DWORD, PowerUnregisterSuspendResumeNotification, (HPOWERNOTIFY));
+    FROM("powrprof.dll", DWORD, PowerSettingRegisterNotification, (LPCGUID, DWORD, HANDLE, HPOWERNOTIFY *));
+    IS(pPowerRegisterSuspendResumeNotification(0, &one, &a), ERROR_INVALID_PARAMETER);
+    IS(pPowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &one, &a), 0);
+    IS(pPowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, &three, &c), 0);
+    CHECK(a && c && a != c);
+    IS(pPowerUnregisterSuspendResumeNotification(c), 0);
+    IS(pPowerUnregisterSuspendResumeNotification(c), ERROR_INVALID_HANDLE);
+    SYSTEM_POWER_STATUS st; GetSystemPowerStatus(&st);
+    static const GUID mains = { 0x5D3E9A59, 0xE9D5, 0x4B00, { 0xA6, 0xBD, 0xFF, 0x34, 0xFF, 0x51, 0x65, 0x48 } };
+    IS(pPowerSettingRegisterNotification(&mains, DEVICE_NOTIFY_CALLBACK, &two, &b), 0);
+    // A window that never shows hears it, too.
+    WNDCLASSA wc = {}; wc.lpfnWndProc = power_window; wc.lpszClassName = "Sleeps"; wc.hInstance = GetModuleHandleA(NULL);
+    RegisterClassA(&wc);
+    HWND h = CreateWindowA("Sleeps", "", WS_OVERLAPPED, 0, 0, 10, 10, NULL, NULL, wc.hInstance, NULL);
+    for (DWORD end = GetTickCount() + 10000; heard_count < 4 && GetTickCount() < end;) {
+        MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+        Sleep(20);
+    }
+    CHECK(heard_count == 4 && heard[0] == PBT_APMSUSPEND && heard[1] == PBT_APMRESUMEAUTOMATIC && heard[2] == PBT_APMRESUMESUSPEND && heard[3] == PBT_APMPOWERSTATUSCHANGE);
+    CHECK(slept[0] == 3 && slept[1] == PBT_APMSUSPEND && slept[2] == PBT_APMRESUMEAUTOMATIC && slept[3] == PBT_APMRESUMESUSPEND);
+    // The setting comes at once, and not again while it is the same.
+    CHECK(source[0] >= 1); IS(source[1], 0x100 + (st.ACLineStatus == 1 ? 0 : 1));
+    IS(gone[0], 0);
+    IS(pPowerUnregisterSuspendResumeNotification(a), 0);
+    DestroyWindow(h);
+}
 static void power() {
     SYSTEM_POWER_STATUS st;
     memset(&st, 0xAA, sizeof st);
@@ -64,6 +115,18 @@ static void power() {
     GUID *scheme = NULL;
     IS(PowerGetActiveScheme(NULL, &scheme), 0);
     CHECK(scheme != NULL);
+    {   // When the screen goes off, which the Mac says for its mains at least, in whole minutes.
+        const GUID video = { 0x7516b95f, 0xf776, 0x4464, { 0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99 } }, off = { 0x3c0bc021, 0xc8a8, 0x4e07, { 0xa9, 0x73, 0x6b, 0x14, 0xcb, 0xcb, 0x2b, 0x7e } };
+        FROM("powrprof.dll", DWORD, PowerReadACValue, (HKEY, const GUID *, const GUID *, const GUID *, DWORD *, BYTE *, DWORD *)) {
+        FROM("powrprof.dll", DWORD, PowerReadACValueIndex, (HKEY, const GUID *, const GUID *, const GUID *, DWORD *)) {
+            DWORD kind = 0, size = 0, v = 1, index = 2;
+            IS(pPowerReadACValue(NULL, scheme, &video, &off, &kind, NULL, &size), 0u); IS(size, 4u); IS(kind, (DWORD)REG_DWORD);
+            size = 2; IS(pPowerReadACValue(NULL, scheme, &video, &off, NULL, (BYTE *)&v, &size), (DWORD)ERROR_MORE_DATA); IS(size, 4u);
+            IS(pPowerReadACValue(NULL, scheme, &video, &off, NULL, (BYTE *)&v, &size), 0u); IS(v % 60, 0u);
+            IS(pPowerReadACValueIndex(NULL, scheme, &video, &off, &index), 0u); IS(index, v);
+            IS(pPowerReadACValueIndex(NULL, scheme, &off, &video, &index), (DWORD)ERROR_FILE_NOT_FOUND);
+        }}
+    }
     LocalFree(scheme);
     DWORD task = 0;
     h = AvSetMmThreadCharacteristicsA("Pro Audio", &task);
@@ -758,6 +821,14 @@ static void services() {
     SC_HANDLE m = OpenSCManagerA(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     CHECK(m != NULL);
     FAILS(OpenServiceA(m, "NoSuchService", SERVICE_QUERY_STATUS), ERROR_SERVICE_DOES_NOT_EXIST);
+    // Those of Windows' own whose work Mast does run already.
+    for (const char *name : { "Winmgmt", "bits", "Schedule", "msiserver", "NlaSvc" }) {
+        SC_HANDLE own = OpenServiceA(m, name, SERVICE_QUERY_STATUS | SERVICE_START);
+        CHECK(own != NULL); if (!own) continue;
+        SERVICE_STATUS now = {}; CHECK(QueryServiceStatus(own, &now)); IS(now.dwCurrentState, SERVICE_RUNNING);
+        FAILS(StartServiceA(own, 0, NULL), ERROR_SERVICE_ALREADY_RUNNING);
+        CloseServiceHandle(own);
+    }
     std::string line = "\"" + self + "\" service";
     SC_HANDLE s = OpenServiceA(m, "MastTest", SERVICE_ALL_ACCESS);
     if (s) { DeleteService(s); CloseServiceHandle(s); }
@@ -919,6 +990,69 @@ static void registry() {
     RegCloseKey(under); RegCloseKey(k); RegCloseKey(user); RegCloseKey(machine);
     IS(RegDeleteTreeA(HKEY_CURRENT_USER, "Software\\Classes\\MastBoth"), 0);
     IS(RegDeleteTreeA(HKEY_LOCAL_MACHINE, "Software\\Classes\\MastBoth"), 0);
+
+    {
+    // When the container was made and the number it has, which are the same for both kinds of programs.
+    DWORD date[2] = {}, size; ULONGLONG time = 0; char product[2][64] = {};
+    const char *windows = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    for (int i = 0; i < 2; i++) {
+        IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, windows, 0, KEY_READ | (i ? KEY_WOW64_32KEY : KEY_WOW64_64KEY), &k), 0);
+        size = 4; IS(RegGetValueA(k, NULL, "InstallDate", RRF_RT_REG_DWORD, NULL, &date[i], &size), 0);
+        size = 8; IS(RegGetValueA(k, NULL, "InstallTime", RRF_RT_REG_QWORD, NULL, &time, &size), 0);
+        size = 64; IS(RegGetValueA(k, NULL, "ProductId", RRF_RT_REG_SZ, NULL, product[i], &size), 0);
+        size = 64; IS(RegGetValueA(k, NULL, "RegisteredOwner", RRF_RT_REG_SZ, NULL, b, &size), 0); CHECK(b[0]);
+        RegCloseKey(k);
+    }
+    // What else programs look for: the processors, the profiles, the adapters and the keyboard, as the functions beside them say.
+    auto text = [](const char *key, const char *value, DWORD flags) -> std::string {
+        char t[512] = ""; DWORD n = sizeof t;
+        LONG e = RegGetValueA(HKEY_LOCAL_MACHINE, key, value, flags, NULL, t, &n);
+        if (e) printf("  %s, %s: %ld\n", key, value, e);
+        return e ? "" : t;
+    };
+    const char *variables = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+    SYSTEM_INFO machine; GetNativeSystemInfo(&machine);
+    IS(atoi(text(variables, "NUMBER_OF_PROCESSORS", RRF_RT_REG_SZ).c_str()), (int)machine.dwNumberOfProcessors);
+    CHECK(text(variables, "PROCESSOR_ARCHITECTURE", RRF_RT_REG_SZ) == "AMD64");
+    char kept[64] = ""; GetEnvironmentVariableA("PROCESSOR_ARCHITECTURE", kept, sizeof kept);
+    CHECK(!strcmp(kept, sizeof(void *) == 4 ? "x86" : "AMD64"));
+    kept[0] = 0; GetEnvironmentVariableA("PROCESSOR_IDENTIFIER", kept, sizeof kept);
+    CHECK(text(variables, "PROCESSOR_IDENTIFIER", RRF_RT_REG_SZ) == kept);
+    HANDLE token; TOKEN_USER *me = (TOKEN_USER *)malloc(256); char *sid = NULL; DWORD given = 0;
+    CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) && GetTokenInformation(token, TokenUser, me, 256, &given) && ConvertSidToStringSidA(me->User.Sid, &sid));
+    kept[0] = 0; GetEnvironmentVariableA("USERPROFILE", kept, sizeof kept);
+    CHECK(text(("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + std::string(sid ? sid : "")).c_str(), "ProfileImagePath", RRF_RT_REG_SZ) == kept);
+    LocalFree(sid); free(me); CloseHandle(token);
+    DWORD separation = 0, n4 = 4;
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\PriorityControl", "Win32PrioritySeparation", RRF_RT_REG_DWORD, NULL, &separation, &n4), 0); IS(separation, 2u);
+    char layout[KL_NAMELENGTH]; CHECK(GetKeyboardLayoutNameA(layout));
+    CHECK(!text(("SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\" + std::string(layout)).c_str(), "Layout Text", RRF_RT_REG_SZ).empty());
+    ULONG room = 0; GetAdaptersInfo(NULL, &room);
+    if (room) {
+        std::vector<BYTE> list(room); auto *a = (IP_ADAPTER_INFO *)list.data();
+        IS(GetAdaptersInfo(a, &room), 0u);
+        for (int card = 1; a; a = a->Next, card++) {
+            CHECK(text(("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\" + std::string(a->AdapterName)).c_str(), "IPAddress", RRF_RT_REG_MULTI_SZ) == a->IpAddressList.IpAddress.String);
+            CHECK(text(("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkCards\\" + std::to_string(card)).c_str(), "ServiceName", RRF_RT_REG_SZ) == a->AdapterName);
+        }
+    }
+    // Every font of the list is a file with fonts in it. Arial is there by Windows' name for its file.
+    int fonts = 0, bad = 0; bool arial = false;
+    IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0, KEY_READ, &k), 0);
+    for (;; fonts++) {
+        WCHAR face[1024], file[MAX_PATH]; DWORD length = 1024, kind = 0; size = sizeof file;
+        if (RegEnumValueW(k, fonts, face, &length, NULL, &kind, (BYTE *)file, &size)) break;
+        std::wstring whole = std::wstring(L"C:\\Windows\\Fonts\\") + file;
+        if (kind != REG_SZ || GetFileAttributesW(whole.c_str()) == INVALID_FILE_ATTRIBUTES) { if (bad++ < 5) printf("  no font: %ls, %ls\n", face, file); }
+        if (!wcscmp(face, L"Arial (TrueType)")) { arial = !_wcsicmp(file, L"arial.ttf"); IS(AddFontResourceExW(whole.c_str(), FR_PRIVATE, NULL), 1); RemoveFontResourceExW(whole.c_str(), FR_PRIVATE, NULL); }
+    }
+    RegCloseKey(k);
+    CHECK(fonts > 20 && !bad && arial);
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    DWORD now = (DWORD)(((ULONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime) / 10000000 - 11644473600);
+    CHECK(date[0] == date[1] && date[0] <= now && date[0] > now - 86400 && time / 10000000 - 11644473600 == date[0]);
+    CHECK(!strncmp(product[0], "Mast-", 5) && strlen(product[0]) == 13 && !strcmp(product[0], product[1]));
+    }
 }
 
 // The graphics kernel's adapter, by each of the ways there are to it.
@@ -1586,6 +1720,21 @@ static void small() {
             CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 8, &w, &n)); // WTSConnectState
             IS(n, 4); IS(*(DWORD *)w, 0);
             pWTSFreeMemory(w);
+            // WTSSessionInfo and WTSSessionInfoEx: by the second a program asks whether the screen is locked.
+            FILETIME ft; GetSystemTimeAsFileTime(&ft); LONGLONG now = (LONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 24, &w, &n)); IS(n, sizeof(WTSINFOW));
+            if (n == sizeof(WTSINFOW)) { auto *i = (WTSINFOW *)w; CHECK(i->State == WTSActive && i->SessionId == 1 && !wcscmp(i->UserName, name) && !wcscmp(i->WinStationName, L"Console") && i->Domain[0]); CHECK(i->LogonTime.QuadPart > 0 && i->LogonTime.QuadPart < now && i->CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 25, &w, &n)); IS(n, sizeof(WTSINFOEXW));
+            if (n == sizeof(WTSINFOEXW)) { auto *i = (WTSINFOEXW *)w; auto &d = i->Data.WTSInfoExLevel1; IS(i->Level, 1); CHECK(d.SessionId == 1 && d.SessionState == WTSActive && d.SessionFlags == WTS_SESSIONSTATE_UNLOCK && !wcscmp(d.UserName, name) && !wcscmp(d.WinStationName, L"Console") && d.DomainName[0]); CHECK(d.LogonTime.QuadPart > 0 && d.LogonTime.QuadPart < now && d.CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            FROM("wtsapi32.dll", BOOL, WTSQuerySessionInformationA, (HANDLE, DWORD, int, LPWSTR *, DWORD *)) {
+                CHECK(pWTSQuerySessionInformationA(NULL, (DWORD)-1, 25, &w, &n)); IS(n, sizeof(WTSINFOEXA));
+                if (n == sizeof(WTSINFOEXA)) { auto &d = ((WTSINFOEXA *)w)->Data.WTSInfoExLevel1; CHECK(!strcmp(d.WinStationName, "Console") && d.UserName[0] && d.CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+                CHECK(pWTSQuerySessionInformationA(NULL, (DWORD)-1, 24, &w, &n)); IS(n, sizeof(WTSINFOA));
+                if (n == sizeof(WTSINFOA)) { auto *i = (WTSINFOA *)w; CHECK(!strcmp(i->WinStationName, "Console") && i->UserName[0] && i->CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            }
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 29, &w, &n)); CHECK(n == 1 && !*(BYTE *)w); pWTSFreeMemory(w);      // WTSIsRemoteSession
+            FAILS(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 17, &w, &n), ERROR_NOT_SUPPORTED);
+            FAILS(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 99, &w, &n), ERROR_INVALID_PARAMETER);
         }
         FROM("wtsapi32.dll", BOOL, WTSQueryUserToken, (ULONG, HANDLE *)) { HANDLE h; FAILS(pWTSQueryUserToken(1, &h), ERROR_PRIVILEGE_NOT_HELD); }
     } }
@@ -1675,7 +1824,17 @@ static void small() {
             IS(pPdhAddEnglishCounterW(q, L"\\Processor(_Total)\\% Processor Time", 0, &c), 0);
             IS(pPdhAddEnglishCounterW(q, L"\\Memory\\Available MBytes", 0, &d), 0);
             HANDLE none;
-            CHECK(pPdhAddEnglishCounterW(q, L"nothing", 0, &none) != 0);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"nothing", 0, &none), 0xC0000BC0);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"\\Nothing(*)\\Usage", 0, &none), 0xC0000BB8);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"\\Memory\\Nothing", 0, &none), 0xC0000BB9);
+            // What DOOM, BeamNG, Steam and Unreal Engine ask for.
+            HANDLE each, one, pages, card, disk;
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(*)\\% Processor Time", 0, &each), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(0)\\% Processor Time", 0, &one), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(999)\\% Processor Time", 0, &none), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Memory\\Pages Input/sec", 0, &pages), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\LogicalDisk(C:)\\Avg. Disk Queue Length", 0, &disk), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &card), 0);
             IS(pPdhCollectQueryData(q), 0);
             IS((DWORD)pPdhGetFormattedCounterValue(c, 0x200, NULL, &r), 0xC0000BC6);
             Sleep(300);
@@ -1684,6 +1843,28 @@ static void small() {
             CHECK(r.st <= 1 && r.v >= 0 && r.v <= 100);
             IS(pPdhGetFormattedCounterValue(d, 0x200, NULL, &r), 0);
             CHECK(r.v > 1);
+            DWORD kind = 0;
+            IS(pPdhGetFormattedCounterValue(one, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && r.v <= 100 && kind == PERF_100NSEC_TIMER_INV);
+            IS(pPdhGetFormattedCounterValue(pages, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && kind == PERF_COUNTER_COUNTER);
+            IS(pPdhGetFormattedCounterValue(disk, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && r.v < 10000 && kind == PERF_COUNTER_100NS_QUEUELEN_TYPE);
+            IS((DWORD)pPdhGetFormattedCounterValue(none, 0x200, NULL, &r), 0xC0000BC6); IS(r.st, 0x800007D1);
+            FROM("pdh.dll", LONG, PdhGetFormattedCounterArrayW, (HANDLE, DWORD, DWORD *, DWORD *, void *)) {
+                struct Item { union { WCHAR *name; ULONGLONG room; }; DWORD st; union { double v; LONGLONG n; }; };
+                IS(sizeof(Item), 24);
+                SYSTEM_INFO si; GetSystemInfo(&si);
+                DWORD size = 0, n = 0;
+                IS((DWORD)pPdhGetFormattedCounterArrayW(each, 0x200, &size, &n, NULL), 0x800007D2); IS(n, si.dwNumberOfProcessors + 1);
+                std::vector<BYTE> room(size); auto *item = (Item *)room.data();
+                IS(pPdhGetFormattedCounterArrayW(each, 0x200, &size, &n, item), 0);
+                bool good = true;
+                for (DWORD i = 0; i < n; i++) good = good && item[i].v >= 0 && item[i].v <= 100 && (i + 1 == n ? !wcscmp(item[i].name, L"_Total") : _wtoi(item[i].name) == (int)i);
+                CHECK(good);
+                size = 0;
+                IS((DWORD)pPdhGetFormattedCounterArrayW(card, 0x400, &size, &n, NULL), 0x800007D2); IS(n, 1);
+                room.resize(size); item = (Item *)room.data();
+                IS(pPdhGetFormattedCounterArrayW(card, 0x400, &size, &n, item), 0);
+                CHECK(!wcsncmp(item->name, L"luid_0x", 7) && item->n > 0);
+            }
             FROM("pdh.dll", LONG, PdhCloseQuery, (HANDLE)) { IS(pPdhCloseQuery(q), 0); IS((DWORD)pPdhCloseQuery(q), 0xC0000BBC); }
         } } }
     } }
@@ -1760,6 +1941,26 @@ static void small() {
         CHECK(h != INVALID_HANDLE_VALUE);
         FROM("ktmw32.dll", BOOL, CommitTransaction, (HANDLE)) CHECK(pCommitTransaction(h));
         CloseHandle(h);
+    } }
+    // No service for wireless networks runs, so that no handle is right; and each name is there, as Steam looks for them.
+    { FROM("wlanapi.dll", DWORD, WlanOpenHandle, (DWORD, void *, DWORD *, HANDLE *)) {
+        DWORD version = 0;
+        HANDLE h = (HANDLE)5;
+        IS(pWlanOpenHandle(2, NULL, &version, &h), ERROR_SERVICE_NOT_ACTIVE);
+        CHECK(!h);
+        const GUID g = {};
+        FROM("wlanapi.dll", DWORD, WlanQueryInterface, (HANDLE, const GUID *, int, void *, DWORD *, void **, int *)) {
+            DWORD n = 0;
+            void *data = NULL;
+            IS(pWlanQueryInterface((HANDLE)4, &g, 7, NULL, &n, &data, NULL), ERROR_INVALID_HANDLE);
+        }
+        FROM("wlanapi.dll", DWORD, WlanScan, (HANDLE, const GUID *, void *, void *, void *)) IS(pWlanScan((HANDLE)4, &g, NULL, NULL, NULL), ERROR_INVALID_HANDLE);
+        for (auto name : { "WlanSetInterface", "WlanGetInterfaceCapability", "WlanGetNetworkBssList", "WlanConnect", "WlanDisconnect", "WlanGetProfileList", "WlanGetProfile", "WlanSetProfile", "WlanDeleteProfile" }) from("wlanapi.dll", name, (FARPROC)NULL);
+    } }
+    { FROM("qwave.dll", BOOL, QOSSetFlow, (HANDLE, ULONG, int, ULONG, void *, DWORD, OVERLAPPED *)) {
+        DWORD kind = 0;
+        SetLastError(0);
+        CHECK(!pQOSSetFlow((HANDLE)4, 1, 0, sizeof kind, &kind, 0, NULL) && GetLastError() == ERROR_INVALID_HANDLE);
     } }
     // Every one of these DLLs is there, with something that programs import.
     static const char *const others[][2] = {
@@ -2452,7 +2653,7 @@ int main(int argc, char **argv) {
     if (what == "service") { SERVICE_TABLE_ENTRYA e[] = { { (LPSTR)"MastTest", service_main }, { NULL, NULL } }; return StartServiceCtrlDispatcherA(e) ? 0 : 1; }
     if (what == "busy") { DWORD until = GetTickCount() + 300; volatile unsigned n = 0; while (GetTickCount() < until) n++; return 0; }
     static const struct { const char *name; void (*run)(); } parts[] = {
-        { "power", power }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
+        { "power", power }, { "sleeps", sleeps }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry }, { "adapters", adapters },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },

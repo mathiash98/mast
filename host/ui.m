@@ -33,7 +33,13 @@
 #include <pthread.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOBSD.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <IOKit/storage/IOBlockStorageDriver.h>
+#include <mach/mach.h>
+#include <sys/mount.h>
 #include <stdatomic.h>
 
 extern void mast_runtime_lock(void);
@@ -45,7 +51,7 @@ enum {
     UI_PRESENT, UI_CURSOR, UI_SCREEN, UI_ACTIVATE, UI_ALERT, UI_PANEL, UI_CLIP_GET, UI_CLIP_SET, UI_CLIP_COUNT,
     UI_BEEP, UI_SNAPSHOT, UI_WINDOW_ORDER, UI_TICK, UI_CURSOR_IMAGE, UI_ATTENTION, UI_COLOR, UI_FONT, UI_OPEN, UI_TRASH, UI_IDENTITY, UI_BUNDLES, UI_ALPHA,
     UI_DRAG_EFFECT, UI_DRAG_START, UI_CURSOR_PLACE, UI_CURSOR_CLIP, UI_RAW, UI_WINDOW_STYLE, UI_FULL, UI_MODE, UI_AWAKE, UI_LOOK, UI_TRAY,
-    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_IDLE
+    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_IDLE, UI_COUNTS
 };
 // The events that go to mast_ui_event.
 enum {
@@ -178,8 +184,54 @@ void mast_ui_voice_event(uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64
 static Slot *slot_with(uint64_t id) { for (int i = 0; id && i < SLOTS; i++) if (slots[i].used && slots[i].id == id) return &slots[i]; return NULL; }
 NSView *mast_ui_voice_view(uint64_t id) { Slot *s = slot_with(id); return s && s->window && [s->window isVisible] ? s->view : nil; }
 
-// The Mac's power has another source, or its battery another charge.
-static void power_changed(void *unused) { (void)unused; to_runtime(EV_POWER, 0, 0xA, 0, 0, 0); }
+// The Mac's sleep and power, for WM_POWERBROADCAST: what: 4 before it sleeps, 0x12 and 7 once it woke, 0xA when it changed between the mains
+// and the battery, or the battery's charge did. A program without a window has records of its own for this.
+static uint64_t power_record;
+uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+static io_connect_t power_port;
+static void power_event(uint64_t what) {
+    mast_runtime_lock();
+    mast_tape_event(power_record, EV_POWER, 0, what, 0, 0, 0);
+    mast_runtime_unlock();
+}
+static void power_told(void *queue, io_service_t service, natural_t type, void *about) {
+    (void)service;
+    if (type == kIOMessageCanSystemSleep) IOAllowPowerChange(power_port, (long)about);
+    else if (type == kIOMessageSystemWillSleep) {
+        // Windows gives programs two seconds at most; this is long enough to save something and to say goodbye to a server.
+        power_event(4);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), (dispatch_queue_t)queue, ^{ IOAllowPowerChange(power_port, (long)about); });
+    } else if (type == kIOMessageSystemHasPoweredOn) { power_event(0x12); power_event(7); }
+}
+static void watch_power(uint64_t record) {
+    if (power_record) return;
+    power_record = record;
+    dispatch_queue_t queue = dispatch_queue_create("mast.power", DISPATCH_QUEUE_SERIAL);
+    // MAST_POWER_EVENTS, for tests: these events a second apart, and nothing of the Mac's own.
+    const char *made = getenv("MAST_POWER_EVENTS");
+    if (made && *made) {
+        char *all = strdup(made);
+        dispatch_async(queue, ^{ for (char *p = all; *p;) { sleep(1); power_event(strtoull(p, &p, 0)); while (*p == ' ') p++; } free(all); });
+        return;
+    }
+    dispatch_async(queue, ^{
+        io_object_t notifier;
+        IONotificationPortRef port = NULL;
+        power_port = IORegisterForSystemPower(queue, &port, power_told, &notifier);
+        if (power_port && port) IONotificationPortSetDispatchQueue(port, queue);
+        static int source, time;
+        static uint64_t had;
+        had = mast_ui(UI_POWER, 0, 0, 0, 0, 0, 0);
+        void (^look)(int) = ^(int token) {
+            (void)token;
+            // Not each minute less that the battery lasts.
+            uint64_t now = mast_ui(UI_POWER, 0, 0, 0, 0, 0, 0);
+            if ((uint32_t)now != (uint32_t)had) { had = now; power_event(0xA); }
+        };
+        notify_register_dispatch(kIOPSNotifyPowerSource, &source, queue, look);
+        notify_register_dispatch(kIOPSNotifyTimeRemaining, &time, queue, look);
+    });
+}
 
 // The Mac's keyboard layout is another.
 static void layout_changed(void) { to_runtime(EV_LAYOUT, 0, 0, 0, 0, 0); }
@@ -1669,7 +1721,7 @@ static void *run_script(void *arg) {
             }
         } else if (!strcmp(line, "key")) ok = script_named_key(rest);
         else if (!strcmp(line, "hold")) { script_holds = YES; ok = script_named_key(rest); script_holds = NO; }
-        else if (!strcmp(line, "power")) { uint64_t what = strtoull(rest, NULL, 0); on_main(^{ to_runtime(EV_POWER, 0, what, 0, 0, 0); }); }
+        else if (!strcmp(line, "power")) { uint64_t what = strtoull(rest, NULL, 0); on_main(^{ to_runtime(EV_POWER, 0, what, 0, 0, 0); if (what == 0x12) to_runtime(EV_POWER, 0, 7, 0, 0, 0); }); }
         else if (!strcmp(line, "out") || !strcmp(line, "size")) {
             double w = 0, h = 0;
             BOOL out = line[0] == 'o';
@@ -1889,13 +1941,6 @@ void mast_ui_main(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         menus();
         measure_screen();
-        // Sleep, waking and the power's source, all told of on this thread, which holds no lock then. Nobody is waited for: the Mac sleeps when it
-        // wants to, and programs that keep connections hear of it as they wake.
-        NSNotificationCenter *all = [[NSWorkspace sharedWorkspace] notificationCenter];
-        [all addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 4, 0, 0, 0); }];
-        [all addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 0x12, 0, 0, 0); }];
-        CFRunLoopSourceRef power = IOPSNotificationCreateRunLoopSource(power_changed, NULL);
-        if (power) { CFRunLoopAddSource(CFRunLoopGetMain(), power, kCFRunLoopCommonModes); CFRelease(power); }
         [NSApp finishLaunching];
     }
     for (;;) @autoreleasepool { [NSApp run]; }
@@ -2092,6 +2137,76 @@ NSWindow *mast_ui_window_of(uint64_t slot) { return slot && slot <= SLOTS && slo
 void mast_ui_fit(uint64_t slot, double *scale, double *x, double *y) { *scale = 1; *x = *y = 0; if (slot && slot <= SLOTS && slots[slot - 1].used) fit_of((int)slot - 1, scale, x, y); }
 int mast_ui_is_full(uint64_t slot) { return slot && slot <= SLOTS && slots[slot - 1].used && slots[slot - 1].full_width != 0; }
 NSView *mast_ui_view_of(uint64_t slot) { return slot && slot <= SLOTS && slots[slot - 1].used ? slots[slot - 1].view : nil; }
+
+// What performance counters count, for runtime/src/pdh.rt. what 1: each processor's idle and whole time in ticks go to `to`, for `c` of them
+// at most, and how many there are is the answer. 2: how many ns the transfers of the disk took together that the open file `c` is on. 3: how
+// many bytes of memory the graphics card uses. 0 if that isn't known.
+static uint64_t counts(uint64_t what, uint64_t *to, uint64_t c) {
+    if (what == 1) {
+        natural_t n = 0;
+        processor_info_array_t info;
+        mach_msg_type_number_t words = 0;
+        mach_port_t host = mach_host_self();
+        kern_return_t r = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &n, &info, &words);
+        mach_port_deallocate(mach_task_self(), host);
+        if (r) return 0;
+        for (natural_t i = 0; i < n && i < c; i++) {
+            const unsigned int *t = ((processor_cpu_load_info_t)info)[i].cpu_ticks;
+            to[2 * i] = t[CPU_STATE_IDLE];
+            to[2 * i + 1] = (uint64_t)t[CPU_STATE_IDLE] + t[CPU_STATE_USER] + t[CPU_STATE_SYSTEM] + t[CPU_STATE_NICE];
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)info, words * sizeof(integer_t));
+        return n;
+    }
+    if (what == 4) {
+        // After how many seconds the Mac turns its screen off and sleeps, 0 for never: with mains, and then the same on its battery. How many there are.
+        static CFDictionaryRef (*active)(void);
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ active = (CFDictionaryRef (*)(void))dlsym(RTLD_DEFAULT, "IOPMCopyActivePMPreferences"); });
+        CFDictionaryRef all = active ? active() : NULL;
+        uint64_t n = 0;
+        for (NSString *supply in @[@"AC Power", @"Battery Power"]) {
+            NSDictionary *own = all && CFGetTypeID(all) == CFDictionaryGetTypeID() ? [(NSDictionary *)all objectForKey:supply] : nil;
+            NSNumber *screen = [own objectForKey:@"Display Sleep Timer"], *whole = [own objectForKey:@"System Sleep Timer"];
+            if (!screen || !whole) break;
+            to[n++] = [screen unsignedIntValue] * 60;
+            to[n++] = [whole unsignedIntValue] * 60;
+        }
+        if (all) CFRelease(all);
+        return n;
+    }
+    uint64_t found = 0;
+    if (what == 2) {
+        // A volume lies on others, down to the disk whose driver counts.
+        struct statfs f;
+        if (fstatfs((int)c, &f) || strncmp(f.f_mntfromname, "/dev/", 5)) return 0;
+        io_service_t volume = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, f.f_mntfromname + 5));
+        while (volume && !found) {
+            // APFS has statistics of its own by the same name, without times.
+            CFDictionaryRef d = IORegistryEntryCreateCFProperty(volume, CFSTR(kIOBlockStorageDriverStatisticsKey), NULL, 0);
+            if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+                NSNumber *reads = [(NSDictionary *)d objectForKey:@kIOBlockStorageDriverStatisticsTotalReadTimeKey], *writes = [(NSDictionary *)d objectForKey:@kIOBlockStorageDriverStatisticsTotalWriteTimeKey];
+                if (reads && writes) { *to = [reads unsignedLongLongValue] + [writes unsignedLongLongValue]; found = 1; }
+            }
+            if (d) CFRelease(d);
+            io_registry_entry_t below = 0;
+            if (found || IORegistryEntryGetParentEntry(volume, kIOServicePlane, &below)) below = 0;
+            IOObjectRelease(volume);
+            volume = below;
+        }
+    } else if (what == 3) {
+        io_service_t card = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
+        if (!card) return 0;
+        CFDictionaryRef d = IORegistryEntryCreateCFProperty(card, CFSTR("PerformanceStatistics"), NULL, 0);
+        IOObjectRelease(card);
+        if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+            NSNumber *used = [(NSDictionary *)d objectForKey:@"In use system memory"];
+            if (used) { *to = [used unsignedLongLongValue]; found = 1; }
+        }
+        if (d) CFRelease(d);
+    }
+    return found;
+}
 
 uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     switch (what) {
@@ -2327,7 +2442,8 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
     }
     case UI_POWER: {
         // The Mac's power: bit 0: it has a battery, 1: it is on mains, 2: it charges; bits 8 to 15 percent; from bit 32
-        // the seconds left. 0: nothing is known.
+        // the seconds left. 0: nothing is known. With a: from now on the runtime hears of changes, by the thread's records b.
+        if (a) { watch_power(b); return 0; }
         CFTypeRef info = IOPSCopyPowerSourcesInfo();
         if (!info) return 0;
         CFArrayRef list = IOPSCopyPowerSourcesList(info);
@@ -2348,6 +2464,7 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         CFRelease(info);
         return r;
     }
+    case UI_COUNTS: return counts(a, (uint64_t *)b, c);
     case UI_AWAKE: {
         // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does; or c: 1 to start the system's idle
         // timer anew, 2 the display's too. Some programs do that for each picture, and the Mac's timers count minutes.

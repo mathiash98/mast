@@ -2020,6 +2020,11 @@ StartDocPrinterA = shared
 dll wlanapi.dll
 WlanOpenHandle u32(u32,ptr,ptr,out:handle)
 WlanEnumInterfaces u32(handle,ptr,out:ptr)
+WlanQueryInterface u32(handle,ptr,u32,ptr,ptr,out:ptr,ptr)
+WlanGetInterfaceCapability u32(handle,ptr,ptr,out:ptr)
+WlanGetNetworkBssList u32(handle,ptr,ptr,u32,bool,ptr,out:ptr)
+WlanGetProfileList u32(handle,ptr,ptr,out:ptr)
+WlanGetProfile u32(handle,ptr,wstr,ptr,out:ptr,ptr,ptr)
 WlanGetAvailableNetworkList u32(handle,ptr,u32,ptr,out:ptr)
 WlanRegisterNotification u32(handle,u32,bool,cb:void(in:WLAN_NOTIFICATION_DATA,ptr),ptr,ptr,ptr)
 

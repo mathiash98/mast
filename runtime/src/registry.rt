@@ -662,10 +662,16 @@ pub fn open<S: Sys>(s: &S, base: u64, path: Wide) -> Result<u64, u64> {
     while rest.count != 0 {
         let (name, more) = part(rest);
         if name.count == 10 && crate::text::same(name, crate::own::ascii(s, b"Time Zones")) { zones(s)?; }
+        if name.count == 10 && name.is(b"Interfaces") || name.count == 12 && name.is(b"NetworkCards") { crate::iphlpapi::in_registry(s); }
+        if name.count == 16 && name.is(b"Keyboard Layouts") { crate::keyboard::in_registry(s); }
         rest = more;
     }
     let k = walk(if base == 0 { s.p(REGISTRY) } else { base }, path);
-    if k == 0 { Err(OBJECT_NAME_NOT_FOUND) } else { Ok(k) }
+    if k == 0 { return Err(OBJECT_NAME_NOT_FOUND); }
+    let name = name_of(k);
+    if name.count == 19 && name.is(b"TimeZoneInformation") && name_of(parent_of(k)).is(b"Control") { crate::k_text::zone_values(s, k); }
+    if name.count == 5 && name.is(b"Fonts") && k == walk(s.p(REGISTRY), crate::own::ascii(s, b"Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts")) { crate::gdi_fonts::font_values(s, k); }
+    Ok(k)
 }
 
 /// A handle to a key, with the rights that the caller asks for.
