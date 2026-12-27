@@ -11,11 +11,13 @@ use crate::sync;
 
 /// GetEnvironmentStrings: the environment in ANSI, as GetEnvironmentStringsA gives it.
 pub fn GetEnvironmentStrings<S: Sys>(s: &S) -> Answer { crate::k_base::GetEnvironmentStringsA(s) }
-/// RtlInstallFunctionTableCallback. Partial: the callback, which would give the entry for an address in the range, isn't
-/// asked, so an exception doesn't pass through that code; what the call itself says is right.
-pub fn RtlInstallFunctionTableCallback<S: Sys>(_s: &S, table: u64, _base: u64, _length: u64, _callback: u64, _context: u64, _dll: u64) -> Answer {
-    // The two low bits of the table's number must be set.
-    Ok(if table & 3 == 3 { 1 } else { 0 })
+/// RtlInstallFunctionTableCallback: the program's function gives the entry for an address in the range when an exception or a walk of the stack
+/// comes to it. RtlDeleteFunctionTable takes the range off by its number, whose two low bits must be set. The DLL is for debuggers.
+pub fn RtlInstallFunctionTableCallback<S: Sys>(s: &S, table: u64, base: u64, length: u64, callback: u64, context: u64, _dll: u64) -> Answer {
+    let length = length & 0xFFFFFFFF;
+    if table & 3 != 3 || callback == 0 || base > u64::MAX - length { return Ok(0); }
+    crate::unwind_tables::add_callback(s, table, base, length, callback, context);
+    Ok(1)
 }
 
 // SYNCHRONIZATION_BARRIER, 32 bytes that a program doesn't read, 24 of a 32-bit one's: how many threads make it full, how many are still to

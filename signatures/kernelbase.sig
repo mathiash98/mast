@@ -1143,7 +1143,7 @@ PathCchRenameExtension u32(ptr,u64,wstr) implemented
 
 module k_misc winbase
 GetEnvironmentStrings ptr() implemented processenv
-RtlInstallFunctionTableCallback u8(u64,u64,u32,ptr,ptr,wstr) partial https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlinstallfunctiontablecallback
+RtlInstallFunctionTableCallback u8(u64,u64,u32,ptr,ptr,wstr) implemented https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlinstallfunctiontablecallback
 
 module k_misc winbase
 RegNotifyChangeKeyValue = advapi32.RegNotifyChangeKeyValue
