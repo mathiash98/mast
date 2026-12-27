@@ -1720,7 +1720,7 @@ static void sets() {
         { "api-ms-win-core-shutdown-l1-1-0.dll", "InitiateSystemShutdownExW" }, { "api-ms-win-core-string-l2-1-0.dll", "CharNextW" }, { "api-ms-win-core-string-l2-1-1.dll", "SHLoadIndirectString" },
         { "api-ms-win-core-string-l1-1-0.dll", "MultiByteToWideChar" }, { "api-ms-win-core-stringansi-l1-1-0.dll", "CharNextA" }, { "api-ms-win-core-url-l1-1-0.dll", "PathCreateFromUrlW" },
         { "api-ms-win-eventlog-legacy-l1-1-0.dll", "RegisterEventSourceW" }, { "api-ms-win-mm-time-l1-1-0.dll", "timeGetTime" }, { "api-ms-win-ntuser-sysparams-l1-1-0.dll", "GetSystemMetrics" },
-        { "api-ms-win-shell-shdirectory-l1-1-0.dll", "SHGetFolderPathW" }, { "api-ms-win-shcore-path-l1-1-0.dll", "PathIsUNCEx" }, { "api-ms-win-shcore-registry-l1-1-0.dll", "SHDeleteKeyA" },
+        { "api-ms-win-shell-shdirectory-l1-1-0.dll", "SHGetFolderPathW" }, { "api-ms-win-shcore-path-l1-1-0.dll", "PathIsNetworkPathW" }, { "api-ms-win-shcore-registry-l1-1-0.dll", "SHDeleteKeyA" },
         { "api-ms-win-shcore-stream-l1-1-0.dll", "IStream_Copy" }, { "api-ms-win-shcore-unicodeansi-l1-1-0.dll", "SHAnsiToUnicode" }, { "api-ms-win-security-base-l1-2-0.dll", "CheckTokenMembershipEx" },
         { "api-ms-win-core-processthreads-l1-1-0.dll", "SetThreadToken" }, { "api-ms-win-core-timezone-l1-1-0.dll", "EnumDynamicTimeZoneInformation" },
     };
