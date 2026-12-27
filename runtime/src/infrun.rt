@@ -807,9 +807,9 @@ pub fn register<S: Sys>(s: &S, path: Wide, flags: u64, words: Wide, make: bool) 
     let made = crate::apartment::CoInitializeEx(s, 0, 2)?;
     // LOAD_WITH_ALTERED_SEARCH_PATH
     let base = crate::k_base::load_library(s, path, 8)?;
-    if base == 0 { return Ok(last_error(s)); }
-    let mut r = 0u64;
-    if let Some(m) = crate::module::at_base(s, base) {
+    let mut r = if base == 0 { last_error(s) } else { 0 };
+    let bad = base == 0;
+    if let Some(m) = if bad { None } else { crate::module::at_base(s, base) } {
         // Mast's own DLLs are there without being registered, and need no functions for it.
         let own = peek(m + crate::module::STATE) & crate::module::SYSTEM != 0;
         let none = if own { 0 } else { 127 };
@@ -823,7 +823,7 @@ pub fn register<S: Sys>(s: &S, path: Wide, flags: u64, words: Wide, make: bool) 
         crate::k_base::FreeLibrary(s, base)?;
     }
     if made & 0x80000000 == 0 { crate::apartment::CoUninitialize(s)?; }
-    Ok(if r == 127 || r & 0x80000000 != 0 { r } else { 0 })
+    Ok(if bad || r == 127 || r & 0x80000000 != 0 { r } else { 0 })
 }
 /// Does each line of the sections that a directive names.
 fn sections<S: Sys>(s: &S, f: u64, name: Wide, key: &[u8], what: u64, relative: u64) -> Answer {
@@ -903,9 +903,22 @@ fn from_section<S: Sys>(s: &S, owner: u64, h: u64, name: u64, flags: u64, relati
     if e == 0 { set_last_error(s, 0); Ok(1) } else { fail(s, e) }
 }
 
-// Services. Partial: AddService's flags and its section for the event log do nothing.
+// Services. Partial: of AddService's flags, that for the order in a group and those of its newer words do nothing.
 
-fn services<S: Sys>(s: &S, f: u64, name: Wide) -> Answer {
+/// Where a line has what goes with the event log: its key, by the log's kind and the name from field `n` on.
+fn event_key<S: Sys>(s: &S, f: u64, j: u64, n: u64) -> Wide {
+    let (kind, name) = (inf::field(s, f, j, n), inf::field(s, f, j, n + 1));
+    let mut b = Buffer::new(s);
+    b.ascii(b"System\\CurrentControlSet\\Services\\EventLog\\");
+    if kind.count != 0 { b.wide(kind); } else { b.ascii(b"System"); }
+    b.unit(92);
+    b.wide(if name.count != 0 { name } else { inf::field(s, f, j, 1) });
+    b.done()
+}
+/// The flags of a line, and those that the caller gave for all.
+fn flags_of<S: Sys>(s: &S, f: u64, j: u64, flags: u64) -> u64 { (number(inf::field(s, f, j, 2)).unwrap_or(0) | flags) & 0xFFFFFFFF }
+
+fn services<S: Sys>(s: &S, f: u64, name: Wide, flags: u64) -> Answer {
     if section(f, name).is_none() { return Ok(NO_SECTION); }
     let manager = crate::services::OpenSCManagerW(s, 0, 0, 0xF003F)?;
     let mut e = 0u64;
@@ -913,12 +926,23 @@ fn services<S: Sys>(s: &S, f: u64, name: Wide) -> Answer {
         let mut i = 0u64;
         while let Some(j) = next(s, f, k, i, None) {
             let key = inf::key_of(s, f, j);
-            if key.is(b"AddService") && e == 0 { e = add_service(s, f, j, manager)?; }
+            if key.is(b"AddService") && e == 0 { e = add_service(s, f, j, manager, flags)?; }
             if key.is(b"DelService") {
                 let g = guest_wide(s, inf::field(s, f, j, 1))?;
                 let service = crate::services::OpenServiceW(s, manager, g, 0xF01FF)?;
-                if service != 0 { crate::services::DeleteService(s, service)?; crate::services::CloseServiceHandle(s, service)?; }
+                let bits = flags_of(s, f, j, flags);
+                if service != 0 {
+                    // SPSVCINST_STOPSERVICE
+                    if bits & 0x200 != 0 { let at = guest_keep(s, 64); crate::services::ControlService(s, service, 1, at)?; free_guest(s, at); }
+                    crate::services::DeleteService(s, service)?;
+                    crate::services::CloseServiceHandle(s, service)?;
+                }
                 free_guest(s, g);
+                // SPSVCINST_DELETEEVENTLOGENTRY
+                if bits & 4 != 0 {
+                    let path = event_key(s, f, j, 3);
+                    if let Ok(base) = k_reg::node(s, 0x80000002, path, 0) { if let Ok(k) = registry::open(s, base, path) { let _ = k_reg::clear(s, k); let _ = registry::delete(s, k); } }
+                }
             }
             i = j + 1;
         }
@@ -926,7 +950,8 @@ fn services<S: Sys>(s: &S, f: u64, name: Wide) -> Answer {
     crate::services::CloseServiceHandle(s, manager)?;
     Ok(e)
 }
-fn add_service<S: Sys>(s: &S, f: u64, j: u64, manager: u64) -> Answer {
+fn add_service<S: Sys>(s: &S, f: u64, j: u64, manager: u64, flags: u64) -> Answer {
+    let flags = flags_of(s, f, j, flags);
     let name = inf::field(s, f, j, 1);
     let part = inf::field(s, f, j, 3);
     if name.count == 0 { return Ok(0); }
@@ -941,10 +966,12 @@ fn add_service<S: Sys>(s: &S, f: u64, j: u64, manager: u64) -> Answer {
     let (kind, start, severity) = (n(b"ServiceType", 0x10), n(b"StartType", 3), n(b"ErrorControl", 1));
     let mut h = crate::services::CreateServiceW(s, manager, g[0], g[1], 0xF01FF, kind, start, severity, g[2], g[3], 0, g[4], g[5], 0)?;
     let mut e = if h == 0 { last_error(s) } else { 0 };
-    // ERROR_SERVICE_EXISTS: it gets what the file says.
-    if e == 1073 {
+    // ERROR_SERVICE_EXISTS: it gets what the file says, but for what the flags leave as it is: SERVICE_NO_CHANGE, or no text.
+    let old = e == 1073;
+    if old {
+        let left = |bit: u64, v: u64, none: u64| -> u64 { if flags & bit != 0 { none } else { v } };
         h = crate::services::OpenServiceW(s, manager, g[0], 0xF01FF)?;
-        e = if h != 0 && crate::services::ChangeServiceConfigW(s, h, kind, start, severity, g[2], g[3], 0, g[4], g[5], 0, g[1])? != 0 { 0 } else { last_error(s) };
+        e = if h != 0 && crate::services::ChangeServiceConfigW(s, h, kind, left(0x10, start, 0xFFFFFFFF), left(0x20, severity, 0xFFFFFFFF), g[2], left(0x40, g[3], 0), 0, left(0x80, g[4], 0), g[5], 0, left(8, g[1], 0))? != 0 { 0 } else { last_error(s) };
     }
     if h != 0 { crate::services::CloseServiceHandle(s, h)?; }
     for at in g.iter() { free_guest(s, *at); }
@@ -957,22 +984,41 @@ fn add_service<S: Sys>(s: &S, f: u64, j: u64, manager: u64) -> Answer {
     if let Ok(base) = k_reg::node(s, 0x80000002, path, 0) {
         if let Ok(k) = registry::open(s, base, path) {
             let about = value(b"Description");
-            if about.count != 0 { let mut b = Buffer::new(s); b.wide(about); b.unit(0); let _ = registry::set(s, k, ascii(s, b"Description"), 1, b.at, b.size); }
+            if about.count != 0 && !(old && flags & 0x100 != 0 && registry::get(k, ascii(s, b"Description")).is_ok()) { let mut b = Buffer::new(s); b.wide(about); b.unit(0); let _ = registry::set(s, k, ascii(s, b"Description"), 1, b.at, b.size); }
             let own = registry::handle(s, k, 0xF003F)?;
             for (key, what) in [(b"DelReg", 1u64), (b"AddReg", 0u64)].iter() { let r = sections(s, f, part, *key, *what, own)?; if e == 0 { e = r; } }
             crate::object::close(s, own);
         }
     }
+    // The section for the event log has HKR for the key of its source.
+    let log = inf::field(s, f, j, 4);
+    if e == 0 && log.count != 0 {
+        if section(f, log).is_none() { return Ok(NO_SECTION); }
+        let path = event_key(s, f, j, 5);
+        if let Ok(base) = k_reg::node(s, 0x80000002, path, 0) {
+            let k = match registry::create(s, base, path, false) { Ok((k, _)) => k, Err(e) => return Ok(k_reg::code(e)) };
+            let own = registry::handle(s, k, 0xF003F)?;
+            for (key, what) in [(b"DelReg", 1u64), (b"AddReg", 0u64)].iter() { let r = sections(s, f, log, *key, *what, own)?; if e == 0 { e = r; } }
+            crate::object::close(s, own);
+        }
+    }
+    // SPSVCINST_STARTSERVICE. One that doesn't start is there all the same.
+    if e == 0 && flags & 0x800 != 0 {
+        let g = guest_wide(s, name)?;
+        let h = crate::services::OpenServiceW(s, manager, g, 0xF01FF)?;
+        if h != 0 { crate::services::StartServiceW(s, h, 0, 0)?; crate::services::CloseServiceHandle(s, h)?; }
+        free_guest(s, g);
+    }
     Ok(e)
 }
-fn install_services<S: Sys>(s: &S, h: u64, name: Wide) -> Answer {
+fn install_services<S: Sys>(s: &S, h: u64, name: Wide, flags: u64) -> Answer {
     let f = inf_of(s, h)?;
     if f == 0 { return fail(s, ERROR_BAD_HANDLE); }
-    let e = services(s, f, name)?;
+    let e = services(s, f, name, flags)?;
     if e == 0 { set_last_error(s, 0); Ok(1) } else { fail(s, e) }
 }
-pub fn SetupInstallServicesFromInfSectionW<S: Sys>(s: &S, h: u64, name: u64, _flags: u64) -> Answer { let w = text_in(s, name, false)?; install_services(s, h, w) }
-pub fn SetupInstallServicesFromInfSectionA<S: Sys>(s: &S, h: u64, name: u64, _flags: u64) -> Answer { let w = text_in(s, name, true)?; install_services(s, h, w) }
+pub fn SetupInstallServicesFromInfSectionW<S: Sys>(s: &S, h: u64, name: u64, flags: u64) -> Answer { let w = text_in(s, name, false)?; install_services(s, h, w, flags) }
+pub fn SetupInstallServicesFromInfSectionA<S: Sys>(s: &S, h: u64, name: u64, flags: u64) -> Answer { let w = text_in(s, name, true)?; install_services(s, h, w, flags) }
 pub fn SetupInstallServicesFromInfSectionExW<S: Sys>(s: &S, h: u64, name: u64, flags: u64, _set: u64, _device: u64, _a: u64, _b: u64) -> Answer { SetupInstallServicesFromInfSectionW(s, h, name, flags) }
 pub fn SetupInstallServicesFromInfSectionExA<S: Sys>(s: &S, h: u64, name: u64, flags: u64, _set: u64, _device: u64, _a: u64, _b: u64) -> Answer { SetupInstallServicesFromInfSectionA(s, h, name, flags) }
 
@@ -991,7 +1037,7 @@ pub fn whole_of<S: Sys>(s: &S, f: u64, name: Wide, owner: u64) -> Answer {
     b.wide(name);
     b.ascii(b".Services");
     let more = b.done();
-    if section(f, more).is_some() { services(s, f, more) } else { Ok(0) }
+    if section(f, more).is_some() { services(s, f, more, 0) } else { Ok(0) }
 }
 /// InstallHinfSection, for rundll32: the section, how to start again, and the file's path. Partial as `install` is, and nothing
 /// starts again.

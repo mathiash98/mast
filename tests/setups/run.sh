@@ -45,7 +45,7 @@ width() {
   export MAST_CONTAINERS="$d/c" MAST_BUNDLES="$d/bundles" MAST_ALERT_LOG="$d/alerts.log"
   cd "$d"
   one() { timeout 60 "$mast" run "$@" 2>> "$d/errors.txt" < /dev/null | tr -d '\r'; }
-  for part in fusion rights versions delay media names over inf; do one program.exe $part > $part.txt; grep -q "^$part: done, 0 failed" $part.txt && echo "$kind $part: ok" || { bad $part; cat $part.txt; }; done
+  for part in fusion rights versions delay media names over inf serving; do one program.exe $part > $part.txt; grep -q "^$part: done, 0 failed" $part.txt && echo "$kind $part: ok" || { bad $part; cat $part.txt; }; done
   one program.exe engine "$(cat "$out/port")" > engine.txt; grep -q "^engine: done, 0 failed" engine.txt && echo "$kind engine: ok" || { bad engine; cat engine.txt; }
   for part in rights delay; do one admin.exe $part > admin-$part.txt; grep -q "^$part: done, 0 failed" admin-$part.txt && echo "$kind admin $part: ok" || { bad "admin $part"; cat admin-$part.txt; }; done
   one program.exe run 'apart\uses.exe' > uses.txt; grep -q "^from the cache, 1.2.3.4" uses.txt && echo "$kind uses: ok" || { bad uses; cat uses.txt; tail -3 errors.txt; }
