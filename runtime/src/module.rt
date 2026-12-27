@@ -776,7 +776,7 @@ fn companions<S: Sys>(s: &S, m: u64, look: Look, depth: u64) {
 fn nowhere<S: Sys>(s: &S, wanted: Wide, from: Wide) -> bool {
     let plain = s.t(PLAIN_FILES);
     s.set_t(PLAIN_FILES, 0);
-    let there = search(s, with_extension(s, api_set(s, wanted)), from).is_some();
+    let there = search(s, with_extension(s, api_set(s, wanted)), from, usual(s)).is_some();
     s.set_t(PLAIN_FILES, plain);
     !there
 }
