@@ -1,0 +1,170 @@
+unpacked: 0
+  C:\outer\inner\below\two.txt
+  C:\outer\inner\below\one.txt
+  C:\outer\inner\fine.txt
+  C:\outer\inner\last.txt
+  told: The folder path 'UP1.TXT|..\..\up11.txt' contains an invalid character.
+names1.msi: 1603
+  told: The folder path '../../up12.txt' contains an invalid character.
+names2.msi: 1603
+  told: The folder path '..\..\up13.txt' contains an invalid character.
+names3.msi: 1603
+  told: The folder path 'UP|..\..\..\..\..\..\up14' contains an invalid character.
+names4.msi: 1603
+  told: The folder path '..\..\up15.ini' contains an invalid character.
+names5.msi: 1603
+  told: The folder path '..\..\up16' contains an invalid character.
+names6.msi: 1603
+chosen folder: 0
+  C:\Games\Here\small.ini
+  C:\Games\Here\later64.txt
+  C:\Games\Here\twin.txt
+  C:\Games\Here\sub\odd.bin
+  C:\Games\Here\A longer name.txt
+  C:\Games\Here\later32.txt
+  C:\Games\Here\hello.txt
+  state 5, version 1.0.0, package 1, uninstall key 0, its values 1, shortcuts 0 1
+repaired: 0
+  C:\Games\Here\small.ini
+  C:\Games\Here\later64.txt
+  C:\Games\Here\twin.txt
+  C:\Games\Here\sub\odd.bin
+  C:\Games\Here\A longer name.txt
+  C:\Games\Here\later32.txt
+  C:\Games\Here\hello.txt
+  no C:\Program Files\Small Product
+removed: 0
+  state -1, version none, package 0, uninstall key 0, its values 0, shortcuts 0 0
+again: 0
+removed: 0
+older: 0
+newer, the older one goes at the end: 0
+  state -1, version none, package 0, uninstall key 0, its values 1, shortcuts 1 0
+  state 5, version 2.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
+  C:\Program Files\Small Product\small.ini
+  C:\Program Files\Small Product\twin.txt
+  C:\Program Files\Small Product\sub\odd.bin
+  C:\Program Files\Small Product\A longer name.txt
+  C:\Program Files\Small Product\hello.txt
+  ini 2.0.0
+removed: 0
+  state -1, version none, package 0, uninstall key 0, its values 0, shortcuts 0 0
+  C:\Program Files\Small Product\sub\odd.bin
+older: 0
+  C:\Program Files\Small Product\small.ini
+  C:\Program Files\Small Product\later64.txt
+  C:\Program Files\Small Product\sub\odd.bin
+  C:\Program Files\Small Product\A longer name.txt
+  C:\Program Files\Small Product\later32.txt
+  C:\Program Files\Small Product\hello.txt
+newer, the older one goes first, and then it fails: 1603
+  state 5, version 1.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
+  state -1, version none, package 0, uninstall key 0, its values 1, shortcuts 1 0
+  C:\Program Files\Small Product\small.ini
+  C:\Program Files\Small Product\later64.txt
+  C:\Program Files\Small Product\sub\odd.bin
+  C:\Program Files\Small Product\A longer name.txt
+  C:\Program Files\Small Product\later32.txt
+  C:\Program Files\Small Product\hello.txt
+  related: {00010063-1111-4222-8333-444455556666}
+newer: 0
+  state -1, version none, package 0, uninstall key 0, its values 1, shortcuts 1 0
+  state 5, version 2.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
+  C:\Program Files\Small Product\small.ini
+  C:\Program Files\Small Product\later64.txt
+  C:\Program Files\Small Product\sub\odd.bin
+  C:\Program Files\Small Product\A longer name.txt
+  C:\Program Files\Small Product\later32.txt
+  C:\Program Files\Small Product\hello.txt
+removed: 0
+  no C:\Program Files\Small Product
+one product: 0
+its next package: 0, with a word: 0
+  state 5, version 1.0.1, package 1, uninstall key 1, its values 1, shortcuts 1 0
+  the package that is kept: 1.0.1
+removed: 0
+one that never writes over a file: 0
+  hello.txt: 'mine'
+  C:\Program Files\Small Product\later64.txt
+  C:\Program Files\Small Product\sub\odd.bin
+  C:\Program Files\Small Product\later32.txt
+  C:\Program Files\Small Product\hello.txt
+repaired: 0
+  hello.txt: 'mine'
+removed: 0
+  no C:\Program Files\Small Product
+conditions: 0
+repaired without them: 0
+  C:\Program Files\Small Product\small.ini
+  C:\Program Files\Small Product\later64.txt
+  C:\Program Files\Small Product\A longer name.txt
+  C:\Program Files\Small Product\later32.txt
+  C:\Program Files\Small Product\hello.txt
+removed: 0
+  no C:\Program Files\Small Product
+a file in three cabinets: 0
+  c9db2e2c ef4856de 12a02b10 05c79410
+removed: 0
+a file in three cabinets: 0
+  c9db2e2c ef4856de 12a02b10 05c79410
+removed: 0
+a file in three cabinets: 0
+  c9db2e2c ef4856de 12a02b10 05c79410
+removed: 0
+a restart in the middle: 3010
+  state 5, version 1.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
+removed: 3010
+no restart, please: 3010
+  state 5, version 1.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
+removed: 3010, with a restart: 3010
+  told: Error applying transforms. Verify that the specified transform paths are valid: none.mst.
+a transform that isn't there: 1624
+assemblies of .NET: 4.8.9037.0
+shown to others: 0
+  CLSID\{0000C001-1111-4222-8333-444455556666}:  = A small thing
+  CLSID\{0000C001-1111-4222-8333-444455556666}: AppID = {0000A001-1111-4222-8333-444455556666}
+  CLSID\{0000C001-1111-4222-8333-444455556666}\DefaultIcon:  = small.ico,3
+  CLSID\{0000C001-1111-4222-8333-444455556666}\InprocHandler32:  = ole32.dll
+  CLSID\{0000C001-1111-4222-8333-444455556666}\LocalServer32:  = "hello.txt" /embed
+  CLSID\{0000C001-1111-4222-8333-444455556666}\ProgID:  = Small.Thing.1
+  CLSID\{0000C001-1111-4222-8333-444455556666}\VersionIndependentProgID:  = Small.Thing
+  AppID\{0000A001-1111-4222-8333-444455556666}: ActivateAtStorage = Y
+  AppID\{0000A001-1111-4222-8333-444455556666}: LocalService = SmallService
+  AppID\{0000A001-1111-4222-8333-444455556666}: RunAs = Interactive User
+  AppID\{0000A001-1111-4222-8333-444455556666}: ServiceParameters = -run
+  FileType\{0000C001-1111-4222-8333-444455556666}\0:  = 0,2,FFFF,4D41
+  FileType\{0000C001-1111-4222-8333-444455556666}\1:  = 2,2,,5354
+  Small.Thing.1:  = A small thing
+  Small.Thing.1\CLSID:  = {0000C001-1111-4222-8333-444455556666}
+  Small.Thing.1\DefaultIcon:  = small.ico,1
+  Small.Thing:  = A small thing
+  Small.Thing\CLSID:  = {0000C001-1111-4222-8333-444455556666}
+  Small.Thing\CurVer:  = Small.Thing.1
+  Small.File:  = A small file
+  Small.File\shell:  = view
+  Small.File\shell\print:  = &Print
+  Small.File\shell\print\command:  = "C:\Program Files\Small Product\hello.txt" /p "%1"
+  Small.File\shell\view\command:  = "C:\Program Files\Small Product\hello.txt" "%1"
+  .smallfile:  = Small.File
+  .smallfile: Content Type = small/file
+  MIME\Database\Content Type\small/file: CLSID = {0000C001-1111-4222-8333-444455556666}
+  MIME\Database\Content Type\small/file: Extension = .smallfile
+removed: 0
+  CLSID\{0000C001-1111-4222-8333-444455556666}: none
+  AppID\{0000A001-1111-4222-8333-444455556666}: none
+  FileType\{0000C001-1111-4222-8333-444455556666}: none
+  Small.Thing.1: none
+  Small.Thing: none
+  Small.File: none
+  .smallfile: none
+  MIME\Database\Content Type\small/file: none
+a hundred conditions: 0 0 0 'Small Product'
+a table that went: 0, a row of it: 0 'ProductCode'
+another one has its turn: 0
+  told: Another installation is in progress. You must complete that installation before continuing this one.
+  so this one: 1618
+  told: Another installation is in progress. You must complete that installation before continuing this one.
+  one inside of it: 1618
+it died: 0
+free after it: 1
+removed: 0

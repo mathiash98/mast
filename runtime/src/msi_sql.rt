@@ -413,9 +413,11 @@ fn needs(n: u64) -> u64 {
         _ => 0,
     }
 }
+/// How many conditions are joined by AND at the top.
+fn joined(n: u64) -> u64 { let (mut count, mut n) = (1u64, n); while n != 0 && peek(n) == AND { count += joined(peek(n + 16)); n = peek(n + 8); } count }
 fn split(n: u64, list: u64, count: u64) -> u64 {
     if n == 0 { return count; }
-    if peek(n) == AND && count < 60 { let c = split(peek(n + 8), list, count); return split(peek(n + 16), list, c); }
+    if peek(n) == AND { let c = split(peek(n + 8), list, count); return split(peek(n + 16), list, c); }
     poke(list + 8 * count, n);
     count + 1
 }
@@ -464,7 +466,8 @@ fn collect<S: Sys>(s: &S, q: u64) {
     poke(q + Q_COUNT, 0);
     poke(q + Q_AT, 0);
     let list = scratch(s, 8 * 64);
-    let count = split(peek(q + Q_WHERE), list, 0);
+    // They are told by bits, so more than there are bits stay one condition.
+    let count = if joined(peek(q + Q_WHERE)) > 60 { poke(list, peek(q + Q_WHERE)); 1 } else { split(peek(q + Q_WHERE), list, 0) };
     let steps = scratch(s, 32 * n);
     let (mut have, mut told) = (0u64, 0u64);
     for depth in 0..n {
