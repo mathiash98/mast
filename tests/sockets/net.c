@@ -147,16 +147,34 @@ static void nonblocking(void) {
     WSAPOLLFD p[2] = {{c, POLLRDNORM, 0}, {s, POLLRDNORM | POLLWRNORM, 0}};
     CHECK(WSAPoll(p, 2, 1000) == 2 && (p[0].revents & POLLRDNORM) && (p[1].revents & POLLWRNORM) && !(p[1].revents & POLLRDNORM));
     CHECK(recv(c, b, sizeof b, 0) == 3);
-    // A failed connection that didn't wait: select's errors tell it.
+    // A connection that WSAPoll or SO_ERROR waited for is there for the calls that follow.
+    for (int i = 0; i < 2; i++) {
+        SOCKET k = socket(AF_INET, SOCK_STREAM, 0);
+        ioctlsocket(k, FIONBIO, &on);
+        CHECK(connect(k, (struct sockaddr *)&a, n) == 0 || WSAGetLastError() == WSAEWOULDBLOCK);
+        SOCKET other = accept(l, NULL, NULL);
+        WSAPOLLFD one = {k, POLLWRNORM, 0};
+        int problem = -1, room = sizeof problem;
+        if (i == 0) CHECK(WSAPoll(&one, 1, 5000) == 1 && one.revents == POLLWRNORM);
+        CHECK(!getsockopt(k, SOL_SOCKET, SO_ERROR, (char *)&problem, &room) && problem == 0);
+        CHECK(send(k, "x", 1, 0) == 1);
+        CHECK(recv(k, b, 1, 0) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
+        CHECK(recv(other, b, sizeof b, 0) == 1 && b[0] == 'x');
+        closesocket(other);
+        closesocket(k);
+    }
+    // A failed connection that didn't wait: select's errors tell it, and nothing else does.
     closesocket(l);
     SOCKET d = socket(AF_INET, SOCK_STREAM, 0);
     ioctlsocket(d, FIONBIO, &on);
     CHECK(connect(d, (struct sockaddr *)&a, n) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
     for (int i = 0; i < 2; i++) {
-        FD_ZERO(&w); FD_ZERO(&e);
-        FD_SET(d, &w); FD_SET(d, &e);
-        CHECK(select(0, NULL, &w, &e, &t) == 1 && FD_ISSET(d, &e) && !FD_ISSET(d, &w));
+        FD_ZERO(&w); FD_ZERO(&e); FD_ZERO(&rd);
+        FD_SET(d, &w); FD_SET(d, &e); FD_SET(d, &rd);
+        CHECK(select(0, &rd, &w, &e, &t) == 1 && FD_ISSET(d, &e) && !FD_ISSET(d, &w) && !FD_ISSET(d, &rd));
     }
+    WSAPOLLFD refused = {d, POLLWRNORM, 0};
+    CHECK(WSAPoll(&refused, 1, 1000) == 1 && (refused.revents & (POLLERR | POLLHUP)) == (POLLERR | POLLHUP));
     // The other end went: whoever waits for errors alone waits on.
     shutdown(s, SD_SEND);
     FD_ZERO(&rd); FD_SET(c, &rd);
@@ -190,12 +208,24 @@ static void datagrams(void) {
     CHECK(!getsockname(b, (struct sockaddr *)&at, &n) && at.sin_port != 0);
     CHECK(sendto(a, "datagram", 8, 0, (struct sockaddr *)&at, sizeof at) == 8);
     char buf[64];
-    struct sockaddr_in from;
-    int fn = sizeof from;
+    struct sockaddr_in from, mine = {0};
+    int fn = sizeof from, mn = sizeof mine;
+    // Sending gave it a port.
+    CHECK(!getsockname(a, (struct sockaddr *)&mine, &mn) && mine.sin_port != 0);
     CHECK(recvfrom(b, buf, sizeof buf, 0, (struct sockaddr *)&from, &fn) == 8 && fn == 16 && from.sin_addr.s_addr == inet_addr("127.0.0.1"));
     // Too long for the buffer: the start of it, and WSAEMSGSIZE.
     CHECK(sendto(a, "0123456789", 10, 0, (struct sockaddr *)&at, sizeof at) == 10);
     CHECK(recvfrom(b, buf, 4, 0, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE && !memcmp(buf, "0123", 4));
+    // The largest there is, also after the program asked for a small buffer.
+    static char large[65507], got[65507];
+    memset(large, 'x', sizeof large);
+    for (int i = 0; i < 2; i++) {
+        large[65506] = '0' + i;
+        CHECK(sendto(a, large, sizeof large, 0, (struct sockaddr *)&at, sizeof at) == 65507);
+        CHECK(recv(b, got, sizeof got, 0) == 65507 && !memcmp(got, large, sizeof got));
+        int small = 8192;
+        CHECK(!setsockopt(a, SOL_SOCKET, SO_SNDBUF, (char *)&small, sizeof small));
+    }
     int type = 0, size = sizeof type;
     CHECK(!getsockopt(a, SOL_SOCKET, SO_TYPE, (char *)&type, &size) && type == SOCK_DGRAM);
     unsigned int most = 0;
@@ -203,6 +233,73 @@ static void datagrams(void) {
     CHECK(!getsockopt(a, SOL_SOCKET, SO_MAX_MSG_SIZE, (char *)&most, &size) && most == 65507);
     closesocket(a);
     closesocket(b);
+}
+
+// A thread that waits in a call for a socket that another thread closes comes back with an error; one that waits for another
+// socket waits on.
+static struct waiting { int how; SOCKET s; volatile LONG result, error, done; } waits[7];
+static DWORD WINAPI wait_there(void *given) {
+    struct waiting *w = given;
+    char b[8];
+    LONG r = 0;
+    fd_set f;
+    FD_ZERO(&f);
+    FD_SET(w->s, &f);
+    WSAPOLLFD p = {w->s, POLLRDNORM, 0};
+    WSABUF all = {sizeof b, b};
+    DWORD n = 0, flags = 0;
+    switch (w->how) {
+        case 0: case 6: r = recv(w->s, b, sizeof b, 0); break;
+        case 1: r = accept(w->s, NULL, NULL) == INVALID_SOCKET ? -1 : 0; break;
+        case 2: r = recvfrom(w->s, b, sizeof b, 0, NULL, NULL); break;
+        case 3: r = select(0, &f, NULL, NULL, NULL); break;
+        case 4: r = WSAPoll(&p, 1, -1) == 1 && p.revents == POLLNVAL ? -1 : 0; break;
+        case 5: r = WSARecv(w->s, &all, 1, &n, &flags, NULL, NULL); break;
+    }
+    w->error = WSAGetLastError();
+    w->result = r;
+    w->done = 1;
+    return 0;
+}
+static void closing(void) {
+    SOCKET others[7];
+    HANDLE threads[7];
+    struct sockaddr_in at = {.sin_family = AF_INET};
+    int n = sizeof at;
+    for (int i = 0; i < 7; i++) {
+        struct sockaddr_storage a;
+        int an = sizeof a;
+        waits[i].how = i;
+        others[i] = INVALID_SOCKET;
+        if (i == 1) { waits[i].s = listener(AF_INET, &a, &an); memcpy(&at, &a, sizeof at); }
+        else if (i == 2) {
+            struct sockaddr_in any = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+            waits[i].s = socket(AF_INET, SOCK_DGRAM, 0);
+            CHECK(!bind(waits[i].s, (struct sockaddr *)&any, sizeof any));
+        } else CHECK(pair(AF_INET, &waits[i].s, &others[i]));
+        threads[i] = CreateThread(NULL, 0, wait_there, &waits[i], 0, NULL);
+    }
+    Sleep(200);
+    for (int i = 0; i < 6; i++) CHECK(!waits[i].done);
+    for (int i = 0; i < 6; i++) {
+        CHECK(!closesocket(waits[i].s));
+        CHECK(WaitForSingleObject(threads[i], 3000) == WAIT_OBJECT_0);
+        CHECK(waits[i].result == SOCKET_ERROR && (i == 4 || waits[i].error == (i == 3 ? WSAENOTSOCK : WSAEINTR)));
+        CHECK(send(waits[i].s, "x", 1, 0) == SOCKET_ERROR && WSAGetLastError() == WSAENOTSOCK);
+        CloseHandle(threads[i]);
+    }
+    // The port of the listener is free again.
+    SOCKET again = socket(AF_INET, SOCK_STREAM, 0);
+    int yes = 1;
+    CHECK(!setsockopt(again, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (char *)&yes, sizeof yes) && !bind(again, (struct sockaddr *)&at, n));
+    closesocket(again);
+    // The seventh slept through all that.
+    CHECK(!waits[6].done);
+    CHECK(send(others[6], "awake", 5, 0) == 5);
+    CHECK(WaitForSingleObject(threads[6], 3000) == WAIT_OBJECT_0 && waits[6].result == 5);
+    CloseHandle(threads[6]);
+    closesocket(waits[6].s);
+    for (int i = 0; i < 7; i++) if (others[i] != INVALID_SOCKET) closesocket(others[i]);
 }
 
 // By default a socket for all addresses and one for a single address may have the same port, in either order, and two for the
@@ -660,7 +757,7 @@ int main(int argc, char **argv) {
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w) || w.wVersion != MAKEWORD(2, 2)) { printf("WSAStartup failed\n"); return 1; }
     struct { const char *name; void (*run)(void); } checks[] = {
-        {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams},
+        {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams}, {"closing", closing},
         {"sharing", sharing}, {"options", options}, {"overlapped", overlapped_port}, {"routines", routines_and_events},
         {"extensions", extensions}, {"files", files}, {"names", names}, {"children", children}, {"news", news},
     };

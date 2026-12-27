@@ -201,8 +201,10 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     let object = peek(at);
     poke(at, 0);
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
+    let socket = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::SOCKET_DEVICE && peek(object + COUNT) > 1;
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
+    if socket { crate::winsock::handle_closed(s, object); }
     SUCCESS
 }
 

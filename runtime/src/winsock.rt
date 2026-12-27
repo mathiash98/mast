@@ -133,6 +133,8 @@ const F_SETFL: u64 = 4;
 const O_NONBLOCK: u64 = 4;
 const MSG_TRUNC: u64 = 0x10;
 const FOREVER: u64 = 0xFFFFFFFF;
+/// What the host's buffer must have for the largest datagram.
+const DATAGRAM: u64 = 65536;
 
 /// A socket's own record, from its file object.
 const SOCKET_RECORD: u64 = 216;
@@ -161,7 +163,9 @@ const SR_ERROR: u64 = 152;
 const SR_WATCHED: u64 = 160;
 /// SO_SNDBUF and SO_RCVBUF as the program set them, and 1, or 0.
 const SR_BUFFERS: u64 = 168; // and 176
-const SR_SIZE: u64 = 184;
+/// How many calls wait for it without the runtime's lock now, each with a reference to its object.
+const SR_WAITING: u64 = 184;
+const SR_SIZE: u64 = 192;
 
 // SR_FLAGS.
 const NONBLOCKING: u64 = 1;
@@ -180,6 +184,8 @@ const CONNECT_TOLD: u64 = 0x2000;
 const UNREAD: u64 = 0x4000;
 /// The last connect failed, which select's errors tell until the next one.
 const FAILED: u64 = 0x8000;
+/// Its last handle was closed, and only calls that still wait for it know it.
+const GONE: u64 = 0x4000000;
 /// The events of WSAEventSelect that may be recorded again: FD_READ, FD_WRITE and the rest by their bits.
 const ENABLED_SHIFT: u64 = 16;
 
@@ -395,6 +401,8 @@ fn make<S: Sys>(s: &S, family: u64, kind: u64, protocol: u64, flags: u64) -> Ans
     prepare(s, fd);
     // Windows' sockets of IPv6 take only IPv6 unless told otherwise.
     if family == AF_INET6 { let _ = set_int(s, fd, 41, 27, 1); }
+    // The host sends no datagram that is larger than its buffer, which is 9216 bytes at first; Windows' is 64 KB.
+    if kind != 1 { let _ = set_int(s, fd, SOL_SOCKET, 0x1001, DATAGRAM); }
     // WSA_FLAG_OVERLAPPED; socket() makes sockets that may be overlapped too.
     let state = if flags & 1 != 0 { OVERLAPPED } else { 0 };
     match wrap(s, fd, family, kind, protocol, state, flags & 0x80 == 0) {
@@ -407,13 +415,119 @@ fn make<S: Sys>(s: &S, family: u64, kind: u64, protocol: u64, flags: u64) -> Ans
 pub fn closed<S: Sys>(s: &S, o: u64) {
     let r = record(o);
     if r == 0 { return; }
-    cancel_all(s, o, 0);
-    unwatch(s, o);
-    if peek(r + SR_EVENT) != 0 { object::release(s, peek(r + SR_EVENT)); }
-    if fd(o) != 0xFFFFFFFFFFFFFFFF { let _ = s.net(NET_CLOSE, fd(o), 0, 0, 0, 0, 0); }
-    poke(o + FD, 0xFFFFFFFFFFFFFFFF);
+    end(s, o);
     give_back(r);
     poke(o + SOCKET_RECORD, 0);
+}
+fn end<S: Sys>(s: &S, o: u64) {
+    let r = record(o);
+    cancel_all(s, o, 0);
+    unwatch(s, o);
+    if peek(r + SR_EVENT) != 0 { object::release(s, peek(r + SR_EVENT)); poke(r + SR_EVENT, 0); }
+    poke(r + SR_SELECTED, 0);
+    if fd(o) != 0xFFFFFFFFFFFFFFFF { let _ = s.net(NET_CLOSE, fd(o), 0, 0, 0, 0, 0); }
+    poke(o + FD, 0xFFFFFFFFFFFFFFFF);
+}
+/// A handle of a socket that somebody still refers to was closed. If only calls that wait for it are left, they end: programs stop
+/// the thread that receives or accepts this way. The socket itself ends at once, so that its port is free.
+pub fn handle_closed<S: Sys>(s: &S, o: u64) {
+    let r = record(o);
+    if r == 0 || peek(o + COUNT) != peek(r + SR_WAITING) { return; }
+    set_flag(o, GONE);
+    end(s, o);
+    wake_all(s);
+}
+
+// Waiting without the runtime's lock. The host's poll isn't woken when another thread closes the descriptor, so every wait also polls
+// a queue of the process's that becomes readable then. It serves one closing: who waits later gets a new one.
+
+/// The queue's descriptor, and how many wait with it.
+const WAKE_FD: u64 = 0;
+const WAKE_USERS: u64 = 8;
+
+fn wake_queue<S: Sys>(s: &S) -> u64 {
+    if s.p(SOCKET_WAKE) != 0 { return s.p(SOCKET_WAKE); }
+    let Ok(kq) = s.net(NET_KQUEUE, 0, 0, 0, 0, 0, 0) else { return 0; };
+    let w = keep(16);
+    poke(w + WAKE_FD, kq);
+    s.set_p(SOCKET_WAKE, w);
+    w
+}
+fn wake_all<S: Sys>(s: &S) {
+    let w = s.p(SOCKET_WAKE);
+    if w == 0 { return; }
+    // EVFILT_USER, EV_ADD and NOTE_TRIGGER: the queue has an event from now on.
+    let c = scratch(s, 32);
+    fill(c, 0, 32);
+    poke16(c + 8, 0xFFF6);
+    poke16(c + 10, 1);
+    poke32(c + 12, 0x1000000);
+    let _ = s.net(NET_KEVENT, peek(w + WAKE_FD), c, 1, 0, 0, 0);
+    s.set_p(SOCKET_WAKE, 0);
+    wake_done(s, w);
+}
+/// The last who waits with a queue that has served closes it.
+fn wake_done<S: Sys>(s: &S, w: u64) {
+    if peek(w + WAKE_USERS) != 0 || s.p(SOCKET_WAKE) == w { return; }
+    let _ = s.net(NET_CLOSE, peek(w + WAKE_FD), 0, 0, 0, 0, 0);
+    give_back(w);
+}
+
+/// poll for `count` pollfds, after which there is room for one more: how many are ready. With time left that may be none, when a
+/// socket was closed that some thread waits for.
+fn poll_awake<S: Sys>(s: &S, fds: u64, count: u64, ms: u64) -> Done {
+    let w = if ms == 0 { 0 } else { wake_queue(s) };
+    if w == 0 { return s.net(NET_POLL, fds, count, ms, 1, 0, 0); }
+    let mine = fds + 8 * count;
+    poke32(mine, peek(w + WAKE_FD));
+    poke32(mine + 4, POLLIN);
+    poke(w + WAKE_USERS, peek(w + WAKE_USERS) + 1);
+    let r = s.net(NET_POLL, fds, count + 1, ms, 1, 0, 0);
+    poke(w + WAKE_USERS, peek(w + WAKE_USERS) - 1);
+    wake_done(s, w);
+    match r { Ok(n) => Ok(if n != 0 && peek16(mine + 6) != 0 { n - 1 } else { n }), Err(e) => Err(e) }
+}
+
+/// A call waits for a socket, which stays till it has looked at it again: whether its last handle was closed meanwhile.
+fn stay(o: u64) {
+    poke(o + COUNT, peek(o + COUNT) + 1);
+    poke(record(o) + SR_WAITING, peek(record(o) + SR_WAITING) + 1);
+}
+fn leave<S: Sys>(s: &S, o: u64) -> bool {
+    let gone = state_of(o) & GONE != 0;
+    poke(record(o) + SR_WAITING, peek(record(o) + SR_WAITING) - 1);
+    object::release(s, o);
+    gone
+}
+
+/// When a wait of so many milliseconds or FOREVER ends, and how many are left till then.
+fn end_of<S: Sys>(s: &S, ms: u64) -> u64 { sync::deadline(s, if ms == FOREVER { sync::FOREVER } else { ms * 10000 }) }
+fn left_until<S: Sys>(s: &S, end: u64) -> u64 {
+    let left = sync::left(s, end);
+    if left == sync::FOREVER { FOREVER } else { least((left + 9999) / 10000, 0x7FFFFFFF) }
+}
+
+/// Waits until a socket is ready for `events`, for so many milliseconds or FOREVER: what poll gave, 0 if the time ran out. EINTR if
+/// its last handle was closed, and then it is no more.
+fn wait_on<S: Sys>(s: &S, o: u64, events: u64, ms: u64) -> Result<u64, u64> {
+    let p = scratch(s, 16);
+    let end = end_of(s, ms);
+    let mut left = ms;
+    stay(o);
+    let r = loop {
+        poke32(p, fd(o));
+        poke32(p + 4, events);
+        let r = poll_awake(s, p, 1, left);
+        if state_of(o) & GONE != 0 { break Err(EINTR); }
+        match r {
+            Ok(n) => if n != 0 { break Ok(peek16(p + 6)); } else if left == 0 { break Ok(0); },
+            Err(EINTR) => {}
+            Err(e) => break Err(e),
+        }
+        left = left_until(s, end);
+    };
+    leave(s, o);
+    r
 }
 
 /// Waits until the descriptor is ready for `events`, for so many milliseconds or FOREVER, without the runtime's
@@ -961,12 +1075,12 @@ fn patience(o: u64, reading: bool) -> u64 {
 }
 
 /// What a call that would wait does: WSAEWOULDBLOCK for a socket that doesn't block, else waits for `events` as
-/// long as the socket's time allows. Ok to try again.
+/// long as the socket's time allows. Ok to try again; with an error the socket may be gone.
 fn hold<S: Sys>(s: &S, o: u64, events: u64, reading: bool) -> Result<(), u64> {
     if state_of(o) & NONBLOCKING != 0 { return Err(WSAEWOULDBLOCK); }
-    match wait_for(s, fd(o), events, patience(o, reading)) {
+    match wait_on(s, o, events, patience(o, reading)) {
         Ok(0) => Err(WSAETIMEDOUT),
-        Ok(_) => if record(o) == 0 { Err(WSAEINTR) } else { Ok(()) },
+        Ok(_) => Ok(()),
         Err(e) => Err(wsa_error(e)),
     }
 }
@@ -974,6 +1088,7 @@ fn hold<S: Sys>(s: &S, o: u64, events: u64, reading: bool) -> Result<(), u64> {
 /// A receive that returns when it has something: its count, and whether a datagram was cut short. WSAGetLastError's
 /// error if it fails.
 fn receive_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, from: u64, from_size: u64) -> Result<(u64, bool), u64> {
+    settle_connect(s, o);
     if state_of(o) & SHUT_RECEIVE != 0 { return Err(WSAESHUTDOWN); }
     if peek(record(o) + SR_TYPE) == 1 && state_of(o) & CONNECTED == 0 { return Err(WSAENOTCONN); }
     // MSG_WAITALL on a stream fills the buffers unless the connection ends.
@@ -1018,6 +1133,7 @@ fn past<S: Sys>(s: &S, buffers: u64, count: u64, skip: u64) -> (u64, u64) {
 
 /// A send that returns when it has sent: all of it for a socket that blocks, what went for one that doesn't.
 fn send_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, to: u64, to_size: u64) -> Result<u64, u64> {
+    settle_connect(s, o);
     if state_of(o) & SHUT_SEND != 0 { return Err(WSAESHUTDOWN); }
     let stream = peek(record(o) + SR_TYPE) == 1;
     if stream && state_of(o) & CONNECTED == 0 { return Err(WSAENOTCONN); }
@@ -1028,6 +1144,8 @@ fn send_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, to: u64
         match send_some(s, o, buffers, count, sent, flags, host_to, host_size) {
             Ok(n) => {
                 sent += n;
+                // The host gave a socket that sends without a bind its port.
+                if !stream { set_flag(o, BOUND); }
                 if sent >= whole || !stream || state_of(o) & NONBLOCKING != 0 { return Ok(sent); }
             }
             Err(EAGAIN) => {
@@ -1215,7 +1333,7 @@ pub fn connect<S: Sys>(s: &S, h: u64, address: u64, size: u64) -> Answer {
                 return wsa_fail(s, WSAEWOULDBLOCK);
             }
             let ms = patience(o, false);
-            match wait_for(s, fd(o), POLLOUT, ms) {
+            match wait_on(s, o, POLLOUT, ms) {
                 Ok(0) => { clear_flag(o, CONNECTING); wsa_fail(s, WSAETIMEDOUT) }
                 Ok(_) => { let e = connect_result(s, o); if e == 0 { wsa_ok(s, 0) } else { wsa_fail(s, wsa_error(e)) } }
                 Err(e) => wsa_fail(s, wsa_error(e)),
@@ -1299,6 +1417,7 @@ fn receive_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, got: u64, flags_at
             Err(e) => wsa_fail(s, e),
         };
     }
+    settle_connect(s, o);
     if state_of(o) & SHUT_RECEIVE != 0 { give_back(b); return wsa_fail(s, WSAESHUTDOWN); }
     // A request goes behind those that wait already.
     if peek(record(o) + SR_READS) == 0 {
@@ -1351,6 +1470,7 @@ fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64
         give_back(b);
         return match r { Ok(n) => { let _ = s.want32(sent, n); wsa_ok(s, 0) } Err(e) => wsa_fail(s, e) };
     }
+    settle_connect(s, o);
     if state_of(o) & SHUT_SEND != 0 { give_back(b); return wsa_fail(s, WSAESHUTDOWN); }
     let stream = peek(record(o) + SR_TYPE) == 1;
     if stream && state_of(o) & CONNECTED == 0 && state_of(o) & CONNECTING == 0 { give_back(b); return wsa_fail(s, WSAENOTCONN); }
@@ -1363,6 +1483,7 @@ fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64
         match send_some(s, o, b, count, 0, flags, host_to, host_size) {
             Ok(n) => {
                 done = n;
+                if !stream { set_flag(o, BOUND); }
                 if n >= whole || !stream {
                     give_back(b);
                     let _ = s.want32(sent, n);
@@ -1477,7 +1598,8 @@ pub fn setsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
             0x1001 | 0x1002 => {
                 if size < 4 { return wsa_fail(s, WSAEFAULT); }
                 poke(r + SR_BUFFERS + 8 * (name - 0x1001), int + 1);
-                if int != 0 { let _ = set_int(s, fd(o), SOL_SOCKET, name, if int < 4096 { 4096 } else if int > 0x800000 { 0x800000 } else { int }); }
+                let least_size = if name == 0x1001 && peek(r + SR_TYPE) != 1 { DATAGRAM } else { 4096 };
+                if int != 0 { let _ = set_int(s, fd(o), SOL_SOCKET, name, if int < least_size { least_size } else if int > 0x800000 { 0x800000 } else { int }); }
                 return wsa_ok(s, 0);
             }
             // SO_LINGER: two shorts on Windows, two ints on the host.
@@ -1545,6 +1667,8 @@ pub fn getsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
             2 => return give_int(s, value, size_at, room, if state_of(o) & LISTENING != 0 { 1 } else { 0 }),
             // SO_ERROR: a connection that failed, else what the host has.
             SO_ERROR => {
+                // One that has just ended is noted first: the host tells its error only once.
+                settle_connect(s, o);
                 let kept = peek(r + SR_ERROR);
                 poke(r + SR_ERROR, 0);
                 if kept != 0 { return give_int(s, value, size_at, room, kept); }
@@ -1790,16 +1914,30 @@ fn windows_to_poll(events: u64) -> u64 {
     p
 }
 
-/// What a socket is ready for now or after a wait: the pollfds of the host, one for each socket, `count` of them.
-/// The runtime's lock is let go while it waits. The number ready, or WSAGetLastError's error.
-fn poll_many<S: Sys>(s: &S, fds: u64, count: u64, ms: u64) -> Result<u64, u64> {
-    loop {
-        match s.net(NET_POLL, fds, count, ms, 1, 0, 0) {
-            Ok(n) => return Ok(n),
-            Err(EINTR) => continue,
-            Err(e) => return Err(wsa_error(e)),
+/// What sockets are ready for now or after a wait: the host's pollfds, `count` of them and room for one more, and the `held` objects
+/// that they are for, each in the low 48 bits of a word, or 0. The runtime's lock is let go while it waits. Whether the last handle
+/// of any was closed meanwhile, whose word is then 0; or WSAGetLastError's error.
+fn poll_many<S: Sys>(s: &S, fds: u64, count: u64, ms: u64, objects: u64, held: u64) -> Result<bool, u64> {
+    let end = end_of(s, ms);
+    let mut left = ms;
+    let mut i = 0u64;
+    while i < held { let o = peek(objects + 8 * i) & 0xFFFFFFFFFFFF; if o != 0 { stay(o); } i += 1; }
+    let r = loop {
+        let r = poll_awake(s, fds, count, left);
+        let mut gone = false;
+        i = 0;
+        while i < held { let o = peek(objects + 8 * i) & 0xFFFFFFFFFFFF; if o != 0 && state_of(o) & GONE != 0 { gone = true; } i += 1; }
+        if gone { break Ok(true); }
+        match r {
+            Ok(n) => if n != 0 || left == 0 { break Ok(false); },
+            Err(EINTR) => {}
+            Err(e) => break Err(wsa_error(e)),
         }
-    }
+        left = left_until(s, end);
+    };
+    i = 0;
+    while i < held { let o = peek(objects + 8 * i) & 0xFFFFFFFFFFFF; if o != 0 && leave(s, o) { poke(objects + 8 * i, 0); } i += 1; }
+    r
 }
 
 pub fn WSAPoll<S: Sys>(s: &S, list: u64, count: u64, time: u64) -> Answer {
@@ -1807,19 +1945,21 @@ pub fn WSAPoll<S: Sys>(s: &S, list: u64, count: u64, time: u64) -> Answer {
     let count = count & 0xFFFFFFFF;
     if count == 0 || count > 0x100000 { return wsa_fail(s, WSAEINVAL); }
     let Ok(p) = s.span(list, 16 * count, WRITE) else { return wsa_fail(s, WSAEFAULT); };
-    let fds = keep(8 * count);
+    let fds = keep(8 * count + 8);
+    let objects = keep(8 * count);
     let mut i = 0u64;
     while i < count {
         let h = peek(p + 16 * i);
         poke16(p + 16 * i + 10, 0);
         // A negative socket is left out, as with poll.
         let o = if h >= 0x8000000000000000 { 0 } else { socket_of(s, h).unwrap_or(0) };
+        poke(objects + 8 * i, o);
         poke32(fds + 8 * i, if o == 0 { 0xFFFFFFFF } else { fd(o) });
         poke32(fds + 8 * i + 4, windows_to_poll(peek16(p + 16 * i + 8)));
         if o == 0 && h < 0x8000000000000000 { poke16(p + 16 * i + 10, 4); }
         else if o != 0 && state_of(o) & (CONNECTED | CONNECTING | LISTENING) == 0 && peek(record(o) + SR_TYPE) == 1 {
-            // A stream that never connected is told to have hung up, as Windows does.
-            poke16(p + 16 * i + 10, 2);
+            // A stream that never connected is told to have hung up, as Windows does, and one that couldn't with an error too.
+            poke16(p + 16 * i + 10, if state_of(o) & FAILED != 0 { 3 } else { 2 });
             poke32(fds + 8 * i, 0xFFFFFFFF);
         }
         i += 1;
@@ -1830,14 +1970,19 @@ pub fn WSAPoll<S: Sys>(s: &S, list: u64, count: u64, time: u64) -> Answer {
     let mut ready_now = 0u64;
     i = 0;
     while i < count { if peek16(p + 16 * i + 10) != 0 { ready_now += 1; } i += 1; }
-    let r = poll_many(s, fds, count, if ready_now != 0 { 0 } else { ms });
+    let r = poll_many(s, fds, count, if ready_now != 0 { 0 } else { ms }, objects, count);
     // The list may have moved while the lock was let go only if the program freed it, which is its own fault.
-    let Ok(p) = s.span(list, 16 * count, WRITE) else { give_back(fds); return wsa_fail(s, WSAEFAULT); };
+    let Ok(p) = s.span(list, 16 * count, WRITE) else { give_back(fds); give_back(objects); return wsa_fail(s, WSAEFAULT); };
     let n = match r { Ok(_) => {
         let mut n = 0u64;
         i = 0;
         while i < count {
-            let got = poll_to_windows(peek16(fds + 8 * i + 6));
+            let mut got = poll_to_windows(peek16(fds + 8 * i + 6));
+            let o = peek(objects + 8 * i);
+            // Closed meanwhile by another thread.
+            if o == 0 && peek32(fds + 8 * i) != 0xFFFFFFFF { got = 4; }
+            // A connection that was underway has ended, either way: the calls that follow know it.
+            else if o != 0 && got & 0x13 != 0 && state_of(o) & CONNECTING != 0 && !settle_connect(s, o) && state_of(o) & FAILED != 0 { got = 3; }
             let given = peek16(p + 16 * i + 10);
             let asked = peek16(p + 16 * i + 8);
             // Only what was asked for, besides the errors and the end.
@@ -1847,8 +1992,9 @@ pub fn WSAPoll<S: Sys>(s: &S, list: u64, count: u64, time: u64) -> Answer {
             i += 1;
         }
         n
-    } Err(e) => { give_back(fds); return wsa_fail(s, e); } };
+    } Err(e) => { give_back(fds); give_back(objects); return wsa_fail(s, e); } };
     give_back(fds);
+    give_back(objects);
     wsa_ok(s, n)
 }
 
@@ -1867,7 +2013,7 @@ pub fn select<S: Sys>(s: &S, _count: u64, reads: u64, writes: u64, errors: u64, 
         k += 1;
     }
     if total_count == 0 { return wsa_fail(s, WSAEINVAL); }
-    let fds = keep(8 * total_count);
+    let fds = keep(8 * total_count + 8);
     let objects = keep(8 * total_count);
     let mut at = 0u64;
     let mut unique = 0u64;
@@ -1904,7 +2050,8 @@ pub fn select<S: Sys>(s: &S, _count: u64, reads: u64, writes: u64, errors: u64, 
     let mut ready = 0u64;
     let mut wait = ms;
     loop {
-        if let Err(e) = poll_many(s, fds, unique, wait) { give_back(chosen); give_back(fds); give_back(objects); return wsa_fail(s, e); }
+        let r = poll_many(s, fds, unique, wait, objects, total_count);
+        if r != Ok(false) { give_back(chosen); give_back(fds); give_back(objects); return wsa_fail(s, match r { Err(e) => e, Ok(_) => WSAENOTSOCK }); }
         at = 0;
         k = 0;
         while k < 3 {
@@ -1919,8 +2066,9 @@ pub fn select<S: Sys>(s: &S, _count: u64, reads: u64, writes: u64, errors: u64, 
                 // A connection that was underway: done for the writers, failed for the errors.
                 let failed = connecting && got & (POLLOUT | POLLERR | POLLHUP) != 0 && connect_result(s, o) != 0;
                 let yes = match k {
-                    0 => got & (POLLIN | POLLHUP | POLLERR) != 0,
-                    1 => got & POLLOUT != 0 && !failed && (record(o) == 0 || state_of(o) & CONNECTING == 0),
+                    // A connection that failed is told among the errors alone.
+                    0 => got & (POLLIN | POLLHUP | POLLERR) != 0 && !failed && (record(o) == 0 || state_of(o) & FAILED == 0),
+                    1 => got & POLLOUT != 0 && !failed && (record(o) == 0 || state_of(o) & (CONNECTING | FAILED) == 0),
                     _ => urgent(got) || failed || (record(o) != 0 && state_of(o) & FAILED != 0) || (connecting && got & POLLERR != 0),
                 };
                 poke8(chosen + at, if yes { 1 } else { 0 });
@@ -1936,10 +2084,10 @@ pub fn select<S: Sys>(s: &S, _count: u64, reads: u64, writes: u64, errors: u64, 
         let mut quiet = true;
         while slot < unique { if peek16(fds + 8 * slot + 6) != 0 { poke32(fds + 8 * slot, 0xFFFFFFFF ^ peek32(fds + 8 * slot)); quiet = false; } slot += 1; }
         if quiet { wait = if left == sync::FOREVER { FOREVER } else { (left + 9999) / 10000 }; continue; }
-        let r = poll_many(s, fds, unique, least(if left == sync::FOREVER { 10 } else { (left + 9999) / 10000 }, 10));
+        let r = poll_many(s, fds, unique, least(if left == sync::FOREVER { 10 } else { (left + 9999) / 10000 }, 10), objects, total_count);
         slot = 0;
         while slot < unique { if peek32(fds + 8 * slot) >> 31 != 0 { poke32(fds + 8 * slot, 0xFFFFFFFF ^ peek32(fds + 8 * slot)); } slot += 1; }
-        if let Err(e) = r { give_back(chosen); give_back(fds); give_back(objects); return wsa_fail(s, e); }
+        if r != Ok(false) { give_back(chosen); give_back(fds); give_back(objects); return wsa_fail(s, match r { Err(e) => e, Ok(_) => WSAENOTSOCK }); }
         wait = 0;
     }
     at = 0;
