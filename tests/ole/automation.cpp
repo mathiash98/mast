@@ -19,6 +19,7 @@ static void variants() {
     IS(VariantChangeTypeEx(&b, &c, 0x409, 0, VT_R8), S_OK); CHECK(b.dblVal == 12.5);
     IS(VariantChangeType(&b, &d, 0, VT_I4), DISP_E_TYPEMISMATCH);
     IS(VariantChangeType(&b, &e, 0, VT_BOOL), S_OK); IS(b.boolVal, VARIANT_TRUE);
+    BYTE b1 = 0; USHORT b2 = 0; ULONG b4 = 0; IS(VarUI1FromBool(VARIANT_TRUE, &b1), S_OK); IS(b1, 0xFF); IS(VarUI2FromBool(VARIANT_TRUE, &b2), S_OK); IS(b2, 0xFFFF); IS(VarUI4FromBool(VARIANT_TRUE, &b4), S_OK); IS(b4, -1); IS(VarUI1FromBool(VARIANT_FALSE, &b1), S_OK); IS(b1, 0);
     Var big(70000L); IS(VariantChangeType(&b, &big, 0, VT_I2), DISP_E_OVERFLOW);
     // Rounds to even.
     Var h(2.5), i(3.5); VariantChangeType(&b, &h, 0, VT_I4); IS(b.lVal, 2); VariantChangeType(&b, &i, 0, VT_I4); IS(b.lVal, 4);
