@@ -20,6 +20,25 @@ for c in x86_64 i686; do
     is "$c, $how" "$([ $how = shared ] || export MAST_OWN_IMAGES=1; run "$out/memory-$c.exe")" "memory: 0 wrong"
   done
 done
+# A process that was killed while it wrote an image's file: the others see that it is gone, and don't wait for it.
+run "$out/memory-x86_64.exe" 8000 > "$out/holder.txt" & holder=$!
+for i in $(seq 1 60); do grep -q here "$out/holder.txt" && break; sleep 0.1; done
+is "a file is left half written" "$(python3 -I - "$place" <<'END'
+import os, subprocess, sys
+gone = subprocess.Popen(['true']); gone.wait(); n = 0
+for folder, _, names in os.walk(sys.argv[1]):
+    for name in names:
+        if len(name) == 17 and name[0] == 'i':
+            with open(os.path.join(folder, name), 'r+b') as f:
+                f.seek(-4096, 2); f.write((2 | gone.pid << 32).to_bytes(8, 'little')); n += 1
+print('yes' if n else 'no')
+END
+)" yes
+began=$(python3 -c 'import time; print(int(time.time() * 1000))')
+is "a start then" "$(run "$out/memory-x86_64.exe" 0)" here
+took=$(($(python3 -c 'import time; print(int(time.time() * 1000))') - began))
+is "it doesn't wait" "$([ $took -lt 1800 ] && echo yes || echo "$took ms")" yes
+wait $holder
 # The processes that translate for the next start may live on for a while. No file stays after the last.
 for i in $(seq 1 240); do [ "$(images)" = 0 ] && break; sleep 0.5; done
 is "no shared image stays" "$(images)" 0
