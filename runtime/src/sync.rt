@@ -359,10 +359,10 @@ fn unkey<S: Sys>(s: &S, thread: u64) {
     poke(if next == 0 { list + 8 } else { next + KEYED_LAST }, last);
     poke(thread + KEYED, 0);
 }
-/// The first thread from this one on in its list that waits for `key`, or 0.
+/// The first thread from this one on in its list that waits for `key`, or 0. One that is about to end would lose the wake.
 fn next_of(from: u64, key: u64) -> u64 {
     let mut t = from;
-    while t != 0 && peek(t + KEYED) != key { t = peek(t + KEYED_NEXT); }
+    while t != 0 && (peek(t + KEYED) != key || peek(t + TERMINATING) != 0) { t = peek(t + KEYED_NEXT); }
     t
 }
 fn first_of<S: Sys>(s: &S, key: u64) -> u64 { let lists = s.p(KEYED_LISTS); if lists == 0 { 0 } else { next_of(peek(list_of(lists, key)), key) } }
@@ -379,6 +379,22 @@ pub fn wake_key<S: Sys>(s: &S, key: u64, all: bool) -> u64 {
         t = next_of(next, key);
     }
     n
+}
+
+/// Of the threads that wait for an SRW lock, wakes the first, and if that one shares it, all that do and came before one that doesn't.
+fn wake_turn<S: Sys>(s: &S, key: u64) {
+    let mut t = first_of(s, key);
+    let mut first = true;
+    while t != 0 {
+        let alone = peek(t + KEYED_ALONE) != 0;
+        if alone && !first { return; }
+        let next = peek(t + KEYED_NEXT);
+        unkey(s, t);
+        rouse(s, t);
+        if alone { return; }
+        first = false;
+        t = next_of(next, key);
+    }
 }
 
 /// How long a LARGE_INTEGER of the NT functions says to wait: a negative number is from now, any other a date.
@@ -485,20 +501,28 @@ impl Word {
     fn change<S: Sys>(&self, s: &S, old: u64, new: u64) -> bool { s.exchange(self.p, self.size, old, new) }
 }
 pub fn srw_take<S: Sys>(s: &S, at: u64, alone: bool, only_try: bool) -> Result<bool, Fault> {
+    // Whether it is this thread's turn. Then others may still wait, and it marks the lock for them: a free lock has no marks.
+    let mut turn = false;
     loop {
         let w = Word::at(s, at)?;
         let v = w.get();
+        let mark = if turn && waited_for(s, SRW_KEY | at) { WAITING } else { 0 };
         if v & HELD == 0 {
-            if w.change(s, v, v | HELD | if alone { 0 } else { ONE_SHARED }) { return Ok(true); }
+            if w.change(s, v, v | HELD | mark | if alone { 0 } else { ONE_SHARED }) { return Ok(true); }
             continue;
         }
-        // Readers join readers, unless a writer waits: then they wait too, so that writers don't starve.
-        if !alone && v >= ONE_SHARED && v & WAITING == 0 {
-            if w.change(s, v, v + ONE_SHARED) { return Ok(true); }
+        // Readers join readers, unless a writer waits: then they wait too, so that writers don't starve. One whose turn it is came
+        // before that writer.
+        if !alone && v >= ONE_SHARED && (turn || v & WAITING == 0) {
+            if w.change(s, v, (v + ONE_SHARED) | mark) { return Ok(true); }
             continue;
         }
         if only_try { return Ok(false); }
-        if w.change(s, v, v | WAITING) { wait_key(s, SRW_KEY | at, FOREVER); }
+        if w.change(s, v, v | WAITING) {
+            s.set_t(KEYED_ALONE, if alone { 1 } else { 0 });
+            wait_key(s, SRW_KEY | at, FOREVER);
+            turn = true;
+        }
     }
 }
 pub fn srw_give<S: Sys>(s: &S, at: u64, alone: bool) -> Result<(), Fault> {
@@ -508,8 +532,7 @@ pub fn srw_give<S: Sys>(s: &S, at: u64, alone: bool) -> Result<(), Fault> {
         if v & HELD == 0 { return Ok(()); }
         let left = if alone || v >> 4 <= 1 { 0 } else { v - ONE_SHARED };
         if !w.change(s, v, left) { continue; }
-        // Each thread that waited looks again, and marks the lock again if it still has to wait.
-        if left == 0 && v & WAITING != 0 { wake_key(s, SRW_KEY | at, true); }
+        if left == 0 && v & WAITING != 0 { wake_turn(s, SRW_KEY | at); }
         return Ok(());
     }
 }
