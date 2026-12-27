@@ -72,6 +72,11 @@ _mast_format_double:
 // Gives back the low 4 GB, which the kernel keeps from every process as it starts.
 .globl _mast_release_low
 _mast_release_low:
+#ifdef MAST_IOS
+    // Asked only if ios/memory.c had no room: what the Mac's places have here is the app's.
+    mov x0, #1
+    ret
+#endif
     adrp x9, _mach_task_self_@GOTPAGE
     ldr x9, [x9, _mach_task_self_@GOTPAGEOFF]
     ldr w0, [x9]
