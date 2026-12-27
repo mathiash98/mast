@@ -119,6 +119,8 @@ uint64_t mast_release_low(void) {
 }
 // 0, as a Mac gives the program its usual addresses, see host/shims.s.
 uint64_t mast_own_places(void) { return 0; }
+// Rosetta answers CPUID.
+uint64_t mast_tell_processors(uint64_t count) { (void)count; return 0; }
 
 static _Noreturn void say(const char *text) { write(2, text, strlen(text)); _exit(126); }
 static uint64_t given[3];

@@ -270,6 +270,8 @@ pub trait Machine: Place {
     fn report(&self, _text: u64, _size: u64, _told: u64) {}
     fn id(&self) -> u64;
     fn processors(&self) -> u64;
+    /// Tells the host how many of them the program sees.
+    fn tell_processors(&self, count: u64);
     fn memory(&self) -> u64;
     /// A number that the host's sysctl has by this name, or 0.
     fn fact(&self, name: &[u8]) -> u64;

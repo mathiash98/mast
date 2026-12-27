@@ -401,6 +401,7 @@ impl Machine for Mac {
         let (all, wanted) = (system(self, b"hw.logicalcpu") & 0xFFFFFFFF, crate::options::cores(self));
         if wanted != 0 && wanted < all { wanted } else { all }
     }
+    fn tell_processors(&self, count: u64) { host::tell_processors(count); }
     fn memory(&self) -> u64 { system(self, b"hw.memsize") }
     fn fact(&self, name: &[u8]) -> u64 { system(self, name) }
     fn root_certificates(&self) -> (u64, u64) {

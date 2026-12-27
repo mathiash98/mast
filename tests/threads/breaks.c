@@ -302,6 +302,13 @@ int main(void) {
         __cpuid(0x15, a, b, cc, d);
         CHECK(a && (double)cc * b / a / 1e6 > mhz * 0.98 && (double)cc * b / a / 1e6 < mhz * 1.02);
     }
+    // How many processors there are: the numbers that programs divide by are not 0, and are what Windows says.
+    __cpuid(0, a, b, cc, d);
+    if (a >= 0xB) {
+        SYSTEM_INFO si; GetSystemInfo(&si); unsigned threads, all;
+        __cpuid_count(0xB, 0, a, threads, cc, d); CHECK((cc >> 8 & 0xFF) == 0 || threads);
+        if (threads) { __cpuid_count(0xB, 1, a, all, cc, d); CHECK((cc >> 8 & 0xFF) == 2 && all == si.dwNumberOfProcessors && all >= threads && 1u << a >= all); }
+    }
     // Above the highest one of an Intel processor there is what the highest basic one has. SDM 2, CPUID.
     __cpuid(0, a, b, cc, d);
     if (b == 0x756E6547) {

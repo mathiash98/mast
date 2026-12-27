@@ -320,6 +320,7 @@ impl Machine for Fake {
     fn tell(&self, _text: u64, _size: u64) {}
     fn id(&self) -> u64 { 42 }
     fn processors(&self) -> u64 { 1 }
+    fn tell_processors(&self, _count: u64) {}
     fn memory(&self) -> u64 { 1 << 30 }
     fn fact(&self, _name: &[u8]) -> u64 { 0 }
     fn screen(&self) -> (u64, u64) { (1440, 900) }

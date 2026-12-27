@@ -616,24 +616,42 @@ fn cpuid(cpu: Cpu) {
     // Above the highest of the basic or the extended ones there is the data of the highest basic one, as on Intel's.
     let leaf = if leaf > 0x80000008 || (leaf > 0x16 && leaf < 0x80000000) { 0x16 } else { leaf };
     let part = cpu.reg(RCX) & 0xFFFFFFFF;
+    // Each processor is a core with one thread, as GetLogicalProcessorInformation says, all in one package. Programs divide by the
+    // numbers of leaf 0xB, 4 and 1, which on a processor that has these leaves are never 0. This one is always the first.
+    let count = crate::host::processors();
+    let count = if count == 0 { 1 } else { count };
     let (a, b, c, d) = match leaf {
         // "GenuineIntel"
         0 => (0x16, 0x756E6547, 0x6C65746E, 0x49656E69),
         // FPU TSC MSR CX8 CMOV CLFSH MMX FXSR SSE SSE2, and SSE3 PCLMULQDQ SSSE3 FMA CX16 SSE4.1 SSE4.2 MOVBE POPCNT AES
-        // XSAVE OSXSAVE AVX F16C.
-        1 => (0x000306C3, 0x00000800, 0x3ED83203, 0x07888131),
+        // XSAVE OSXSAVE AVX F16C. With several processors HTT says that their number is there.
+        1 => (0x000306C3, 0x00000800 | ((count & 0xFF) << 16), 0x3ED83203, 0x07888131 | if count > 1 { 0x10000000 } else { 0 }),
         // The caches are in leaf 4.
         2 => (1, 0xFF, 0, 0),
-        // Data and code of 32 KB, 256 KB, and 8 MB, in lines of 64 bytes.
-        4 => match part {
-            0 => (0x121, 0x01C0003F, 63, 0),
-            1 => (0x122, 0x01C0003F, 63, 0),
-            2 => (0x143, 0x01C0003F, 511, 0),
-            3 => (0x163, 0x03C0003F, 8191, 0),
-            _ => (0, 0, 0, 0),
-        },
+        // Data and code of 32 KB, 256 KB, and 8 MB for all, in lines of 64 bytes. The highest bits are how many cores there are less one.
+        4 => {
+            let cores = ((if count > 64 { 64 } else { count }).wrapping_sub(1)) << 26;
+            match part {
+                0 => (cores | 0x121, 0x01C0003F, 63, 0),
+                1 => (cores | 0x122, 0x01C0003F, 63, 0),
+                2 => (cores | 0x143, 0x01C0003F, 511, 0),
+                3 => (cores | ((count.wrapping_sub(1) & 0xFFF) << 14) | 0x163, 0x03C0003F, 8191, 0),
+                _ => (0, 0, 0, 0),
+            }
+        }
         // BMI1, AVX2 and BMI2.
         7 => if part == 0 { (0, 0x128, 0, 0) } else { (0, 0, 0, 0) },
+        // The levels that the numbers of processors have: one thread in each core, then the cores of the package, with by how many
+        // bits a number goes right for the next level, how many processors there are, the level and its kind.
+        0xB => match part {
+            0 => (0, 1, 0x100, 0),
+            1 => {
+                let mut bits = 0u64;
+                while bits < 8 && 1u64 << (bits as u32) < count { bits = bits.wrapping_add(1); }
+                (bits, count, 0x201, 0)
+            }
+            _ => (0, 0, part & 0xFF, 0),
+        },
         // What XSAVE has: the parts and the size of all of them, then where the upper halves are.
         0xD => match part {
             0 => (crate::vector::FEATURES, crate::vector::AREA, crate::vector::AREA, 0),

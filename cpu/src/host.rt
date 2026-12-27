@@ -30,6 +30,8 @@ pub fn taped() -> u64 { 0 }
 /// far above the guest's page the host has it: 0 where the guest's addresses are all the host's own.
 pub fn clock_page(state: u64, page: u64) -> u64 { 0 }
 
+/// How many processors the program sees.
+pub fn processors() -> u64 { 1 }
 /// How far above the guest's addresses the host has the memory of 32-bit code: a multiple of 4 GB, or 0.
 pub fn low_memory() -> u64 { 0 }
 /// How many bits the addresses have that the host gives to 64-bit code. What is above is still right, but slow.

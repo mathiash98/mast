@@ -441,6 +441,7 @@ pub fn clocks<S: Sys>(s: &S) {
         poke(k + 0x300, 10000000);
         s.random(k + 0x330, 4);
         poke32(k + 0x3C0, s.processors());
+        s.tell_processors(s.processors());
         // XState, an XSTATE_CONFIGURATION: the features, those that a call may change, the size of XSAVE's area, and where each is in it.
         poke(k + 0x3D8, 7);
         poke(k + 0x3E0, 7);

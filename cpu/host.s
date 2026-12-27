@@ -289,6 +289,11 @@ _x86_host_low_memory:
     adrp x9, _x86_low_memory@PAGE
     ldr x0, [x9, _x86_low_memory@PAGEOFF]
     ret
+.globl _x86_host_processors
+_x86_host_processors:
+    adrp x9, _x86_processors@PAGE
+    ldr x0, [x9, _x86_processors@PAGEOFF]
+    ret
 .globl _x86_host_address_bits
 _x86_host_address_bits:
     adrp x9, _x86_address_bits@PAGE
@@ -797,6 +802,9 @@ _x86_tape: .quad 0
 _x86_low_memory: .quad 0
 .globl _x86_address_bits
 _x86_address_bits: .quad 47
+// How many processors the program sees, which the runtime says before the first instruction runs.
+.globl _x86_processors
+_x86_processors: .quad 1
 
 .text
 .p2align 2
