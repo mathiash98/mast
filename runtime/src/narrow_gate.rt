@@ -45,7 +45,7 @@ const NO_FLAGS: u64 = 0xFFFFFFFFFFFFFFFF;
 /// The mode of a 64-bit program's thread by the selector of its code. In 32-bit mode the upper halves of the registers are 0, and FS
 /// and GS stay as they are.
 pub fn mode_of(t: u64, selector: u64) {
-    if peek(peek(t + PROCESS) + NARROW) != 0 || peek(t + ARM) != 0 { return; }
+    if peek(peek(t + PROCESS) + NARROW) != 0 || peek(t + ARM) == 1 { return; }
     if selector == NARROW_CODE {
         for i in 0..8u64 { poke(t + 8 * i, peek(t + 8 * i) & 0xFFFFFFFF); }
         poke(t + RIP, peek(t + RIP) & 0xFFFFFFFF);

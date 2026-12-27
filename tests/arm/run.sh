@@ -4,7 +4,10 @@
 #
 # tests/arm/run.sh: ARM64 programs. program.c is about what only they meet; the C++ of tests/cxx is built once more for
 # them, with every Visual C++ runtime that Mast has, and gcc.cpp has exceptions as Clang makes them for MinGW.
-# ARM_TOOLS names the bin folder of an llvm-mingw, whose clang makes ARM64 programs. Without it only the refusal of ARM64EC files is tested.
+# ec/ is about ARM64EC, ARM64 code of x86-64 programs: a program and a DLL, each built as such code and as x86-64 code, in all four
+# pairs. Those C++ programs are built as such code too.
+# ARM_TOOLS names the bin folder of an llvm-mingw, whose clang makes ARM64 programs. Without it only the refusal of damaged ARM64EC files is tested.
+# With Mast's build for Rosetta 2, which runs none of all this, it is tested that it says so.
 # MAST names the command to test, OUT the folder to work in, ONLY the tests to run. The exit code is the number that failed.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -14,7 +17,7 @@ out=${OUT:-$PWD/build/tests/arm}
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches"
 export MAST_AUDIO=null MAST_CHOICES=none MAST_LOGS=none MAST_ALERT_LOG="$out/alerts" MAST_ALERT_ANSWER=no
 failed=0
-# Files of x86-64 with ARM64 code of their own, ARM64EC, are named as what they are. No compiler for them is needed.
+# Files that say they have ARM64 code of their own, ARM64EC, and don't describe it as such files do. No compiler for them is needed.
 mixed() {
     local at=$out/mixed; rm -rf "$at"; mkdir -p "$at"
     x86_64-w64-mingw32-gcc -O1 -Wall tests/arm/mixed.c -o "$at/built.exe" && x86_64-w64-mingw32-gcc -O1 -Wall -shared tests/arm/mixed.c -o "$at/built.dll" || return 1
@@ -26,12 +29,18 @@ mixed() {
     [[ $(timeout 60 "$mast" run "$at/plain.exe" plain.dll 2>&1) == *"loaded 1"* ]] || { echo "a DLL with a load configuration doesn't load"; return 1; }
     said=$(timeout 60 "$mast" run "$at/plain.exe" mixed.dll 2>&1)
     [[ $said == *"ARM64EC"* && $said == *"loaded 0, error 193"* ]] || { echo "an ARM64EC DLL: $said"; return 1; }
-    echo "ARM64EC files are refused by name"
+    echo "damaged ARM64EC files are refused by name"
 }
 wanted() { [ -z "${ONLY:-}" ] || case " $ONLY " in *" $1 "*) ;; *) return 1 ;; esac; }
 if wanted mixed; then mixed || { echo "FAILED: mixed"; failed=$((failed + 1)); }; fi
 [ -x "$tools/aarch64-w64-mingw32-clang" ] || { echo "skipped: no compiler for ARM64 in $tools"; exit $failed; }
-rm -rf "${out:?}/program" "${out:?}/lib" && mkdir -p "$out/program" "$out/lib"
+rm -rf "${out:?}/program" "${out:?}/lib" "${out:?}/ec" && mkdir -p "$out/program" "$out/lib" "$out/ec"
+if [ "$(lipo -archs "$mast")" = x86_64 ]; then
+    "$tools/arm64ec-w64-mingw32-clang" -O1 tests/arm/ec/hello.c -o "$out/ec/hello.exe" || exit 1
+    said=$(timeout 60 "$mast" run "$out/ec/hello.exe" 2>&1) && failed=$((failed + 1))
+    [[ $said == *"ARM64EC"*"arm64 build runs"* ]] && echo "ARM64EC programs are refused by name" || { echo "FAILED: an ARM64EC program with Rosetta 2: $said"; failed=$((failed + 1)); }
+    exit $failed
+fi
 try() { # name, program
     echo "== $1"
     timeout 120 "$mast" run "$2" || { echo "FAILED: $1, status $?"; failed=$((failed + 1)); }
@@ -61,23 +70,45 @@ if wanted conformance; then
     done
 fi
 
+if wanted ec; then
+    "$tools/arm64ec-w64-mingw32-clang" -O1 -Wall tests/arm/ec/hello.c -o "$out/ec/hello.exe" && try "ARM64EC hello" "$out/ec/hello.exe" || failed=$((failed + 1))
+    "$tools/arm64ec-w64-mingw32-clang++" -O1 -static tests/arm/gcc.cpp -o "$out/ec/gcc.exe" && try "ARM64EC gcc" "$out/ec/gcc.exe" || failed=$((failed + 1))
+    flags=(-O1 -Wall -fms-extensions)
+    for kind in arm64ec x86_64; do
+        mkdir -p "$out/ec/$kind"
+        "$tools/$kind-w64-mingw32-clang" "${flags[@]}" -shared tests/arm/ec/library.c -o "$out/ec/$kind/library.dll" -Wl,--out-implib,"$out/ec/$kind.a" || failed=$((failed + 1))
+    done
+    for program in arm64ec x86_64; do for library in arm64ec x86_64; do
+        at="$out/ec/$program-with-$library"; mkdir -p "$at"; cp "$out/ec/$library/library.dll" "$at/"
+        "$tools/$program-w64-mingw32-clang" "${flags[@]}" tests/arm/ec/program.c "$out/ec/$program.a" -luser32 -o "$at/program.exe" && try "ARM64EC: a program of $program, a library of $library" "$at/program.exe" || failed=$((failed + 1))
+    done; done
+    "$mast" run "$out/ec/arm64ec-with-x86_64/program.exe" speed
+fi
+
 library() { # name, then the functions
     local dll=$1; shift
     { echo "LIBRARY $dll"; echo EXPORTS; printf '%s\n' "$@"; } > "$out/lib/$dll.def"
-    "$tools/llvm-dlltool" -m arm64 -d "$out/lib/$dll.def" -l "$out/lib/$dll.lib"
+    "$tools/llvm-dlltool" -m $machine -d "$out/lib/$dll.def" -l "$out/lib/$dll.lib"
 }
 kernel="ExitProcess GetProcessHeap HeapAlloc HeapFree"
-library kernel32.dll $kernel
-needs() { "$tools/llvm-nm" -u "$1" | awk '{print $NF}' | sed 's/^__imp_//' | sort -u | while read -r name; do
+# ARM64EC code has a name with # for each function, and some names are the linker's.
+needs() { "$tools/llvm-nm" --defined-only "$1" | awk '{print $NF}' | sed 's/^#//' > "$out/lib/has"
+    "$tools/llvm-nm" -u "$1" | awk '{print $NF}' | sed 's/^__imp_aux_//; s/^__imp_//; s/^#//' | grep -v '^__os_arm64x' | grep -vxFf "$out/lib/has" | sort -u | while read -r name; do
     case " $kernel " in *" $name "*) ;; *) echo "$name" ;; esac; done; }
+for machine in arm64 arm64ec; do
+target=aarch64; more=()
+# Such a program describes itself with what llvm-mingw's library has for that.
+[ $machine = arm64ec ] && { target=arm64ec; more=(-machine:arm64ec -include:_load_config_used "$tools/../aarch64-w64-mingw32/lib/libmingwex.a"); }
+library kernel32.dll $kernel
 for test in eh rtti seh; do
     for runtime in msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 vcruntime140; do
         wanted $test || continue
         flags=(-DMAST)
         [ $runtime = vcruntime140 ] && flags=(-DLOCAL_NEW)
         [ $test = seh ] && flags+=(-fasync-exceptions)
-        object="$out/$test-$runtime.obj"
-        "$tools/clang++" --target=aarch64-pc-windows-msvc -O2 -fexceptions -fcxx-exceptions -fms-extensions "${flags[@]}" \
+        name="$test-$runtime"; [ $machine = arm64 ] || name="$test-$machine-$runtime"
+        object="$out/$name.obj"
+        "$tools/clang++" --target=$target-pc-windows-msvc -O2 -fexceptions -fcxx-exceptions -fms-extensions "${flags[@]}" \
             -c "tests/cxx/$test.cpp" -o "$object" || { failed=$((failed + 1)); continue; }
         names=($(needs "$object"))
         if [ $runtime = vcruntime140 ]; then
@@ -92,9 +123,10 @@ for test in eh rtti seh; do
             library $runtime.dll "${names[@]}"
             libs=("$out/lib/$runtime.dll.lib")
         fi
-        "$tools/lld-link" -nologo -out:"$out/program/$test-$runtime.exe" -entry:entry -subsystem:console -nodefaultlib "$object" "${libs[@]}" \
-            "$out/lib/kernel32.dll.lib" || { failed=$((failed + 1)); continue; }
-        try "$test, $runtime" "$out/program/$test-$runtime.exe"
+        "$tools/lld-link" -nologo -out:"$out/program/$name.exe" -entry:entry -subsystem:console -nodefaultlib "$object" "${libs[@]}" \
+            "$out/lib/kernel32.dll.lib" ${more[@]+"${more[@]}"} || { failed=$((failed + 1)); continue; }
+        try "$test, $runtime, $machine" "$out/program/$name.exe"
     done
+done
 done
 exit $failed

@@ -151,7 +151,8 @@ pub const HOOK_KIND: u64 = 0x7D0;
 pub const HOOK_RANK: u64 = 0x7D8;
 /// The module of a person's own engine that asks for a DLL right now, or 0, see `module`.
 pub const ASKING: u64 = 0x7E0;
-/// 1 in every thread of an ARM64 program, and how its guest code goes on, see `arm`. host/arm.h has these too.
+/// 1 in every thread of an ARM64 program, and 2 in those of an x86-64 one with ARM64EC code, and how the guest's ARM64 code goes on, see
+/// `arm` and `ec`. host/arm.h and host/ec.h have these too.
 pub const ARM: u64 = 0x7E8;
 pub const ARM_HOW: u64 = 0x7F0;
 /// Zero inherits the process mode. Bit 32 marks an explicit mode, including zero.
@@ -178,6 +179,11 @@ pub const NARROW_CPU: u64 = 0xE0;
 /// From 0x800 on, the translator's shadow stack of returns.
 /// The upper halves of the ymm registers, 16 bytes each, which are always here. The processor has the same offset, `UPPERS`.
 pub const UPPERS: u64 = 0x1000;
+/// What the processor said of an exception in ARM64EC code; the last access there that was refused, from where, to where, and how often in a
+/// row; and how the function begins that `call_framed` runs next. host/ec.h has the first two too.
+pub const E_WHAT: u64 = 0x1198;
+pub const E_LAST: u64 = 0x11B8;
+pub const E_BEGINS: u64 = 0x11D0;
 /// The debug registers, which the processor has at the same offsets: Dr0 to Dr3, Dr6 and Dr7, the address of the instruction that runs
 /// once though it has a breakpoint, or 0, and whether the breakpoints changed since `exception::settle_breaks` looked.
 pub const DEBUG: u64 = 0x1F00;
@@ -535,7 +541,11 @@ pub const NOTICE_POOL: u64 = 0x8F0;
 pub const FONTS_LISTED: u64 = 0x8F8;
 /// The vtables of shell32.dll's newer classes, see shellobjects.rt.
 pub const SHELL_TABLES: u64 = 0x900;
-pub const PROCESS_SIZE: u64 = 0x908;
+/// The maps of the pages with ARM64EC code, or 0 if the process has none, see `vm`.
+pub const EC_MAP: u64 = 0x908;
+/// Where calls return to in the thunk that the runtime has for functions without one of their own.
+pub const EC_THUNK: u64 = 0x910;
+pub const PROCESS_SIZE: u64 = 0x918;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

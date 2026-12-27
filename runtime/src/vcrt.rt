@@ -18,6 +18,17 @@ pub fn __intrinsic_setjmp<S: Sys>(s: &S, to: u64, frame: u64) -> Answer {
     if s.arm() { return crate::arm::keep_jump(s, to, frame); }
     let p = s.span(to, 256, WRITE)?;
     poke(p, frame);
+    if s.mixed() {
+        // What called may be a thunk of ARM64EC code, whose frame is gone when a jump comes back: this is about its caller.
+        let c = crate::ec::caller(s)?;
+        for (at, register) in KEPT.iter() { poke(p + *at, peek(c + *register)); }
+        poke(p + 0x10, peek(c + RSP));
+        poke(p + 0x50, peek(c + RIP));
+        poke32(p + 0x58, s.t(MXCSR));
+        poke16(p + 0x5C, s.t(X87_CONTROL));
+        copy(p + 0x60, c + VECTORS + 16 * 6, 160);
+        return Ok(0);
+    }
     for (at, register) in KEPT.iter() { poke(p + *at, s.t(*register)); }
     // As the caller has them behind the call.
     poke(p + 0x10, s.t(RSP) + 8);
@@ -39,6 +50,7 @@ pub fn load<S: Sys>(s: &S, from: u64, value: u64) -> Result<(), Fault> {
     s.set_t(MXCSR, peek32(p + 0x58) & 0xFFFF);
     s.set_t(X87_CONTROL, (s.t(X87_CONTROL) & !0xFFFF) | peek16(p + 0x5C));
     copy(s.thread() + VECTORS + 16 * 6, p + 0x60, 160);
+    crate::ec::goes_to(s, value);
     Ok(())
 }
 /// With a frame the functions between here and there are unwound, and without one it is a plain jump.

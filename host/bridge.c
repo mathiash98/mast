@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "host/arm.h"
+#include "host/ec.h"
 #include "host/bridge-parts.h"
 #include "host/calls.h"
 #include "host/tape.h"
@@ -1862,7 +1863,7 @@ static uint64_t attach(void) {
 static void on_fault(int number, siginfo_t *info, void *context) {
     ucontext_t *u = context;
     if (x86_fault(context)) return;
-    if (bridge_arm && mast_arm_signal(number, info, context)) return;
+    if (bridge_arm ? mast_arm_signal(number, info, context) : mast_ec_signal(number, info, context)) return;
     uint64_t pc = arm_thread_state64_get_pc(u->uc_mcontext->__ss);
     // An ARM64 program's function that native code called by its own address runs as native code does, without a TEB. The
     // first stub that it calls can't find its way then, and goes it from here, see _mast_arm_entry.

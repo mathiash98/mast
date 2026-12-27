@@ -300,11 +300,12 @@ pub fn frame_handler<S: Sys>(s: &S, record: u64, frame: u64, context: u64, dc: u
     let data = s.r64(dc + D_DATA)?;
     let Some(f) = info(s, base, base + s.r32(data)?)? else { return Ok(1); };
     // Where a call returns to may have the next state already.
-    let back = if s.arm() && s.r32(dc + 0x4C)? & 0xFF != 0 { 4 } else { 0 };
+    let native = crate::ec::native(s, s.r64(dc + D_PC)?);
+    let back = if native && s.r32(dc + 0x4C)? & 0xFF != 0 { 4 } else { 0 };
     let pc = s.r64(dc + D_PC)?.wrapping_sub(base + back);
     let begin = s.r32(s.r64(dc + D_ENTRY)?)?;
     let funclet = owner(s, &f, begin)?;
-    let parent = match funclet { Some(_) if s.arm() => crate::arm::second(s, frame)?, Some((_, h)) => s.r64((frame as i64 + signed(s.r32(h + 16)?)) as u64)?, None => frame };
+    let parent = match funclet { Some(_) if native => crate::arm::second(s, frame)?, Some((_, h)) => s.r64((frame as i64 + signed(s.r32(h + 16)?)) as u64)?, None => frame };
     let state = match active_state(s, frame) { Some(v) => v, None => ip_state(s, &f, pc)? };
     let flags = s.r32(record + R_FLAGS)?;
     let code = s.r32(record)?;
@@ -390,7 +391,7 @@ pub fn MastCallCatch<S: Sys>(s: &S, record: u64) -> Answer {
     poke(mine + 0x1A8, 0);
     let uncaught = peek32(mine + crate::crt::UNCAUGHT);
     if uncaught > 0 { poke32(mine + crate::crt::UNCAUGHT, uncaught - 1); }
-    let next = s.call(funclet, &[parent, parent])?;
+    let next = crate::ec::call_part(s, funclet, &[parent, parent])?;
     poke(mine + 0x1A0, before);
     poke(mine + 0x1A8, before_context);
     // Its entry is the last, unless the catch block ended others.

@@ -1,0 +1,389 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! ARM64EC: ARM64 code in programs and DLLs for x86-64, which the Mac's processor runs as it is beside code that is translated, from
+//! Microsoft's "Overview of ARM64EC ABI conventions" and "Understanding Arm64EC ABI and assembly code", and from LLVM's description of
+//! the metadata in such a file. host/ec.s has how the two kinds of code meet.
+//!
+//! Everywhere else such a process is that of an x86-64 program: its registers, its CONTEXT and what the API's functions get are
+//! x86-64's. Here is what differs: what a file's metadata says, the frames of ARM64 functions, and the pages of their code, which `vm`
+//! has the maps of.
+
+use crate::arm;
+use crate::effects::*;
+use crate::exception;
+use crate::module;
+use crate::own::{SCRATCH, copy, fill, scratch};
+use crate::pe::{Headers, Image};
+use crate::state::*;
+use crate::status::*;
+use crate::vm;
+
+// How such code goes on, as host/ec.h has them.
+const BOUNDARY: u64 = 0;
+const WHOLE: u64 = 2;
+const PART: u64 = 4;
+/// ARM and what host/arm.h calls ARM_MIXED.
+const MIXED: u64 = 2;
+
+// The metadata, whose fields are of 4 bytes, by their numbers.
+const LEAST_FIELDS: u64 = 20;
+const F_VERSION: u64 = 0;
+const F_CODE: u64 = 1; // and how many
+const F_SECOND_IAT: u64 = 11;
+const F_FUNCTIONS: u64 = 16; // and their size
+/// Which fields say where an address of a helper goes, and which one of `ec_helper`.
+const HELPERS: [(u64, u64); 7] = [(5, 0), (6, 1), (7, 2), (8, 3), (9, 3), (14, 4), (15, 5)];
+const JUMP: (u64, u64) = (18, 6);
+/// What a range of code is, in the lowest bits of where it starts.
+const EC_CODE: u64 = 1;
+const X64_CODE: u64 = 2;
+
+/// Why a file with such code can't be loaded here, or nothing.
+pub fn refusal<S: Sys>(s: &S) -> &'static [u8] {
+    if s.ec_helper(0) == 0 { return b" is an ARM64EC file, ARM64 code for x86-64 programs, which Mast's arm64 build runs and the one for Rosetta 2 can't"; }
+    if s.p(TAPED) != 0 { return b" is an ARM64EC file, ARM64 code for x86-64 programs, which can't be recorded"; }
+    b""
+}
+/// What is said of a file whose metadata can't be used.
+pub const DAMAGED: &[u8] = b" is an ARM64EC file whose description of its ARM64 code is damaged or of a kind that Mast doesn't know";
+/// Before the first image with such code gets it. Every thread meets it from now on.
+fn begin<S: Sys>(s: &S) -> bool {
+    if s.mixed() { return true; }
+    if refusal(s).len() != 0 || s.narrow() || s.arm() { return false; }
+    crate::process::clocks(s);
+    let maps = s.ec_start(vm::EC_MAPS);
+    if maps == 0 { return false; }
+    s.set_p(EC_MAP, maps);
+    vm::guard_all(s);
+    let Ok((at, size)) = vm::allocate(s, 0, 4096, vm::MEM_COMMIT | vm::MEM_RESERVE | vm::MEM_TOP_DOWN, 0x04, 0) else { return false; };
+    vm::mark_ec(s, at, size, true);
+    s.set_p(EC_THUNK, s.ec_thunk(at));
+    if !vm::image_pages(s, at, size, 0x20) { return false; }
+    s.set_t(ARM, MIXED);
+    let mut t = s.p(THREADS);
+    while t != 0 { poke(t + ARM, MIXED); t = peek(t + NEXT_THREAD); }
+    true
+}
+
+/// Where the metadata is in an image, and that it can be what it says. None if the image has none, and an error if it is damaged or of a
+/// kind that nobody described yet.
+fn metadata<S: Sys>(s: &S, i: Image) -> Result<Option<u64>, u64> {
+    let (at, _) = i.directory(s, 10);
+    if at == 0 { return Ok(None); }
+    // An older one ends before it.
+    let Ok(c) = i.at(s, at, 4) else { return Ok(None); };
+    if peek32(c) < 208 { return Ok(None); }
+    let Ok(c) = i.at(s, at, 208) else { return Ok(None); };
+    let place = peek(c + 200);
+    if place == 0 { return Ok(None); }
+    let m = i.at(s, place.wrapping_sub(i.base), 4 * LEAST_FIELDS)?;
+    let version = peek32(m + 4 * F_VERSION);
+    if version == 0 || version > 2 { return Err(INVALID_IMAGE_FORMAT); }
+    Ok(Some(m))
+}
+
+/// An image is where it will be, and all of it can still be written: its ARM64EC code gets known, and it gets the helpers' addresses.
+/// `h` is of a file for x86-64.
+pub fn prepare<S: Sys>(s: &S, base: u64, h: &Headers) -> Result<(), u64> {
+    let i = Image { base, size: h.size };
+    let Some(m) = metadata(s, i)? else { return Ok(()); };
+    let (code, count) = (peek32(m + 4 * F_CODE), peek32(m + 4 * F_CODE + 4));
+    let list = i.at(s, code, 8 * count)?;
+    // Everything is looked at before anything changes.
+    let mut last = 0u64;
+    let mut k = 0u64;
+    let mut before = X64_CODE;
+    while k < count {
+        let (start, size) = (peek32(list + 8 * k) & !3, peek32(list + 8 * k + 4));
+        let kind = peek32(list + 8 * k) & 3;
+        // ARM64 code that isn't for x86-64 programs is that of a file for both, whose other side this is not.
+        if kind != EC_CODE && kind != X64_CODE || start < last || start > i.size || size > i.size - start { return Err(INVALID_IMAGE_FORMAT); }
+        // A page is of one kind.
+        if kind != before && last != 0 && start & !0xFFF < last { return Err(INVALID_IMAGE_FORMAT); }
+        last = start + size;
+        before = kind;
+        k += 1;
+    }
+    for (field, _) in HELPERS.iter() { slot(s, i, m, *field)?; }
+    slot(s, i, m, JUMP.0)?;
+    if !begin(s) { return Err(INVALID_IMAGE_FORMAT); }
+    for (field, which) in HELPERS.iter() { let at = slot(s, i, m, *field)?; if at != 0 { poke(at, s.ec_helper(*which)); } }
+    let at = slot(s, i, m, JUMP.0)?;
+    if at != 0 { poke(at, s.ec_helper(JUMP.1)); }
+    k = 0;
+    while k < count {
+        let start = peek32(list + 8 * k);
+        if start & 3 == EC_CODE { vm::mark_ec(s, base + (start & !3), peek32(list + 8 * k + 4), true); }
+        k += 1;
+    }
+    Ok(())
+}
+/// Where the pointer goes that a field of the metadata has the place of, or 0.
+fn slot<S: Sys>(s: &S, i: Image, m: u64, field: u64) -> Result<u64, u64> {
+    let at = peek32(m + 4 * field);
+    if at == 0 { return Ok(0); }
+    if at & 7 != 0 { return Err(INVALID_IMAGE_FORMAT); }
+    i.at(s, at, 8)
+}
+/// Where an image has the entries of its ARM64EC functions, and their size, which its directory of those of x86-64 code doesn't have.
+pub fn functions<S: Sys>(s: &S, i: Image) -> (u64, u64) {
+    match metadata(s, i) { Ok(Some(m)) => (peek32(m + 4 * F_FUNCTIONS), peek32(m + 4 * F_FUNCTIONS + 4)), _ => (0, 0) }
+}
+/// How far the second table of imports is from the first, for ARM64EC code, which finds there a small function of the image's own that calls
+/// the one in the first table. 0 without one.
+pub fn second_table<S: Sys>(s: &S, i: Image) -> u64 {
+    let Ok(Some(m)) = metadata(s, i) else { return 0; };
+    let (second, first) = (peek32(m + 4 * F_SECOND_IAT), i.directory(s, 12).0);
+    if second == 0 || first == 0 { 0 } else { second.wrapping_sub(first) }
+}
+/// An import was found: what the second table has for it. What is no function is what the first has.
+pub fn bind<S: Sys>(s: &S, i: Image, place: u64, address: u64) -> Result<(), u64> {
+    let at = i.at(s, place & 0xFFFFFFFF, 8)?;
+    if peek(at) == 0 || !vm::executable(s, address) { vm::put(s, at, address); }
+    Ok(())
+}
+
+/// Whether the code at an address is ARM64 code, in a process of either kind.
+pub fn native<S: Sys>(s: &S, at: u64) -> bool { s.arm() || vm::is_ec(s, at) }
+
+// Calls.
+
+/// The program's run that `call_framed` made ready, and afterwards the thread stands where it did.
+pub fn run<S: Sys>(s: &S, rip: u64, rsp: u64) -> Answer {
+    let how = s.t(ARM_HOW);
+    // `arm::second` looks for it there.
+    if s.t(E_BEGINS) == PART { s.w64(s.t(RSP) + 16, s.t(RDX))?; }
+    s.set_t(ARM_HOW, s.t(E_BEGINS));
+    s.set_t(E_BEGINS, BOUNDARY);
+    s.run_guest();
+    s.set_t(RIP, rip);
+    s.set_t(RSP, rsp);
+    s.set_t(ARM_HOW, how);
+    Ok(s.t(RAX))
+}
+/// Calls what an entry of ARM64EC code names: a language's handler, or a part of a function. No x86-64 code does, so such a function has
+/// no thunk that would bring the call into ARM64's form.
+pub fn call_part<S: Sys>(s: &S, function: u64, arguments: &[u64]) -> Answer {
+    begins(s, function);
+    s.call(function, arguments)
+}
+/// The next function that `call_framed` runs may be such a part.
+pub fn begins<S: Sys>(s: &S, function: u64) { if vm::is_ec(s, function) { s.set_t(E_BEGINS, PART); } }
+
+// The frame that `Mac::call` makes has room there: a function that keeps nothing on the stack has where it returns to in a register.
+const F_LINK: u64 = 0xB0;
+pub fn leave_word<S: Sys>(s: &S, top: u64) { poke(top + F_LINK, s.t(X87)); }
+
+// CONTEXT, of x86-64 and of ARM64.
+
+const C_FLAGS: u64 = 0x30;
+/// Where the registers of x87 are in it, of which each is the partner of a register that x86-64 hasn't got.
+const C_X87: u64 = 0x120;
+const C_VECTORS: u64 = 0x1A0;
+/// CONTEXT_UNWOUND_TO_CALL.
+const TO_CALL: u64 = 0x20000000;
+/// ARM64's x0 to x30 as offsets in the records of a thread, from RAX on.
+const PARTNERS: [(u64, u64); 17] = [(0, RCX), (1, RDX), (2, R8), (3, R9), (4, R10), (5, 0x58), (8, RAX), (19, 0x60), (20, 0x68), (21, 0x70), (22, 0x78),
+    (25, RSI), (26, RDI), (27, RBX), (29, RBP), (31, RSP), (32, RIP)];
+/// Those in mm0 to mm7.
+const APART: [u64; 8] = [30, 6, 7, 9, 10, 11, 12, 15];
+
+/// The CONTEXT of ARM64 that says the same as one of x86-64. x31 and x32 stand for the stack pointer and the program counter there.
+fn to_arm(from: u64, to: u64) {
+    fill(to, 0, arm::C_SIZE);
+    poke32(to, 0x400007 | (peek32(from + C_FLAGS) & TO_CALL));
+    for (x, at) in PARTNERS.iter() { poke(to + arm::C_X + 8 * *x, peek(from + exception::C_RAX + *at)); }
+    for k in 0..8u64 { poke(to + arm::C_X + 8 * APART[k as usize], peek(from + C_X87 + 16 * k)); }
+    copy(to + arm::C_V, from + C_VECTORS, 256);
+}
+fn from_arm(from: u64, to: u64) {
+    poke32(to + C_FLAGS, (peek32(to + C_FLAGS) & !TO_CALL) | (peek32(from) & TO_CALL));
+    for (x, at) in PARTNERS.iter() { poke(to + exception::C_RAX + *at, peek(from + arm::C_X + 8 * *x)); }
+    for k in 0..8u64 { poke(to + C_X87 + 16 * k, peek(from + arm::C_X + 8 * APART[k as usize])); }
+    copy(to + C_VECTORS, from + arm::C_V, 256);
+}
+fn to_call(context: u64) -> bool { peek32(context + C_FLAGS) & TO_CALL != 0 }
+fn say_call(context: u64, on: bool) { poke32(context + C_FLAGS, (peek32(context + C_FLAGS) & !TO_CALL) | if on { TO_CALL } else { 0 }); }
+
+// Unwinding.
+
+/// Undoes one frame of an ARM64EC function, like `exception::unwind_noting`.
+pub fn unwind<S: Sys>(s: &S, kind: u64, base: u64, pc: u64, entry: u64, context: u64, places: u64) -> Result<(u64, u64, u64), Fault> {
+    let mark = s.t(SCRATCH);
+    let (c, theirs) = (scratch(s, arm::C_SIZE), scratch(s, 512));
+    to_arm(context, c);
+    fill(theirs, 0, 512);
+    let r = arm::unwind(s, kind, base, pc, entry, c, if places != 0 { theirs } else { 0 });
+    if r.is_ok() {
+        from_arm(c, context);
+        // It came to a thunk's caller, which no call of ARM64 code leads to.
+        if !vm::is_ec(s, exception::pc_of(s, context)) { say_call(context, false); }
+        if places != 0 {
+            for (x, at) in PARTNERS.iter() { if *x < 31 { note(places, *at / 8, peek(theirs + 8 * *x)); } }
+            for v in 0..16u64 { note(places, 16 + v, peek(theirs + 8 * (32 + v))); }
+        }
+    }
+    s.set_t(SCRATCH, mark);
+    r
+}
+fn note(places: u64, register: u64, at: u64) { if at != 0 { exception::note(places, register, at); } }
+
+/// One step from a context to its caller's in a process with such code, like `exception::step`.
+pub fn step<S: Sys>(s: &S, kind: u64, context: u64) -> Result<(u64, u64, u64, u64, u64), Fault> {
+    let (pc, sp) = (exception::pc_of(s, context), exception::sp_of(s, context));
+    if !vm::is_ec(s, pc) {
+        let r = exception::step_translated(s, kind, context)?;
+        let next = exception::pc_of(s, context);
+        // Where Mast called something the program stood at an instruction, and everywhere else it waits for a call to return.
+        let mut called = vm::is_ec(s, next);
+        if pc == s.p(CALL_RETURN) { called = false; if vm::is_ec(s, next) { poke(context + C_X87, s.r64(sp + F_LINK)?); } }
+        if pc == s.p(CONSOLIDATE_RETURN) { let target = s.span(sp + 0xC0, exception::CONTEXT_SIZE, READ)?; called = to_call(target); poke(context + C_X87, peek(target + C_X87)); }
+        say_call(context, called);
+        return Ok(r);
+    }
+    if pc == s.p(EC_THUNK) {
+        // The registers of ours are x29's pair, and the frame has nothing else.
+        let frame = peek(context + exception::C_RAX + RBP);
+        poke(context + exception::C_RAX + RBP, s.r64(frame)?);
+        poke(context + exception::C_RAX + RSP, frame + 16);
+        exception::set_pc(s, context, s.r64(frame + 8)?);
+        return Ok((0, 0, 1, 0, 0));
+    }
+    let at = if to_call(context) { pc - 4 } else { pc };
+    let r = match exception::function_entry(s, at) {
+        Some((entry, base)) => { let (handler, data, frame) = unwind(s, kind, base, pc, entry, context, 0)?; (handler, data, frame, entry, base) }
+        None => {
+            // A leaf, whose return address is still in its register.
+            exception::set_pc(s, context, peek(context + C_X87));
+            (0, 0, 1, 0, 0)
+        }
+    };
+    let on = vm::is_ec(s, exception::pc_of(s, context));
+    say_call(context, on);
+    // The thunk of a call from x86-64 code ends where the frame of its caller is, and nobody can mean it.
+    Ok(if r.0 == 0 && !on { (0, 0, 1, r.3, r.4) } else { r })
+}
+/// Whether a step from `pc` and `before` led to no frame further up. An ARM64 function may need no stack.
+pub fn no_further<S: Sys>(s: &S, context: u64, pc: u64, before: u64) -> bool {
+    let (next, sp) = (exception::pc_of(s, context), exception::sp_of(s, context));
+    if vm::is_ec(s, pc) || vm::is_ec(s, next) { sp < before || sp == before && next == pc } else { sp <= before }
+}
+
+/// The caller of one of Mast's functions, whose return address was taken off the stack. ARM64EC code calls them by a thunk, which is
+/// gone by the time that anyone comes back to the CONTEXT that RtlCaptureContext gave, or to what setjmp kept: they are its caller's.
+pub fn behind_thunk<S: Sys>(s: &S, context: u64) -> Result<(), Fault> {
+    let pc = exception::pc_of(s, context);
+    if !vm::is_ec(s, pc) { return Ok(()); }
+    say_call(context, true);
+    // `blr x16`, by which a thunk calls.
+    if s.r32(pc - 4)? == 0xD63F0200 { step(s, 0, context)?; }
+    Ok(())
+}
+/// The same as records of a thread: rax to r15, the place, and xmm0 to xmm15 are where a thread has them.
+pub fn caller<S: Sys>(s: &S) -> Answer {
+    let c = crate::rtl::caller(s)?;
+    behind_thunk(s, c)?;
+    let t = scratch(s, VECTORS + 256);
+    copy(t, c + exception::C_RAX, 128);
+    poke(t + RIP, exception::pc_of(s, c));
+    copy(t + VECTORS, c + C_VECTORS, 256);
+    Ok(t)
+}
+/// The program goes on with what is in its records, by a jump of longjmp's, and gets this value there.
+pub fn goes_to<S: Sys>(s: &S, value: u64) {
+    if !s.mixed() { return; }
+    s.set_t(ARM_HOW, WHOLE);
+    if vm::is_ec(s, s.t(RIP)) { s.set_t(RCX, value); }
+}
+
+/// For a handler of an ARM64EC function: the registers that the frame keeps, as `exception::keep_frame` has them.
+pub fn keep_frame<S: Sys>(s: &S, walk: u64, own: u64) -> u64 {
+    if !vm::is_ec(s, exception::pc_of(s, walk)) { return 0; }
+    keep_of(s, walk, own + 0x60);
+    poke(own + 0x50, own + 0x60);
+    if to_call(walk) { 1 } else { 0 }
+}
+fn keep_of<S: Sys>(s: &S, context: u64, to: u64) {
+    let mark = s.t(SCRATCH);
+    let c = scratch(s, arm::C_SIZE);
+    to_arm(context, c);
+    arm::keep_of(c, to);
+    s.set_t(SCRATCH, mark);
+}
+/// The registers that ARM64EC code keeps, in the order of `arm::keep_of`, of which x23, x24 and x28 are none.
+const KEPT: [u64; 11] = [0x60, 0x68, 0x70, 0x78, 0, 0, RSI, RDI, RBX, 0, RBP];
+/// Changes the thread's for those at `at`, like `arm::swap`.
+pub fn swap<S: Sys>(s: &S, at: u64) {
+    for i in 0..19u64 {
+        let field = if i < 11 { KEPT[i as usize] } else { VECTORS + 16 * (i - 3) };
+        if field == 0 { continue; }
+        let v = s.t(field);
+        s.set_t(field, peek(at + 8 * i));
+        poke(at + 8 * i, v);
+    }
+}
+/// The thread gets the registers that the function of a CONTEXT keeps, for a part of it.
+pub fn take_kept<S: Sys>(s: &S, context: u64) {
+    if !vm::is_ec(s, exception::pc_of(s, context)) { return; }
+    let own = scratch(s, arm::KEPT);
+    keep_of(s, context, own);
+    swap(s, own);
+}
+
+// What stops it.
+
+/// Whether the instruction may be tried once more after this address stopped it, which it isn't for ever.
+fn again<S: Sys>(s: &S, at: u64) -> bool {
+    let same = s.t(E_LAST) == s.t(RIP) && s.t(E_LAST + 8) == at;
+    s.set_t(E_LAST, s.t(RIP));
+    s.set_t(E_LAST + 8, at);
+    let tries = if same { s.t(E_LAST + 16) + 1 } else { 0 };
+    s.set_t(E_LAST + 16, tries);
+    tries < 1000
+}
+/// An access that the processor refused: `kind` is 0 for reading, 1 for writing, and 8 for running.
+fn refused<S: Sys>(s: &S, at: u64, kind: u64) {
+    let more = again(s, at);
+    let value = vm::page(s.t(PAGES), at);
+    if more && value & vm::GUARD == 0 {
+        if kind == 8 && vm::run_ec(s, at) { return; }
+        if kind == 1 && vm::open_ec(s, at) { return; }
+        // Another thread changed the page's rights meanwhile, or the Mac has others for it than the table.
+        if kind < 2 && value & (kind + 1) != 0 { if s.t(E_LAST + 16) != 0 { s.guard(at & !0xFFF, 4096, value); } return; }
+    }
+    exception::access(s, at, kind)
+}
+/// What stopped the program in such code, see host/ec.c. False if it is what stops translated code.
+pub fn stopped<S: Sys>(s: &S, stop: u64) -> bool {
+    if !s.mixed() { return false; }
+    let pc = s.t(RIP);
+    // Translated code came here before this thread knew that there is any.
+    if stop == 3 && s.t(FAULT_KIND) == 8 && s.t(FAULT_AT) == pc && vm::is_ec(s, pc) && s.t(ARM_HOW) == BOUNDARY && vm::executable(s, pc) { return true; }
+    let (at, kind) = (s.t(FAULT_AT), s.t(FAULT_KIND));
+    // Or it reads a page of such code that another thread is just making one that can run.
+    if s.t(ARM_HOW) == BOUNDARY { return stop == 3 && kind == 0 && vm::is_ec(s, at) && again(s, at) && vm::page(s.t(PAGES), at) & (READ | vm::GUARD) == READ; }
+    match stop {
+        // The same with an instruction, which was still 0.
+        4 if again(s, pc) && match s.r32(pc) { Ok(v) => v >> 16 != 0, Err(_) => false } && s.t(E_WHAT) >> 26 == 0 => return true,
+        3 => { refused(s, at, kind); return true; }
+        4 => exception::raise(s, ILLEGAL_INSTRUCTION, 0, &[]),
+        8 => exception::raise(s, SINGLE_STEP, 0, &[]),
+        // DATATYPE_MISALIGNMENT.
+        15 => exception::raise(s, 0x80000002, 0, &[]),
+        16 => {}
+        _ => return false,
+    }
+    // `brk`: what it means is in the instruction, as for an ARM64 program.
+    match s.t(E_WHAT) & 0xFFFF {
+        0xF000 => exception::raise(s, BREAKPOINT, 0, &[0]),
+        0xF001 => exception::raise(s, ASSERTION_FAILURE, 0, &[]),
+        0xF002 => { s.set_t(RIP, pc + 4); true }
+        // __fastfail, with its code in x0.
+        0xF003 => exception::fail_fast(s, pc, s.t(RCX)),
+        0xF004 => exception::raise(s, INTEGER_DIVIDE_BY_ZERO, 0, &[]),
+        _ => exception::raise(s, ILLEGAL_INSTRUCTION, 0, &[]),
+    }
+}
+/// Whether the image that has an address is one with such code.
+pub fn has_code<S: Sys>(s: &S, i: Image) -> bool { s.mixed() && match metadata(s, i) { Ok(Some(_)) => true, _ => false } }

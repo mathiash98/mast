@@ -92,7 +92,7 @@ pub fn find<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> {
         let end = peek(t + 32);
         if peek(t + CALLBACK) != 0 {
             if address >= base && address < end { return asked(s, t, address); }
-        } else if s.arm() && offset >> 32 == 0 && (end == 0 || address < end) {
+        } else if crate::ec::native(s, address) && offset >> 32 == 0 && (end == 0 || address < end) {
             if let Ok(p) = s.span(peek(t + 8), 8 * peek(t + 16), READ) {
                 if let Some(e) = crate::arm::entry_in(s, p, peek(t + 16), base, offset) { return Some((e, base)); }
             }
@@ -126,8 +126,8 @@ fn asked<S: Sys>(s: &S, t: u64, address: u64) -> Option<(u64, u64)> {
     let entry = s.call(peek(t + CALLBACK), &[address, peek(t + CONTEXT)]);
     if listed(s, t) && peek(t + ASKED_BY) == s.t(THREAD_ID) { poke(t + ASKED_BY, 0); }
     let Ok(entry) = entry else { return None; };
-    let p = if entry == 0 { return None; } else { s.span(entry, if s.arm() { 8 } else { 12 }, READ).ok()? };
+    let p = if entry == 0 { return None; } else { s.span(entry, if crate::ec::native(s, address) { 8 } else { 12 }, READ).ok()? };
     let offset = address - base;
-    if offset < peek32(p) || (!s.arm() && offset >= peek32(p + 4)) { return None; }
+    if offset < peek32(p) || (!crate::ec::native(s, address) && offset >= peek32(p + 4)) { return None; }
     Some((p, base))
 }

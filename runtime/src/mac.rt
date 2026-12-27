@@ -22,7 +22,7 @@ impl GuestMem for Mac {
             // Memory of a bridge's that wasn't used yet, or the stack's next page: it is made known here, as the
             // function that asks may be half done and can't be begun again.
             let Fault::Access(where_at, kind) = f else { return Err(f); };
-            if !crate::bridge::reached(self, where_at, kind) && !vm::grow(self, where_at) { return Err(f); }
+            if !crate::bridge::reached(self, where_at, kind) && !vm::grow(self, where_at) && !(kind == 1 && vm::open_ec(self, where_at)) { return Err(f); }
         }
         // Mast writes the guest's code itself: what was translated of it goes.
         if need & WRITE != 0 && vm::has_code(self.t(PAGES), at, size) { self.forget_code(at, size); }
@@ -66,12 +66,19 @@ impl Vm for Mac {
     fn rights(&self, at: u64, size: u64, value: u64) -> bool { !self.arm() && host::x86_rights(self.thread, at, size, value) != 0 }
     fn guard(&self, at: u64, size: u64, value: u64) {
         // Translated code looks at a table of its own first.
-        if !self.arm() { host::x86_plain(self.thread, at, size); return; }
+        if !self.arm() { host::x86_plain(self.thread, at, size); }
+        // The Mac's own rights are for code that nothing translates.
+        if !self.arm() && !self.mixed() { return; }
         // PROT_READ and PROT_WRITE. What may run is made to when it does.
         let allowed = if value & vm::COMMITTED_PAGE == 0 || value & vm::GUARD != 0 || value & (READ | vm::EXECUTE) == 0 { 0 } else if value & WRITE != 0 { READ_WRITE } else { 1 };
         host::mprotect(at, size, allowed);
     }
     fn make_code(&self, at: u64, size: u64) -> bool { host::mast_arm_code(at, size) != 0 }
+    fn ec_start(&self, maps: u64) -> u64 { host::mast_ec_start(maps) }
+    fn ec_helper(&self, which: u64) -> u64 { host::mast_ec_helper(which) }
+    fn ec_thunk(&self, at: u64) -> u64 { host::mast_ec_put_thunk(at) }
+    fn ec_code(&self, at: u64, size: u64) -> bool { host::mast_ec_code(at, size) != 0 }
+    fn ec_data(&self, at: u64, size: u64) -> bool { host::mast_ec_data(at, size) != 0 }
     fn show_clocks(&self) { host::mast_arm_clocks(vm::SHARED, self.p(ARM_SHARED)); }
     fn one_apart(&self, at: u64) -> u64 { host::mast_arm_apart(self.thread + A_APART, at) }
     fn code_made(&self) -> u64 { host::x86_cache(9) }
@@ -404,6 +411,7 @@ impl Guest for Mac {
         poke(top + 0x98, rsp);
         poke(top + 0xA0, 0x2B);
         poke(top + 0xA8, 0);
+        if self.mixed() { crate::ec::leave_word(self, top); }
         self.call_framed(function, arguments, self.p(CALL_RETURN), top)
     }
     fn call_framed(&self, function: u64, arguments: &[u64], stub: u64, top: u64) -> Answer {
@@ -422,6 +430,7 @@ impl Guest for Mac {
         self.set_t(RSP, frame);
         self.set_t(RIP, function);
         if self.arm() { return crate::arm::run(self, top); }
+        if self.mixed() { return crate::ec::run(self, rip, rsp); }
         host::run_guest(self.thread);
         self.set_t(RIP, rip);
         self.set_t(RSP, rsp);

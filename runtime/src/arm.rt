@@ -21,12 +21,12 @@ pub const C_PC: u64 = 0x108;
 pub const C_SP: u64 = 0x100;
 const C_FLAGS: u64 = 0x00;
 const C_CPSR: u64 = 0x04;
-const C_X: u64 = 0x08;
+pub const C_X: u64 = 0x08;
 const C_LR: u64 = C_X + 8 * 30;
-const C_V: u64 = 0x110;
+pub const C_V: u64 = 0x110;
 const C_FPCR: u64 = 0x310;
 const C_FPSR: u64 = 0x314;
-const C_SIZE: u64 = 0x390;
+pub const C_SIZE: u64 = 0x390;
 const FULL: u64 = 0x400007;
 /// CONTEXT_UNWOUND_TO_CALL: the program counter is where a call returns to, and not what runs.
 const TO_CALL: u64 = 0x20000000;
@@ -197,9 +197,17 @@ pub fn swap<S: Sys>(s: &S, at: u64) {
     while i < 19 { let v = s.t(kept(i)); s.set_t(kept(i), peek(at + 8 * i)); poke(at + 8 * i, v); i += 1; }
 }
 /// The second argument of a function that Mast called, by its frame: for a catch block it is the frame of the function that it is of.
-pub fn second<S: Sys>(s: &S, frame: u64) -> Answer { s.r64(frame - 64 + F_SECOND) }
+pub fn second<S: Sys>(s: &S, frame: u64) -> Answer { s.r64(if s.arm() { frame - 64 + F_SECOND } else { frame + 8 }) }
 /// Calls a funclet of the function whose DISPATCHER_CONTEXT this is.
 pub fn call_part<S: Sys>(s: &S, function: u64, arguments: &[u64], own: u64) -> Answer {
+    if own != 0 && s.mixed() && crate::ec::native(s, s.r64(own)?) {
+        let mine = scratch(s, KEPT);
+        copy(mine, s.span(s.r64(own + 0x50)?, KEPT, READ)?, KEPT);
+        crate::ec::swap(s, mine);
+        let r = crate::ec::call_part(s, function, arguments);
+        crate::ec::swap(s, mine);
+        return r;
+    }
     if !s.arm() || own == 0 { return s.call(function, arguments); }
     let from = s.r64(own + 0x50)?;
     if from == 0 { return s.call(function, arguments); }

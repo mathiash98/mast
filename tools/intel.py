@@ -19,8 +19,8 @@ CHANGES = [
     ('runtime/src/vm.rt', '(0x7FF000000000, 0x7FF7FE000000)', '(0x7FF600000000, 0x7FF700000000)'),
     ('runtime/src/vm.rt', 'const LIBRARIES_END: u64 = 0x7FF7DE000000;', 'const LIBRARIES_END: u64 = 0x7FF6E0000000;'),
     # Memory has the protection that the program gave it.
-    ('runtime/src/vm.rt', 'if !s.arm() || may & WRITE != 0 { poke(at, value); return; }', 'if may & WRITE != 0 { poke(at, value); return; }'),
-    ('runtime/src/mac.rt', '        // Translated code looks at a table of its own first.\n        if !self.arm() { host::x86_plain(self.thread, at, size); return; }\n        // PROT_READ and PROT_WRITE. What may run is made to when it does.\n', '        // PROT_READ, PROT_WRITE and PROT_EXEC.\n'),
+    ('runtime/src/vm.rt', 'if !s.arm() && !s.mixed() || may & WRITE != 0 { poke(at, value); return; }', 'if may & WRITE != 0 { poke(at, value); return; }'),
+    ('runtime/src/mac.rt', '        // Translated code looks at a table of its own first.\n        if !self.arm() { host::x86_plain(self.thread, at, size); }\n        // The Mac\'s own rights are for code that nothing translates.\n        if !self.arm() && !self.mixed() { return; }\n        // PROT_READ and PROT_WRITE. What may run is made to when it does.\n', '        // PROT_READ, PROT_WRITE and PROT_EXEC.\n'),
     ('runtime/src/mac.rt', 'else if value & WRITE != 0 { READ_WRITE } else { 1 };', 'else { 1 | if value & WRITE != 0 { 2 } else { 0 } | if value & vm::EXECUTE != 0 { 4 } else { 0 } };'),
     # A bridge writes its stubs without asking.
     ('runtime/src/bridge.rt', 'if s.arm() { 0x40 } else { 0x20 }', '0x40'),
@@ -37,7 +37,7 @@ CHANGES = [
     ('runtime/src/start.rt', 'if !s.arm() && crate::translations::use_cached(s) {', 'if false {'),
     # The stubs find the thread's records in its TEB.
     ('runtime/src/process.rt', '    poke(t + TEB, teb);\n', '    poke(t + TEB, teb);\n    poke(teb + 0x18F8, t);\n'),
-    ('runtime/src/threads.rt', 'if s.arm() && peek(t + IN_GUEST) == 1 { s.stop_now(t); }', 'if peek(t + IN_GUEST) == 1 { s.stop_now(t); }'),
+    ('runtime/src/threads.rt', 'if (s.arm() || s.mixed()) && peek(t + IN_GUEST) == 1 { s.stop_now(t); }', 'if peek(t + IN_GUEST) == 1 { s.stop_now(t); }'),
     # All of a stack is there from the start, as with a program whose header asks for that. Rosetta makes one step of a function's first
     # pushes, and ends the process if a guard page stops it in the middle: "unexpectedly need to EmulateForward".
     ('runtime/src/process.rt', 'let first = least(round_up(most(commit, 0x4000), 4096) + 2 * 4096, size - 0x3000);', 'let _ = commit;\n    let first = size - 0x3000;'),
@@ -51,7 +51,7 @@ CHANGES = [
     ('runtime/src/mac.rt', '        let frame = top.wrapping_sub(8);\n        poke(frame, stub);\n', '        let rcx = self.t(RCX);\n        let frame = top.wrapping_sub(8);\n        poke(frame, stub);\n'),
     ('runtime/src/mac.rt', '        host::run_guest(self.thread);\n        self.set_t(RIP, rip);\n', '        host::run_guest(self.thread);\n        self.set_t(RCX, rcx);\n        self.set_t(RIP, rip);\n'),
     # What a CONTEXT gives is all of the registers.
-    ('runtime/src/exception.rt', '    let flags = peek32(from + C_FLAGS);\n    if flags & 1 != 0 {\n        poke(t + RIP,', '    let flags = peek32(from + C_FLAGS);\n    poke(t + ARM_HOW, 2);\n    if flags & 1 != 0 {\n        poke(t + RIP,'),
+    ('runtime/src/exception.rt', '    let flags = peek32(from + C_FLAGS);\n    if flags & 1 != 0 {\n        // In', '    let flags = peek32(from + C_FLAGS);\n    poke(t + ARM_HOW, 2);\n    if flags & 1 != 0 {\n        // In'),
     ('runtime/src/exception.rt', '        3 => access(s, s.t(FAULT_AT), s.t(FAULT_KIND)),\n', '        3 => unlike(s, s.t(FAULT_AT), s.t(FAULT_KIND)),\n'),
     ('runtime/src/exception.rt', '/// An access that a page refused, in the guest\'s code or in a function of the API that got its address.\n', '''/// An access that the processor refused: `kind` is 0 for reading, 1 for writing, and 8 for running. The table of pages may allow it:
 /// another thread changed it meanwhile, or the Mac has other rights for the page. Then the instruction runs again.

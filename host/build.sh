@@ -21,7 +21,7 @@ compile() { clang -target arm64-apple-macos27.0 ${MAST_VERSION:+"-DMAST_VERSION_
 
 rm -rf build/host "$framework"
 mkdir -p build/host "$app/Contents/MacOS" "$version"/{Libraries,Headers,Resources,Helpers}
-for part in dispatch arm shims entry threads launch keychain native narrow; do compile -I . -x assembler-with-cpp -c "host/$part.s" -o "build/host/$part.o"; done
+for part in dispatch arm ec shims entry threads launch keychain native narrow; do compile -I . -x assembler-with-cpp -c "host/$part.s" -o "build/host/$part.o"; done
 compile -I . -x assembler-with-cpp -c build/thunks.s -o build/host/thunks.o
 # The readers in Blood: a library with nothing to be seen from outside.
 bash readers/build.sh
@@ -58,6 +58,7 @@ compile -Wall -Werror -O2 -I . -c host/logs.c -o build/host/logs.o
 compile -Wall -Werror -O2 -c host/leftovers.c -o build/host/leftovers.o
 compile -Wall -Werror -O2 -c host/home.c -o build/host/home.o
 compile -Wall -Werror -O2 -I . -c host/arm.c -o build/host/arm-signals.o
+compile -Wall -Werror -O2 -I . -c host/ec.c -o build/host/ec-signals.o
 compile -Wall -Werror -O2 -I . -c host/bridge.c -o build/host/bridge.o
 compile -Wall -Werror -O2 -I . -c host/bridge-narrow.c -o build/host/bridge-narrow.o
 compile -Wall -Werror -O2 -I . -c host/bridge-structures.c -o build/host/bridge-structures.o

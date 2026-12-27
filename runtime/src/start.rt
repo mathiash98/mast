@@ -263,7 +263,7 @@ fn run(s: &Mac, path: Wide, program: u64, work: bool, arguments: u64, count: u64
         s.set_p(ARM_ENTRY, host::mast_arm_start());
     } }
     let Ok((h, _)) = read else { give_up(s, b"this is no Windows program: ", program, b"", INVALID_IMAGE_FORMAT) };
-    if mixed { give_up(s, b"this program is an ARM64EC one, ARM64 code for x86-64 programs, which Mast doesn't run yet: ", program, b"", INVALID_IMAGE_FORMAT); }
+    if mixed && crate::ec::refusal(s).len() != 0 { give_up(s, b"this program can't be run: ", program, crate::ec::refusal(s), INVALID_IMAGE_FORMAT); }
     if h.library { give_up(s, b"this is a DLL, and not a program: ", program, b"", INVALID_IMAGE_FORMAT); }
     if narrow { crate::narrow_process::begin(s, if h.large { 0xFFFF0000 } else { 0x7FFE0000 }); }
     if s.arm() {

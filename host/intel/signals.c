@@ -468,6 +468,12 @@ uint64_t mast_arm_start(void) {
 uint64_t mast_arm_stop(uint64_t thread) { return (uint64_t)pthread_kill((pthread_t)thread, SIGEMT); }
 uint64_t mast_arm_code(uint64_t at, uint64_t size) { (void)at; (void)size; return 0; }
 uint64_t mast_arm_apart(uint64_t own, uint64_t at) { (void)own; (void)at; return 0; }
+// ARM64EC code can't run in an x86 process.
+uint64_t mast_ec_start(uint64_t maps) { (void)maps; return 0; }
+uint64_t mast_ec_helper(uint64_t which) { (void)which; return 0; }
+uint64_t mast_ec_put_thunk(uint64_t at) { (void)at; return 0; }
+uint64_t mast_ec_code(uint64_t at, uint64_t size) { (void)at; (void)size; return 0; }
+uint64_t mast_ec_data(uint64_t at, uint64_t size) { (void)at; (void)size; return 0; }
 
 // Another view of a page, which can be written to whatever the program may do with its own.
 uint64_t mast_arm_view(uint64_t at) {
