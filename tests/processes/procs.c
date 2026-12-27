@@ -718,6 +718,110 @@ static void shell(void) {
     CHECK(popened("nosuch_program_here", got, sizeof got) == 9009);
 }
 
+// What a command line of cmd's writes, without returns, and its code; one that doesn't end in time gives 0xDEAD.
+static char said_in[MAX_PATH + 10];
+static DWORD by_cmd(const char *command, char *to, int room) {
+    char line[600];
+    SECURITY_ATTRIBUTES both = {sizeof both, NULL, TRUE};
+    STARTUPINFOA si = {sizeof si};
+    PROCESS_INFORMATION pi;
+    DWORD code = 0xDEAD, n = 0;
+    snprintf(line, sizeof line, "cmd /c \"%s\"", command);
+    HANDLE f = CreateFileA(said_in, GENERIC_READ | GENERIC_WRITE, 7, &both, CREATE_ALWAYS, 0, NULL);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = NULL;
+    si.hStdOutput = si.hStdError = f;
+    if (CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        if (WaitForSingleObject(pi.hProcess, 30000)) TerminateProcess(pi.hProcess, 1); else GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    SetFilePointer(f, 0, NULL, FILE_BEGIN);
+    ReadFile(f, to, room - 1, &n, NULL);
+    CloseHandle(f);
+    DeleteFileA(said_in);
+    int k = 0;
+    for (DWORD i = 0; i < n; i++) if (to[i] != '\r') to[k++] = to[i];
+    to[k] = 0;
+    return code;
+}
+static BOOL batch_file(const char *name, const char *text) {
+    FILE *f = fopen(name, "wb");
+    if (!f) return FALSE;
+    fputs(text, f);
+    return !fclose(f);
+}
+static BOOL says(const char *command, DWORD code, const char *text) {
+    static char got[8192];
+    DWORD c = by_cmd(command, got, sizeof got);
+    if (c == code && !strcmp(got, text)) return TRUE;
+    printf("  %s: code %lu and not %lu, it said:\n%s", command, c, code, got);
+    return FALSE;
+}
+// cmd's rules for lines, blocks, loops and patterns.
+static void batches(void) {
+    char here[MAX_PATH], line[200];
+    GetCurrentDirectoryA(MAX_PATH, here);
+    snprintf(said_in, sizeof said_in, "%s\\said.out", here);
+    CreateDirectoryA("batches", NULL);
+    CHECK(SetCurrentDirectoryA("batches"));
+    // The code of a program after `if` and in a loop is the command's.
+    const int codes[] = {0, 1, 4, 5, 8, 3010};
+    for (int i = 0; i < 6; i++) {
+        snprintf(line, sizeof line, "if 1==1 cmd /c exit %d", codes[i]);
+        CHECK(says(line, codes[i], ""));
+        snprintf(line, sizeof line, "if 1==2 (echo no) else (cmd /c exit %d)", codes[i]);
+        CHECK(says(line, codes[i], ""));
+        snprintf(line, sizeof line, "for %%i in (1) do cmd /c exit %d", codes[i]);
+        CHECK(says(line, codes[i], ""));
+    }
+    CHECK(says("(cmd /c exit 3) || echo failed", 3, "failed\n"));
+    // The rest of a line belongs to its `if` or `for`, and a remark has no commands.
+    CHECK(batch_file("a.bat", "@echo off\r\nif 1==2 echo no & echo no\r\nif 1==2 exit /b 7 & exit /b 8\r\nif 1==1 echo yes & echo too\r\n"
+          "for %%i in (1 2) do echo x%%i & echo y%%i\r\nrem a remark (& echo no\r\n:: another (\r\necho a ^\r\nb\r\necho (c\r\necho end\r\nexit /b 3\r\n"));
+    CHECK(says("a.bat", 3, "yes \ntoo\nx1 \ny1\nx2 \ny2\na b\n(c\nend\n"));
+    // goto leaves a loop, and a variable is read late in a block.
+    CHECK(batch_file("b.bat", "@echo off\r\nsetlocal enabledelayedexpansion\r\nfor %%i in (1 2 3) do (\r\n  set N=%%i\r\n  if !N!==2 goto found\r\n  echo at !N!\r\n)\r\n"
+          "echo no\r\n:found\r\necho found !N!\r\nset M=N\r\ncall echo %%%M%%%\r\ncall :sub && echo no\r\necho %errorlevel%\r\nb2.bat\r\necho no\r\n:sub\r\nexit /b 6\r\n"));
+    CHECK(batch_file("b2.bat", "@echo the other\r\n@exit /b 9\r\n"));
+    CHECK(says("b.bat", 9, "at 1\nfound 2\n2\n6\nthe other\n"));
+    CHECK(batch_file("c.bat", "@for /f %%a in ('b2.bat') do @echo inner %%a\r\n"));
+    CHECK(says("for /f \"tokens=2\" %a in ('c.bat') do @echo outer %a", 0, "outer the\n"));
+    // Patterns.
+    CreateDirectoryA("to", NULL);
+    CreateDirectoryA("to\\in", NULL);
+    CHECK(batch_file("one.tmp", "1") && batch_file("two.tmp", "2") && batch_file("three.txt", "3") && batch_file("to\\in\\four.tmp", "4"));
+    CHECK(says("for %f in (*.tmp none a*.bat) do @echo %f", 0, "one.tmp\ntwo.tmp\nnone\na.bat\n"));
+    CHECK(says("for /d %f in (t*) do @echo %f", 0, "to\n"));
+    CHECK(says("for /r to %f in (*.tmp) do @echo %~nxf", 0, "four.tmp\n"));
+    CHECK(says("if exist *.tmp (echo there) else echo no", 0, "there\n"));
+    CHECK(says("if exist *.none (echo no) else echo none", 0, "none\n"));
+    CHECK(says("dir /b *.tmp", 0, "one.tmp\ntwo.tmp\n"));
+    CHECK(says("dir /ad/b", 0, "to\n"));
+    CHECK(says("dir /b *.none", 1, "File Not Found\n"));
+    CHECK(says("copy *.tmp to", 0, "one.tmp\ntwo.tmp\n        2 file(s) copied.\n"));
+    CHECK(says("copy /b one.tmp+two.tmp both.txt", 0, "one.tmp\ntwo.tmp\n        1 file(s) copied.\n") && says("type both.txt", 0, "12"));
+    CHECK(says("ren to\\*.tmp *.old", 0, "") && says("dir /b to", 0, "in\none.old\ntwo.old\n"));
+    CHECK(says("move to\\*.old to\\in", 0, "") && says("dir /b to\\in", 0, "four.tmp\none.old\ntwo.old\n"));
+    CHECK(says("ren three.txt one.tmp", 1, "A duplicate file name exists, or the file\ncannot be found.\n"));
+    char asked[600];
+    CHECK(by_cmd("echo n| del *", asked, sizeof asked) == 0 && strstr(asked, "\\batches\\*, Are you sure (Y/N)? "));
+    CHECK(GetFileAttributesA("one.tmp") != INVALID_FILE_ATTRIBUTES);
+    CHECK(says("del /q *.tmp", 0, "") && says("dir /b", 0, "a.bat\nb.bat\nb2.bat\nboth.txt\nc.bat\nthree.txt\nto\n"));
+    CHECK(GetFileAttributesA("one.tmp") == INVALID_FILE_ATTRIBUTES && GetFileAttributesA("to\\in\\four.tmp") != INVALID_FILE_ATTRIBUTES);
+    CHECK(says("del /s /q to", 0, "") && says("dir /b to\\in", 0, ""));
+    // The start of a pipe writes more than a pipe holds.
+    FILE *f = fopen("big.txt", "wb");
+    for (int i = 0; i < 60000; i++) fprintf(f, "line %d of a text\r\n", i);
+    fclose(f);
+    CHECK(says("type big.txt | find \"line 59999\"", 0, "line 59999 of a text\n"));
+    CHECK(says("start /wait /d to cmd /c if exist in echo here", 0, "here\n"));
+    char stamp[100];
+    CHECK(by_cmd("echo %date%,%time%", stamp, sizeof stamp) == 0 && strchr(stamp, '/') && strchr(stamp, ':') && !strchr(stamp, '%'));
+    CHECK(SetCurrentDirectoryA(here));
+    CHECK(says("rd /s /q batches", 0, ""));
+}
+
 static void named_pipes(void) {
     const char *name = "\\\\.\\pipe\\Mast-Test-One";
     HANDLE server = CreateNamedPipeA(name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 4096, 4096, 0, NULL);
@@ -1195,7 +1299,7 @@ static struct { const char *name; void (*run)(void); } checks[] = {
     { "exit_codes", exit_codes }, { "pipes", pipes }, { "environments", environments }, { "folders", folders },
     { "arguments", arguments }, { "inherited", inherited }, { "modes", modes }, { "named_keys", named_keys }, { "handle_lists", handle_lists },
     { "termination", termination }, { "suspended", suspended }, { "temporary", temporary }, { "missing", missing }, { "many", many },
-    { "crt_spawn", crt_spawn }, { "shell", shell }, { "shell_names", shell_names },
+    { "crt_spawn", crt_spawn }, { "shell", shell }, { "batches", batches }, { "shell_names", shell_names },
     { "named_pipes", named_pipes }, { "pipe_overlapped", pipe_overlapped }, { "call_pipe", call_pipe }, { "sections", sections }, { "shared_objects", shared_objects }, { "places", places }, { "peers", peers }, { "file_ex", file_ex }, { "writes", writes }, { "registry_news", registry_news },
 };
 
