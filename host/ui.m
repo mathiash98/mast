@@ -33,6 +33,11 @@
 #include <pthread.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOBSD.h>
+#include <IOKit/storage/IOBlockStorageDriver.h>
+#include <mach/mach.h>
+#include <sys/mount.h>
 #include <stdatomic.h>
 
 extern void mast_runtime_lock(void);
@@ -44,7 +49,7 @@ enum {
     UI_PRESENT, UI_CURSOR, UI_SCREEN, UI_ACTIVATE, UI_ALERT, UI_PANEL, UI_CLIP_GET, UI_CLIP_SET, UI_CLIP_COUNT,
     UI_BEEP, UI_SNAPSHOT, UI_WINDOW_ORDER, UI_TICK, UI_CURSOR_IMAGE, UI_ATTENTION, UI_COLOR, UI_FONT, UI_OPEN, UI_TRASH, UI_IDENTITY, UI_BUNDLES, UI_ALPHA,
     UI_DRAG_EFFECT, UI_DRAG_START, UI_CURSOR_PLACE, UI_CURSOR_CLIP, UI_RAW, UI_WINDOW_STYLE, UI_FULL, UI_MODE, UI_AWAKE, UI_LOOK, UI_TRAY,
-    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS
+    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_COUNTS
 };
 // The events that go to mast_ui_event.
 enum {
@@ -2017,6 +2022,59 @@ void mast_ui_fit(uint64_t slot, double *scale, double *x, double *y) { *scale = 
 int mast_ui_is_full(uint64_t slot) { return slot && slot <= SLOTS && slots[slot - 1].used && slots[slot - 1].full_width != 0; }
 NSView *mast_ui_view_of(uint64_t slot) { return slot && slot <= SLOTS && slots[slot - 1].used ? slots[slot - 1].view : nil; }
 
+// What performance counters count, for runtime/src/pdh.rt. what 1: each processor's idle and whole time in ticks go to `to`, for `c` of them
+// at most, and how many there are is the answer. 2: how many ns the transfers of the disk took together that the open file `c` is on. 3: how
+// many bytes of memory the graphics card uses. 0 if that isn't known.
+static uint64_t counts(uint64_t what, uint64_t *to, uint64_t c) {
+    if (what == 1) {
+        natural_t n = 0;
+        processor_info_array_t info;
+        mach_msg_type_number_t words = 0;
+        mach_port_t host = mach_host_self();
+        kern_return_t r = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &n, &info, &words);
+        mach_port_deallocate(mach_task_self(), host);
+        if (r) return 0;
+        for (natural_t i = 0; i < n && i < c; i++) {
+            const unsigned int *t = ((processor_cpu_load_info_t)info)[i].cpu_ticks;
+            to[2 * i] = t[CPU_STATE_IDLE];
+            to[2 * i + 1] = (uint64_t)t[CPU_STATE_IDLE] + t[CPU_STATE_USER] + t[CPU_STATE_SYSTEM] + t[CPU_STATE_NICE];
+        }
+        vm_deallocate(mach_task_self(), (vm_address_t)info, words * sizeof(integer_t));
+        return n;
+    }
+    uint64_t found = 0;
+    if (what == 2) {
+        // A volume lies on others, down to the disk whose driver counts.
+        struct statfs f;
+        if (fstatfs((int)c, &f) || strncmp(f.f_mntfromname, "/dev/", 5)) return 0;
+        io_service_t volume = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, f.f_mntfromname + 5));
+        while (volume && !found) {
+            // APFS has statistics of its own by the same name, without times.
+            CFDictionaryRef d = IORegistryEntryCreateCFProperty(volume, CFSTR(kIOBlockStorageDriverStatisticsKey), NULL, 0);
+            if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+                NSNumber *reads = [(NSDictionary *)d objectForKey:@kIOBlockStorageDriverStatisticsTotalReadTimeKey], *writes = [(NSDictionary *)d objectForKey:@kIOBlockStorageDriverStatisticsTotalWriteTimeKey];
+                if (reads && writes) { *to = [reads unsignedLongLongValue] + [writes unsignedLongLongValue]; found = 1; }
+            }
+            if (d) CFRelease(d);
+            io_registry_entry_t below = 0;
+            if (found || IORegistryEntryGetParentEntry(volume, kIOServicePlane, &below)) below = 0;
+            IOObjectRelease(volume);
+            volume = below;
+        }
+    } else if (what == 3) {
+        io_service_t card = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
+        if (!card) return 0;
+        CFDictionaryRef d = IORegistryEntryCreateCFProperty(card, CFSTR("PerformanceStatistics"), NULL, 0);
+        IOObjectRelease(card);
+        if (d && CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+            NSNumber *used = [(NSDictionary *)d objectForKey:@"In use system memory"];
+            if (used) { *to = [used unsignedLongLongValue]; found = 1; }
+        }
+        if (d) CFRelease(d);
+    }
+    return found;
+}
+
 uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     switch (what) {
     case UI_START: {
@@ -2265,6 +2323,7 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         CFRelease(info);
         return r;
     }
+    case UI_COUNTS: return counts(a, (uint64_t *)b, c);
     case UI_AWAKE: {
         // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does.
         static id<NSObject> activity;

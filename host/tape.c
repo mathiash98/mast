@@ -1532,6 +1532,7 @@ u64 tape_ui(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     case 24: keep(a + 8, 32); keep(*(u64 *)P(a), 64); break;     // UI_FONT
     case 37: if (r && b) keep(b, a == ~0ull - 2 ? 8 * 64 : a == ~0ull - 1 ? 8 : 24); break; // UI_MODE
     case 40: if (a == 2 && r) keep(c, 32); break;                // UI_TRAY
+    case 65: keep(b, a == 1 ? 16 * least(r, c) : r ? 8 : 0); break; // UI_COUNTS
     case 13: {                                                   // UI_PANEL
         Panel *p = P(a);
         keep(N(&p->answer), 8);

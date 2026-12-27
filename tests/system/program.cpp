@@ -1570,7 +1570,17 @@ static void small() {
             IS(pPdhAddEnglishCounterW(q, L"\\Processor(_Total)\\% Processor Time", 0, &c), 0);
             IS(pPdhAddEnglishCounterW(q, L"\\Memory\\Available MBytes", 0, &d), 0);
             HANDLE none;
-            CHECK(pPdhAddEnglishCounterW(q, L"nothing", 0, &none) != 0);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"nothing", 0, &none), 0xC0000BC0);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"\\Nothing(*)\\Usage", 0, &none), 0xC0000BB8);
+            IS((DWORD)pPdhAddEnglishCounterW(q, L"\\Memory\\Nothing", 0, &none), 0xC0000BB9);
+            // What DOOM, BeamNG, Steam and Unreal Engine ask for.
+            HANDLE each, one, pages, card, disk;
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(*)\\% Processor Time", 0, &each), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(0)\\% Processor Time", 0, &one), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Processor(999)\\% Processor Time", 0, &none), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\Memory\\Pages Input/sec", 0, &pages), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\LogicalDisk(C:)\\Avg. Disk Queue Length", 0, &disk), 0);
+            IS(pPdhAddEnglishCounterW(q, L"\\GPU Adapter Memory(*)\\Dedicated Usage", 0, &card), 0);
             IS(pPdhCollectQueryData(q), 0);
             IS((DWORD)pPdhGetFormattedCounterValue(c, 0x200, NULL, &r), 0xC0000BC6);
             Sleep(300);
@@ -1579,6 +1589,28 @@ static void small() {
             CHECK(r.st <= 1 && r.v >= 0 && r.v <= 100);
             IS(pPdhGetFormattedCounterValue(d, 0x200, NULL, &r), 0);
             CHECK(r.v > 1);
+            DWORD kind = 0;
+            IS(pPdhGetFormattedCounterValue(one, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && r.v <= 100 && kind == PERF_100NSEC_TIMER_INV);
+            IS(pPdhGetFormattedCounterValue(pages, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && kind == PERF_COUNTER_COUNTER);
+            IS(pPdhGetFormattedCounterValue(disk, 0x200, &kind, &r), 0); CHECK(r.v >= 0 && r.v < 10000 && kind == PERF_COUNTER_100NS_QUEUELEN_TYPE);
+            IS((DWORD)pPdhGetFormattedCounterValue(none, 0x200, NULL, &r), 0xC0000BC6); IS(r.st, 0x800007D1);
+            FROM("pdh.dll", LONG, PdhGetFormattedCounterArrayW, (HANDLE, DWORD, DWORD *, DWORD *, void *)) {
+                struct Item { union { WCHAR *name; ULONGLONG room; }; DWORD st; union { double v; LONGLONG n; }; };
+                IS(sizeof(Item), 24);
+                SYSTEM_INFO si; GetSystemInfo(&si);
+                DWORD size = 0, n = 0;
+                IS((DWORD)pPdhGetFormattedCounterArrayW(each, 0x200, &size, &n, NULL), 0x800007D2); IS(n, si.dwNumberOfProcessors + 1);
+                std::vector<BYTE> room(size); auto *item = (Item *)room.data();
+                IS(pPdhGetFormattedCounterArrayW(each, 0x200, &size, &n, item), 0);
+                bool good = true;
+                for (DWORD i = 0; i < n; i++) good = good && item[i].v >= 0 && item[i].v <= 100 && (i + 1 == n ? !wcscmp(item[i].name, L"_Total") : _wtoi(item[i].name) == (int)i);
+                CHECK(good);
+                size = 0;
+                IS((DWORD)pPdhGetFormattedCounterArrayW(card, 0x400, &size, &n, NULL), 0x800007D2); IS(n, 1);
+                room.resize(size); item = (Item *)room.data();
+                IS(pPdhGetFormattedCounterArrayW(card, 0x400, &size, &n, item), 0);
+                CHECK(!wcsncmp(item->name, L"luid_0x", 7) && item->n > 0);
+            }
             FROM("pdh.dll", LONG, PdhCloseQuery, (HANDLE)) { IS(pPdhCloseQuery(q), 0); IS((DWORD)pPdhCloseQuery(q), 0xC0000BBC); }
         } } }
     } }
