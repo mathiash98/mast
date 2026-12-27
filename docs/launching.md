@@ -108,6 +108,9 @@ Some games come with [a rule of Mast's](games.md#rules-for-single-games). What i
 Other lines: `arguments -windowed`, `variable NAME=value` for the game's environment, `override dxgi=n` for a DLL of the game's before Mast's, `network off`,
 `sandbox on`, `keys windows`, and `set` for the engines' own switches. In Terminal, `MAST_BRIDGES=DXVK mast run game.exe` does it for one start.
 
+A game's Direct3D 11 calls that set again what is set already don't go to the engine, which saves a game with many draws much of its time. If you suspect
+that of a wrong picture, `set MAST_CALLS=all` in the game's entry sends every call.
+
 ## ReShade and other mod loaders
 
 Most of them are a DLL with the name of one of Windows' own, put beside the game. **Put it there, and start the

@@ -41,6 +41,7 @@
 
 #include "host/arm.h"
 #include "host/bridge-parts.h"
+#include "host/calls.h"
 #include "host/tape.h"
 
 extern void mast_runtime_lock(void);
@@ -552,6 +553,7 @@ uint32_t bridge_native(void *function, const Types *types, const char *module, c
     n->module = module;
     n->name = name;
     n->slot = slot;
+    n->call = calls_kind(module, name);
     return __atomic_add_fetch(&native_count, 1, __ATOMIC_RELEASE);
 }
 const Types *bridge_types(const char *text, const void *const *refs, Scope *scope) { return types_of(text, refs, scope); }
@@ -600,6 +602,13 @@ const mbi_interface *bridge_interface(const uint8_t *iid) {
     bridge_lock();
     const mbi_interface *of = interface_of(iid, 0);
     if (!of) of = interface_of(iid, 1);
+    bridge_unlock();
+    return of;
+}
+const mbi_interface *bridge_named(const char *name) {
+    const mbi_interface *of = NULL;
+    bridge_lock();
+    for (size_t i = 0; i < interface_room && !of; i++) if (interfaces[i] && !strcmp(interfaces[i]->name, name)) of = interfaces[i];
     bridge_unlock();
     return of;
 }
@@ -775,6 +784,18 @@ static uint64_t method_before(uint64_t vtable, uint32_t slot, uint64_t now) {
     uint64_t *there = table_find(&table_before, vtable), was = there ? ((uint64_t *)*there)[slot] : 0;
     return was ? was : now;
 }
+void *bridge_method(uint64_t object, uint32_t slot) {
+    uint64_t vtable = *(uint64_t *)object, now = ((uint64_t *)vtable)[slot];
+    if (is_door(now)) {
+        const uint64_t *d = mast_doors[(now - (uint64_t)mast_first_door) / 8];
+        now = d[0] == (uint64_t)mast_guest_entry ? d[1] : d[0];
+    }
+    if (!guests(now)) return (void *)now;
+    os_unfair_lock_lock(&tables);
+    now = method_before(vtable, slot, now);
+    os_unfair_lock_unlock(&tables);
+    return is_door(now) ? (void *)mast_doors[(now - (uint64_t)mast_first_door) / 8][0] : (void *)now;
+}
 // Native code calls what the program put into tables between `from` and `end` with the types of the methods that were there.
 static void see_hooks(uint64_t from, uint64_t end) {
     for (size_t i = 0; i < known_count; i++) {
@@ -832,7 +853,7 @@ static void see_object(uint64_t object, const mbi_interface *of, Scope *scope) {
     uint64_t vtable = *(uint64_t *)object;
     if (guests(vtable)) return;
     uint64_t key = pair(vtable, (uint64_t)of);
-    if (DOORED) stubs_ahead();
+    if (DOORED) { stubs_ahead(); calls_ahead(); }
     os_unfair_lock_lock(&tables);
     int new = !table_find(&by_vtable, key);
     if (new) {
@@ -844,6 +865,9 @@ static void see_object(uint64_t object, const mbi_interface *of, Scope *scope) {
             if (is_door((uint64_t)function) || guests((uint64_t)function)) continue;
             uint32_t number = add_reached(function, m->types, m->refs, scope, of->name, m->name);
             uint64_t stub = DOORED && number ? arm_stub(number - 1) : 0;
+            // A setter that the program calls again and again has some code before it.
+            uint8_t *room = stub ? calls_room(native(number - 1)) : NULL;
+            if (room) { arm_stub_at(room + calls_before_stub(room, native(number - 1)), number - 1); stub = (uint64_t)room; }
             if (stub && *slot == function) __atomic_store_n(slot, (void *)door((uint64_t)function, (uint64_t)function, stub), __ATOMIC_RELEASE);
         }
         table_put(&by_vtable, key, 1);
@@ -1120,6 +1144,15 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
     lent.count = 0;
     if (types->before) lend_doors(&lent, t, types, stack);
 #endif
+#ifndef MAST_IOS
+    Crossing crossing;
+    uint64_t given[6];
+    int matters = calls_matter(n->call);
+    if (matters) {
+        for (int i = 0; i < 6; i++) given[i] = i < types->count ? slot_of(t, types, stack, i) : 0;
+        calls_begin(&crossing, n, given);
+    }
+#endif
     if (types->before)
         for (int i = 0; i < types->count; i++) {
             if (types->a[i].kind == 'O') see_guest_object(slot_of(t, types, stack, i), types->a[i].ref, types->scope);
@@ -1171,6 +1204,9 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #endif
     mast_native_invoke(n->function, registers, room, types->stack);
     uint64_t result = registers[0];
+#ifndef MAST_IOS
+    if (matters) calls_end(&crossing, given);
+#endif
 #if defined(__x86_64__)
     if (lent.count) take_doors(&lent);
 #endif
@@ -1223,6 +1259,12 @@ uint64_t mast_native_free(uint64_t t, uint32_t number) {
     return !n || bridge_narrow ? 1 : call_native(t, n, 0);
 }
 
+static void stub_at(uint8_t *at, uint32_t number) {
+    uint32_t value = number | NATIVE_BIT;
+    memcpy(at, "\x4c\x8b\xd1\xb8", 4);
+    memcpy(at + 4, &value, 4);
+    memcpy(at + 8, INTO, 8);
+}
 // The guest's stub of a native function: mov r10, rcx; mov eax, number; syscall; ret. The runtime's lock is held.
 static uint64_t stub_of(uint64_t t, uint32_t number) {
     static uint64_t block, used;
@@ -1235,16 +1277,23 @@ static uint64_t stub_of(uint64_t t, uint32_t number) {
         return arm_stub(number);
     }
     if (n->stub) return n->stub;
+#ifndef MAST_IOS
+    if (n->call >= CALL_SETS) {
+        mast_runtime_unlock();
+        calls_ahead();
+        mast_runtime_lock();
+        if (n->stub) return n->stub;
+        uint8_t *room = calls_room(n);
+        if (room) { stub_at(room + calls_before_stub(room, n), number); n->stub = (uint64_t)room; return n->stub; }
+    }
+#endif
     if (!block || used == 0x10000) {
         block = mast_bridge_ask(t, ASK_STUBS, 0, 0, 0, 0);
         used = 0;
         if (!block) return 0;
     }
     uint8_t *at = (uint8_t *)(block + used);
-    uint32_t value = number | NATIVE_BIT;
-    memcpy(at, "\x4c\x8b\xd1\xb8", 4);
-    memcpy(at + 4, &value, 4);
-    memcpy(at + 8, INTO, 8);
+    stub_at(at, number);
     used += 16;
     n->stub = (uint64_t)at;
     return n->stub;

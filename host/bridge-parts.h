@@ -77,6 +77,7 @@ typedef struct {
     const char *name, *module;
     uint64_t stub;                  // the guest's stub, or 0 until it is wanted
     uint32_t slot;
+    uint8_t call;                   // what it may do to a Direct3D 11 context, see host/calls.h
 } Native;
 
 // host/bridge.c
@@ -108,6 +109,9 @@ void bridge_unlock(void);
 const Types *bridge_types(const char *text, const void *const *refs, Scope *scope);     // with that lock held, as the next
 uint32_t bridge_native(void *function, const Types *types, const char *module, const char *name, uint32_t slot);
 const mbi_interface *bridge_interface(const uint8_t *iid);
+const mbi_interface *bridge_named(const char *name);       // the first interface with this name
+void *bridge_method(uint64_t object, uint32_t slot);        // a native object's method, whatever the program has put there
+uint64_t bridge_proxied(uint32_t at);                       // the native object of what a 32-bit program has, or 0
 const mbi_interface *bridge_longer(uint64_t object, const mbi_interface *of, uint32_t slot);     // without the lock of `tables`
 void bridge_see_function(uint64_t function, const char *text, const void *const *refs, Scope *scope);
 // The arguments of a call of the Mac's convention, whose registers are as mast_from_native has them, as narrow_call takes

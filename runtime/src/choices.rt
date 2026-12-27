@@ -50,6 +50,8 @@ fn settable(at: u64, size: u64) -> bool {
     }
     // How calls find the Mac's thread on Rosetta 2, which is no family: see docs/rosetta.md.
     if size == 13 && starts(at, b"MAST_INTEL_GS") { return true; }
+    // Whether calls that change nothing stay in the program, see host/calls.c.
+    if size == 10 && starts(at, b"MAST_CALLS") { return true; }
     let mut k = 0usize;
     while k < FAMILIES.len() {
         if size > FAMILIES[k].len() as u64 && starts(at, FAMILIES[k]) { return true; }

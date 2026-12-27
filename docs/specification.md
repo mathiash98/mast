@@ -1784,6 +1784,7 @@ its questions are right.
 | `MAST_JIT_STATS` | What the translator did, and what went to the interpreter | ● |
 | `MAST_OWN_IMAGES` | Each process has its images for itself | ● |
 | `MAST_ALWAYS_CALM` | Drops all translated code at each wait | ● |
+| `MAST_CALLS=all` | Direct3D 11 calls that change nothing go to the engine too, see `host/calls.c` | ● |
 | Minidumps | Written for a program that asks | ◐ |
 | [Crash reports](#crash-reports) in `~/Library/Logs/Mast` | The exception, registers, calls, threads and DLLs, without the user's name | ● |
 | [`mast trace`](#traces) | The calls of each process in a file of its own | ● |
