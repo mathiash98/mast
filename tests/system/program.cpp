@@ -846,6 +846,53 @@ static void registry() {
     RegCloseKey(k);
     IS(RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\MastTest"), 0);
     IS(RegDisablePredefinedCache(), 0);
+
+    // The two views of the machine's software: each has its own, and a delete says which it means.
+    const char *both = "Software\\MastViews";
+    HKEY wide, narrow;
+    IS(RegCreateKeyExA(HKEY_LOCAL_MACHINE, both, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, NULL, &wide, NULL), 0);
+    IS(RegCreateKeyExA(HKEY_LOCAL_MACHINE, both, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_32KEY, NULL, &narrow, NULL), 0);
+    IS(RegSetValueExA(wide, "bits", 0, REG_SZ, (const BYTE *)"64", 3), 0);
+    IS(RegSetValueExA(narrow, "bits", 0, REG_SZ, (const BYTE *)"32", 3), 0);
+    RegCloseKey(wide); RegCloseKey(narrow);
+    n = sizeof b;
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, both, "bits", RRF_RT_REG_SZ | 0x00010000, NULL, b, &n), 0);
+    CHECK(!strcmp(b, "64"));
+    n = sizeof b;
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, both, "bits", RRF_RT_REG_SZ | 0x00020000, NULL, b, &n), 0);
+    CHECK(!strcmp(b, "32"));
+    n = sizeof b;
+    IS(RegGetValueA(HKEY_LOCAL_MACHINE, both, "bits", RRF_RT_REG_SZ | 0x00030000, NULL, b, &n), ERROR_INVALID_PARAMETER);
+    IS(RegDeleteKeyExA(HKEY_LOCAL_MACHINE, both, KEY_WOW64_32KEY, 0), 0);
+    IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, both, 0, KEY_READ | KEY_WOW64_32KEY, &narrow), ERROR_FILE_NOT_FOUND);
+    IS(RegOpenKeyExA(HKEY_LOCAL_MACHINE, both, 0, KEY_READ | KEY_WOW64_64KEY, &wide), 0);
+    RegCloseKey(wide);
+    IS(RegDeleteKeyExA(HKEY_LOCAL_MACHINE, both, KEY_WOW64_64KEY, 0), 0);
+
+    // HKEY_CLASSES_ROOT shows the user's classes and the machine's as one, the user's first.
+    HKEY user, machine;
+    IS(RegCreateKeyA(HKEY_CURRENT_USER, "Software\\Classes\\MastBoth", &user), 0);
+    IS(RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\Classes\\MastBoth", &machine), 0);
+    IS(RegSetValueExA(user, "name", 0, REG_SZ, (const BYTE *)"user", 5), 0);
+    IS(RegSetValueExA(machine, "name", 0, REG_SZ, (const BYTE *)"machine", 8), 0);
+    IS(RegSetValueExA(machine, "more", 0, REG_SZ, (const BYTE *)"below", 6), 0);
+    for (const char *one : { "a", "both" }) { IS(RegCreateKeyA(user, one, &k), 0); RegCloseKey(k); }
+    for (const char *one : { "both", "z" }) { IS(RegCreateKeyA(machine, one, &k), 0); RegCloseKey(k); }
+    IS(RegOpenKeyA(HKEY_CLASSES_ROOT, "MastBoth", &k), 0);
+    n = sizeof b; IS(RegQueryValueExA(k, "name", NULL, NULL, (BYTE *)b, &n), 0); CHECK(!strcmp(b, "user"));
+    n = sizeof b; IS(RegQueryValueExA(k, "more", NULL, NULL, (BYTE *)b, &n), 0); CHECK(!strcmp(b, "below"));
+    DWORD keys = 0, values = 0;
+    IS(RegQueryInfoKeyA(k, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL), 0);
+    IS(keys, 3);
+    IS(values, 2);
+    int seen = 0;
+    for (DWORD i = 0; n = sizeof b, !RegEnumKeyExA(k, i, b, &n, NULL, NULL, NULL, NULL); i++) seen += !strcmp(b, "a") ? 1 : !strcmp(b, "both") ? 10 : !strcmp(b, "z") ? 100 : 1000;
+    IS(seen, 111);
+    HKEY under;
+    IS(RegOpenKeyA(k, "z", &under), 0);
+    RegCloseKey(under); RegCloseKey(k); RegCloseKey(user); RegCloseKey(machine);
+    IS(RegDeleteTreeA(HKEY_CURRENT_USER, "Software\\Classes\\MastBoth"), 0);
+    IS(RegDeleteTreeA(HKEY_LOCAL_MACHINE, "Software\\Classes\\MastBoth"), 0);
 }
 
 static void images() {

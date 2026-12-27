@@ -65,6 +65,29 @@ int main(int count, char **given) {
     } else if (!strcmp(what, "reads")) {
         CHECK(!RegOpenKeyA(HKEY_CURRENT_USER, top, &k) && is(k, "shared", "parent again"));
         return failures;
+    } else if (!strcmp(what, "many")) {
+        // As many keys as a large setup writes, in no order: neither they nor the start of the next program take long.
+        char name[80];
+        HKEY m = NULL;
+        CHECK(!RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\Mast many", &m));
+        DWORD begun = GetTickCount();
+        for (unsigned i = 0; i < 12000; i++) {
+            sprintf(name, "%08X%08X", i * 2654435761u, i);
+            if (RegCreateKeyA(m, name, &k) || put(k, "Component", name) || RegCloseKey(k)) failures++;
+        }
+        DWORD written = GetTickCount() - begun, best = 60000;
+        for (int i = 0; i < 3; i++) { begun = GetTickCount(); CHECK(run("nothing") == 0); DWORD took = GetTickCount() - begun; if (took < best) best = took; }
+        begun = GetTickCount();
+        DWORD found = 0, n = sizeof name;
+        while (!RegEnumKeyExA(m, found, name, &n, NULL, NULL, NULL, NULL)) { found++; n = sizeof name; }
+        DWORD listed = GetTickCount() - begun;
+        printf("  12000 keys: written in %lu ms, listed in %lu, a program started in %lu\n", written, listed, best);
+        CHECK(found == 12000);
+        // It was 5 seconds and more for a start; this leaves room for a busy Mac.
+        CHECK(best < 1500);
+        CHECK(!RegDeleteTreeA(HKEY_LOCAL_MACHINE, "Software\\Mast many"));
+    } else if (!strcmp(what, "nothing")) {
+        return 0;
     } else {
         // Another run: all is there that either process wrote, and nothing that either took away.
         CHECK(!RegOpenKeyA(HKEY_CURRENT_USER, top, &k));
