@@ -2190,6 +2190,62 @@ static void selections() {
     if (after.WorkingSetSize > before.WorkingSetSize + (30 << 20)) fail("bytes that selected objects left", __LINE__, (long)(after.WorkingSetSize - before.WorkingSetSize));
     DeleteDC(dc); DeleteDC(other);
 }
+/// Regions against pictures of them.
+static void regions() {
+    enum { W = 40, H = 40 };
+    static BYTE a[H][W], b[H][W];
+    unsigned seed = 12345;
+    auto next = [&](int n) { seed = seed * 1103515245 + 12345; return (int)((seed >> 16) % n); };
+    HRGN x = CreateRectRgn(0, 0, 0, 0), y = CreateRectRgn(0, 0, 0, 0);
+    memset(a, 0, sizeof a);
+    auto rects = [&](HRGN r, std::vector<RECT> &to) {
+        std::vector<char> data(GetRegionData(r, 0, NULL)); RGNDATA *d = (RGNDATA *)data.data();
+        GetRegionData(r, data.size(), d); to.assign((RECT *)d->Buffer, (RECT *)d->Buffer + d->rdh.nCount);
+    };
+    int wrong = 0, bad_order = 0, bad_kind = 0, other = 0;
+    for (int round = 0; round < 3000; round++) {
+        memset(b, 0, sizeof b); SetRectRgn(y, 0, 0, 0, 0);
+        for (int n = next(4) + 1; n; n--) {
+            int l = next(W), t = next(H), r = l + 1 + next(W - l), u = t + 1 + next(H - t);
+            HRGN one = CreateRectRgn(l, t, r, u); CombineRgn(y, y, one, RGN_OR); DeleteObject(one);
+            for (int j = t; j < u; j++) for (int i = l; i < r; i++) b[j][i] = 1;
+        }
+        static const int modes[] = { RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF, RGN_OR, RGN_XOR };
+        int mode = modes[next(6)], got = CombineRgn(x, x, y, mode), pixels = 0;
+        for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) { bool p = a[j][i], q = b[j][i]; a[j][i] = mode == RGN_AND ? p && q : mode == RGN_OR ? p || q : mode == RGN_XOR ? p != q : p && !q; pixels += a[j][i]; }
+        std::vector<RECT> list; rects(x, list);
+        static BYTE c[H][W]; memset(c, 0, sizeof c); int area = 0;
+        for (size_t k = 0; k < list.size(); k++) {
+            RECT r = list[k]; area += (r.right - r.left) * (r.bottom - r.top);
+            for (int j = r.top; j < r.bottom; j++) for (int i = r.left; i < r.right; i++) c[j][i] = 1;
+            // In bands: from the top down, and from left to right with something between.
+            if (k) { RECT s = list[k - 1]; if (!(r.top == s.top ? r.bottom == s.bottom && r.left > s.right : r.top >= s.bottom)) bad_order++; }
+        }
+        wrong += memcmp(a, c, sizeof a) != 0 || area != pixels;
+        bad_kind += got != (list.empty() ? NULLREGION : list.size() == 1 ? SIMPLEREGION : COMPLEXREGION);
+        // The same pixels, row by row and as one list, are an equal region.
+        if (round % 50 == 0) {
+            std::vector<char> data(sizeof(RGNDATAHEADER)); int n = 0;
+            for (int j = H - 1; j >= 0; j--) for (int i = 0; i < W; i++) if (a[j][i]) { RECT r = { i, j, i + 1, j + 1 }; data.insert(data.end(), (char *)&r, (char *)(&r + 1)); n++; }
+            RGNDATAHEADER h = { sizeof h, RDH_RECTANGLES, (DWORD)n, (DWORD)(16 * n), { 0, 0, W, H } }; memcpy(data.data(), &h, sizeof h);
+            if (n) { HRGN z = ExtCreateRegion(NULL, data.size(), (RGNDATA *)data.data()); other += !z || !EqualRgn(x, z); DeleteObject(z); }
+        }
+    }
+    IS(wrong, 0); IS(bad_order, 0); IS(bad_kind, 0); IS(other, 0);
+    // A window's shape made from a picture: thousands of rectangles.
+    int n = 5000;
+    std::vector<char> data(sizeof(RGNDATAHEADER) + 16 * n); RGNDATAHEADER h = { sizeof h, RDH_RECTANGLES, (DWORD)n, (DWORD)(16 * n), { 0, 0, 0, 0 } }; memcpy(data.data(), &h, sizeof h);
+    RECT *r = (RECT *)(data.data() + sizeof h);
+    for (int k = 0; k < n; k++) { int row = k / 4; r[k] = { k % 4 * 50 + row % 7, row, k % 4 * 50 + 30 + row % 5, row + 1 }; }
+    double t = ms(); HRGN z = ExtCreateRegion(NULL, data.size(), (RGNDATA *)data.data()); t = ms() - t;
+    CHECK(z && GetRegionData(z, 0, NULL) == data.size());
+    if (t > 100) fail("a region of 5000 rectangles, ms", __LINE__, (long)t);
+    SetRectRgn(y, 0, 0, 0, 0);
+    t = ms(); for (int k = 0; k < n; k++) { HRGN one = CreateRectRgnIndirect(r + k); CombineRgn(y, y, one, RGN_OR); DeleteObject(one); } t = ms() - t;
+    CHECK(EqualRgn(y, z));
+    if (t > 1500) fail("5000 rectangles one after the other, ms", __LINE__, (long)t);
+    DeleteObject(x); DeleteObject(y); DeleteObject(z);
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
@@ -2206,7 +2262,7 @@ int main(int argc, char **argv) {
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
-        { "sections", sections }, { "selections", selections },
+        { "sections", sections }, { "selections", selections }, { "regions", regions },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;
