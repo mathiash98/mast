@@ -4,6 +4,7 @@
 // tests/ole/xml.cpp: MSXML's documents: reading, the tree, changing it, writing, XPath and XSL patterns.
 #include "check.h"
 #include <msxml6.h>
+#include <vector>
 
 struct Text {       // a BSTR that goes by itself
     BSTR b = NULL;
@@ -189,5 +190,38 @@ static void lives() {
     std::wstring big = L"<r>"; for (int i = 0; i < 20000; i++) big += L"<i n='" + std::to_wstring(i) + L"'/>"; big += L"</r>"; Doc d; if (!read(d, big.c_str())) return; Ref<IXMLDOMElement> top; d->get_documentElement(&top); List l; top->get_childNodes(&l);
     DWORD from = GetTickCount(); long n = 0; for (long i = 0; i < 20000; i++) { Node c; if (l->get_item(i, &c) == S_OK) n++; } IS(n, 20000); CHECK(GetTickCount() - from < 5000); FINDS(d, L"//i[@n=19999]/preceding-sibling::i[1]", L"i=");
 }
-static const Test tests[] = { { "classes", classes }, { "reading", reading }, { "errors", errors }, { "changing", changing }, { "paths", paths }, { "files", files }, { "lives", lives } };
+// The same by name, as a script does it: the arguments are from the last to the first.
+struct Named {
+    Ref<IDispatch> o; HRESULT r = S_OK; EXCEPINFO e = {}; UINT wrong = 9;
+    Named(IUnknown *u) { if (u) u->QueryInterface(__uuidof(IDispatch), (void **)&o); }
+    ~Named() { clear(); }
+    void clear() { SysFreeString(e.bstrSource); SysFreeString(e.bstrDescription); memset(&e, 0, sizeof e); }
+    void ask(Value &to, WORD flags, const wchar_t *name, std::vector<VARIANT *> a) {
+        clear(); LPOLESTR n = (LPOLESTR)name; DISPID id = 99, put = DISPID_PROPERTYPUT; r = o->GetIDsOfNames(IID_NULL, &n, 1, 0, &id); if (r) { CHECK(id == DISPID_UNKNOWN); return; }
+        VARIANT list[4]; int k = (int)a.size(); for (int i = 0; i < k; i++) list[k - 1 - i] = *a[i]; bool sets = flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF); DISPPARAMS p = { list, sets ? &put : NULL, (UINT)k, sets ? 1u : 0u };
+        VariantClear(&to); r = o->Invoke(id, IID_NULL, 0, flags, &p, sets ? NULL : &to, &e, &wrong);
+    }
+    template <class... A> std::wstring words(const wchar_t *name, A &&...a) { Value v; ask(v, DISPATCH_METHOD | DISPATCH_PROPERTYGET, name, { &a... }); IS(r, S_OK); IS(v.vt, VT_BSTR); return v.vt == VT_BSTR && v.bstrVal ? v.bstrVal : L""; }
+    template <class... A> long number(const wchar_t *name, A &&...a) { Value v; ask(v, DISPATCH_METHOD | DISPATCH_PROPERTYGET, name, { &a... }); IS(r, S_OK); CHECK(v.vt == VT_I4 || v.vt == VT_BOOL); return v.vt == VT_BOOL ? v.boolVal : v.lVal; }
+    template <class... A> IUnknown *object(Value &v, const wchar_t *name, A &&...a) { ask(v, DISPATCH_METHOD | DISPATCH_PROPERTYGET, name, { &a... }); IS(r, S_OK); CHECK(v.vt == VT_DISPATCH || v.vt == VT_UNKNOWN); return v.punkVal; }
+    HRESULT put(const wchar_t *name, Value v, WORD how = DISPATCH_PROPERTYPUT) { Value none; ask(none, how, name, { &v }); return r; }
+};
+#define WORDS(got, want) do { std::wstring g_ = got; if (g_ != want) { printf("  line %d: %ls, not %ls\n", __LINE__, g_.c_str(), want); failures++; } } while (0)
+static void names() {
+    CLSID c; IS(CLSIDFromProgID(L"Msxml2.DOMDocument.6.0", &c), S_OK); Ref<IDispatch> made; IS(CoCreateInstance(c, NULL, CLSCTX_INPROC_SERVER, __uuidof(IDispatch), (void **)&made), S_OK); if (!made.p) return;
+    Named d(made); IS(d.put(L"async", Value(0L)), S_OK); IS(d.number(L"async"), 0); IS(d.number(L"loadXML", Value(L"<a x='1'><b>one</b><b>two</b></a>")), VARIANT_TRUE); IS(d.number(L"READYSTATE"), 4);
+    Value v, w, x, y; Named root(d.object(v, L"documentElement")); WORDS(root.words(L"nodeName"), L"a"); WORDS(root.words(L"getAttribute", Value(L"x")), L"1"); WORDS(root.words(L"tagName"), L"a");
+    { Value none; root.ask(none, DISPATCH_METHOD, L"setAttribute", { new Value(L"y"), new Value(5L) }); IS(root.r, S_OK); } WORDS(root.words(L"getAttribute", Value(L"y")), L"5"); { Value null; root.ask(null, DISPATCH_METHOD, L"getAttribute", { new Value(L"z") }); IS(root.r, S_OK); IS(null.vt, VT_NULL); }
+    Named one(d.object(w, L"selectSingleNode", Value(L"/a/b[2]"))); WORDS(one.words(L"text"), L"two"); IS(one.put(L"text", Value(L"three")), S_OK); WORDS(one.words(L"xml"), L"<b>three</b>");
+    // A list: its own value is its item, and it can be gone through.
+    Named list(d.object(x, L"getElementsByTagName", Value(L"b"))); IS(list.number(L"length"), 2); { VARIANT i; i.vt = VT_I2; i.iVal = 1; Value n; DISPPARAMS p = { &i, NULL, 1, 0 }; IS(list.o->Invoke(DISPID_VALUE, IID_NULL, 0, DISPATCH_PROPERTYGET, &p, &n, NULL, NULL), S_OK); Named b(n.punkVal); WORDS(b.words(L"text"), L"three"); }
+    { DISPPARAMS p = {}; Value n; IS(list.o->Invoke(DISPID_NEWENUM, IID_NULL, 0, DISPATCH_METHOD | DISPATCH_PROPERTYGET, &p, &n, NULL, NULL), S_OK); IS(n.vt, VT_UNKNOWN); Ref<IEnumVARIANT> e; if (n.vt == VT_UNKNOWN) { IS(n.punkVal->QueryInterface(__uuidof(IEnumVARIANT), (void **)&e), S_OK); Value a[3]; ULONG got = 0; IS(e->Next(3, a, &got), S_FALSE); IS(got, 2); } }
+    // A new node, given as an argument by reference to a VARIANT as VBScript has it.
+    Value made_; d.object(made_, L"createElement", Value(L"c")); { Value by, r; by.vt = VT_BYREF | VT_VARIANT; by.pvarVal = &made_; root.ask(r, DISPATCH_METHOD, L"appendChild", { &by }); IS(root.r, S_OK); CHECK(r.vt == VT_DISPATCH && r.pdispVal == made_.pdispVal); by.vt = VT_EMPTY; } WORDS(root.words(L"xml"), L"<a x=\"1\" y=\"5\"><b>one</b><b>three</b><c/></a>");
+    // What is wrong with a call.
+    Value none; d.ask(none, DISPATCH_METHOD, L"loadNothing", {}); IS(d.r, DISP_E_UNKNOWNNAME); d.ask(none, DISPATCH_METHOD, L"loadXML", {}); IS(d.r, DISP_E_BADPARAMCOUNT); d.ask(none, DISPATCH_METHOD, L"tagName", {}); IS(d.r, DISP_E_UNKNOWNNAME); IS(d.put(L"xml", Value(L"x")), DISP_E_MEMBERNOTFOUND);
+    { Value a(L"text"); root.ask(none, DISPATCH_METHOD, L"appendChild", { &a }); IS(root.r, DISP_E_TYPEMISMATCH); IS(root.wrong, 0); } { Value a(L"/a["); d.ask(none, DISPATCH_METHOD, L"selectSingleNode", { &a }); IS(d.r, DISP_E_EXCEPTION); CHECK(FAILED(d.e.scode)); CHECK(d.e.bstrSource != NULL); }
+    IS(d.number(L"loadXML", Value(L"<a>")), VARIANT_FALSE); Named e(d.object(y, L"parseError")); CHECK(e.number(L"errorCode") < 0); CHECK(!e.words(L"reason").empty());
+}
+static const Test tests[] = { { "classes", classes }, { "reading", reading }, { "errors", errors }, { "changing", changing }, { "paths", paths }, { "files", files }, { "lives", lives }, { "names", names } };
 int main(int n, char **v) { CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); return run_all(tests, sizeof tests / sizeof *tests, n, v); }

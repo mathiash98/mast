@@ -131,3 +131,7 @@ MastXmlError_get_line i32(ptr,ptr) implemented -
 MastXmlError_get_linepos i32(ptr,ptr) implemented -
 MastXmlError_get_filepos i32(ptr,ptr) implemented -
 data MastXmlTables 8192
+
+module xmlnames
+MastXml_GetIDsOfNames i32(ptr,ptr,ptr,u32,u32,ptr) implemented -
+MastXml_Invoke i32(ptr,i32,ptr,u32,u16,ptr,ptr,ptr,ptr) partial -

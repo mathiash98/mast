@@ -3,7 +3,8 @@
 
 //! msxml3.dll and msxml6.dll: the XML documents of MSXML as COM objects, over the tree in `xml` and the searches in `xpath`. A
 //! node has one object as long as the program holds it, and each object keeps its document.
-//! Partial: scripts can't call these by name, as with `firewall`; a document is loaded before `load` returns also when it is
+//! Scripts call them by name, see `xmlnames`.
+//! Partial: a document is loaded before `load` returns also when it is
 //! async; nothing from a network, no XSL transformations, schemas, data types or validation; an attribute's text is its value and
 //! no child; getElementsByTagName's list doesn't change with the document. SAX, templates and XMLHTTP aren't there.
 

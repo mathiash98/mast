@@ -5426,6 +5426,8 @@ mast_xmldom_MastXmlError_get_srcText runtime::api::xmldom_MastXmlError_get_srcTe
 mast_xmldom_MastXmlError_get_line runtime::api::xmldom_MastXmlError_get_line iii>i
 mast_xmldom_MastXmlError_get_linepos runtime::api::xmldom_MastXmlError_get_linepos iii>i
 mast_xmldom_MastXmlError_get_filepos runtime::api::xmldom_MastXmlError_get_filepos iii>i
+mast_xmlnames_MastXml_GetIDsOfNames runtime::api::xmlnames_MastXml_GetIDsOfNames iiiiiii>i
+mast_xmlnames_MastXml_Invoke runtime::api::xmlnames_MastXml_Invoke iiiiiiiiii>i
 mast_cng_NCryptOpenStorageProvider runtime::api::cng_NCryptOpenStorageProvider iiii>i
 mast_cng_NCryptIsAlgSupported runtime::api::cng_NCryptIsAlgSupported iiii>i
 mast_cng_NCryptCreatePersistedKey runtime::api::cng_NCryptCreatePersistedKey iiiiiii>i

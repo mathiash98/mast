@@ -718,11 +718,17 @@ fn prepare_net<S: Sys>(s: &S, m: u64, b: u64) {
     fill_class(s, m, b, NET_POINT, &crate::netlist::POINT_METHODS);
     fill_class(s, m, b, NET_FACTORY, &crate::netlist::FACTORY_METHODS);
 }
+/// GetIDsOfNames and Invoke of an XML object, in place of those that know no name.
+fn by_name<S: Sys>(s: &S, m: u64, b: u64, class: u64) {
+    let step = if s.narrow() { 4 } else { 8 };
+    crate::com::fill_table(s, m, b + ROOM * (class % EACH) + 5 * step, &[b"MastXml_GetIDsOfNames", b"MastXml_Invoke"]);
+}
 /// Every node has IXMLDOMNode's methods before its own.
 fn prepare_xml<S: Sys>(s: &S, m: u64, b: u64) {
     for class in XML_DOC..XML_FRAGMENT + 1 {
         if class == XML_DOC + 1 { continue; }
         let after = fill_class(s, m, b, class, &crate::firewall::DISPATCH);
+        by_name(s, m, b, class);
         let after = crate::com::fill_table(s, m, after, &crate::xmldom::NODE_METHODS);
         match class {
             XML_DOC => { crate::com::fill_table(s, m, after, &crate::xmldom::DOC_METHODS); }
@@ -739,6 +745,7 @@ fn prepare_xml<S: Sys>(s: &S, m: u64, b: u64) {
     fill_dispatch(s, m, b, XML_MAP, &crate::xmldom::MAP_METHODS);
     fill_dispatch(s, m, b, XML_ERROR, &crate::xmldom::ERROR_METHODS);
     fill_dispatch(s, m, b, XML_IMPL, &crate::xmldom::IMPL_METHODS);
+    for class in XML_LIST..XML_IMPL + 1 { by_name(s, m, b, class); }
     fill_class(s, m, b, XML_ENUM, &crate::xmldom::ENUM_METHODS);
     fill_class(s, m, b, XML_FACTORY, &crate::xmldom::FACTORY_METHODS);
 }

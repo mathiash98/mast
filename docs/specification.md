@@ -1238,8 +1238,8 @@ they needed, and what else gains from it:
 - **Writes that end later** (`later.rt`): with `FILE_FLAG_OVERLAPPED` and an event, WriteFile gives `ERROR_IO_PENDING` and a
   thread of the host writes. Rockstar's launcher counts on it: without it, it updates itself again and again.
   `tests/processes`, `writes`.
-- **MSXML 3 and 6** (`xml.rt`, `xmldom.rt`, `xpath.rt`): documents and XPath, with which the Visual C++ setups read
-  their own description. A document's own entities are put in, with a limit on how much they may grow; those that have tags or
+- **MSXML 3 and 6** (`xml.rt`, `xmldom.rt`, `xpath.rt`, `xmlnames.rt`): documents and XPath, with which the Visual C++ setups read
+  their own description, also by the methods' names, as scripts call them. A document's own entities are put in, with a limit on how much they may grow; those that have tags or
   come from files aren't. No XSL transformations, schemas, SAX or XMLHTTP. `tests/ole/xml.cpp`.
 - **One %TEMP%** for all programs of a container. So what an installer unpacks is there for the
   program it starts. `tests/processes`, `temporary`.

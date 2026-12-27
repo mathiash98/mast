@@ -1401,6 +1401,8 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastWire_Free` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastWire_Refuse` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastXml_CreateInstance` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
+| `MastXml_GetIDsOfNames` | msxml3.dll | implemented | `runtime/src/xmlnames.rt` | no page of its own | – | Waits | Waits |
+| `MastXml_Invoke` | msxml3.dll | partial | `runtime/src/xmlnames.rt` | no page of its own | – | Waits | Waits |
 | `MastXml_LockServer` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
 | `MastXmlDoc_abort` | msxml3.dll | partial | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |
 | `MastXmlDoc_createAttribute` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |

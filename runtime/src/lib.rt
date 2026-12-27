@@ -243,6 +243,8 @@ pub mod rich;
 pub mod richcom;
 pub mod xml;
 pub mod xmldom;
+pub mod xmlnames;
+pub mod byname;
 pub mod netlist;
 pub mod inseng;
 pub mod machine;
