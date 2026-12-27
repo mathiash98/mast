@@ -71,6 +71,14 @@ pub fn load<S: Sys>(s: &S, name: Wide) -> Result<Result<u64, u64>, Fault> {
     leave(s)?;
     r
 }
+/// The address of an export for GetProcAddress. Only one that leads on to a DLL that isn't there yet needs the lock.
+pub fn address<S: Sys>(s: &S, m: u64, asked: module::Asked) -> Result<Result<u64, u64>, Fault> {
+    if let Some(r) = module::at_hand(s, m, asked) { return Ok(r); }
+    enter(s, false)?;
+    let r = module::address(s, m, asked);
+    leave(s)?;
+    r
+}
 pub fn unload<S: Sys>(s: &S, m: u64) -> Result<(), Fault> { enter(s, false)?; let r = crate::module::unload(s, m); leave(s)?; r }
 pub fn thread_calls<S: Sys>(s: &S, reason: u64) -> Result<(), Fault> {
     enter(s, false)?;

@@ -478,8 +478,8 @@ pub fn LdrGetDllHandle<S: Sys>(s: &S, _path: u64, _flags: u64, name: u64, out: u
 }
 pub fn LdrGetProcedureAddress<S: Sys>(s: &S, base: u64, name: u64, number: u64, out: u64) -> Answer {
     let Some(m) = module::at_base(s, base) else { return Ok(DLL_NOT_FOUND); };
-    let r = if name != 0 { let size = s.r16(name)?; module::by_name(s, m, s.span(s.r64(name + 8)?, size, READ)?, size, 0) } else { module::by_number(s, m, number, 0) };
-    match r { Ok(at) => { s.w64(out, at)?; Ok(SUCCESS) } Err(e) => Ok(e) }
+    let asked = if name != 0 { let size = s.r16(name)?; module::Asked { name: s.span(s.r64(name + 8)?, size, READ)?, count: size, number: 0 } } else { module::Asked { name: 0, count: 0, number } };
+    match crate::loader_lock::address(s, m, asked)? { Ok(at) => { s.w64(out, at)?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }
 pub fn LdrUnloadDll<S: Sys>(s: &S, base: u64) -> Answer { match module::at_base(s, base) { Some(m) => { crate::loader_lock::unload(s, m)?; Ok(SUCCESS) } None => Ok(DLL_NOT_FOUND) } }
 pub fn __C_specific_handler<S: Sys>(s: &S, record: u64, frame: u64, context: u64, own: u64) -> Answer { exception::c_handler(s, record, frame, context, own) }
