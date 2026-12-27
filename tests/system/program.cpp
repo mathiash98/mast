@@ -1729,7 +1729,7 @@ static void sets() {
     HMODULE a = LoadLibraryA("api-ms-win-core-heap-l2-1-0.dll"), b = GetModuleHandleA("kernel32.dll");
     CHECK(a && GetProcAddress(a, "GlobalAlloc") == GetProcAddress(b, "GlobalAlloc"));
 
-    FROM("netapi32.dll", DWORD, NetStatisticsGet, (const WCHAR *, const WCHAR *, DWORD, DWORD, BYTE **)) FROM("netapi32.dll", DWORD, NetApiBufferFree, (void *)) {
+    FROM("netapi32.dll", DWORD, NetStatisticsGet, (const WCHAR *, const WCHAR *, DWORD, DWORD, BYTE **)) { FROM("netapi32.dll", DWORD, NetApiBufferFree, (void *)) {
         BYTE *at = NULL; FILETIME f; GetSystemTimeAsFileTime(&f);
         long long now = ((long long)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10000000 - 11644473600ll;
         IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 0, 0, &at), 0);
@@ -1738,7 +1738,7 @@ static void sets() {
         IS(pNetStatisticsGet(NULL, L"LanmanServer", 0, 0, &at), 0); CHECK(at && *(DWORD *)at > 0); IS(pNetApiBufferFree(at), 0);
         IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 1, 0, &at), 124);
         IS(pNetStatisticsGet(NULL, L"Nobody", 0, 0, &at), 2185);
-    }
+    } }
 }
 
 int main(int argc, char **argv) {

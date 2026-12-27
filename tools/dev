@@ -54,20 +54,21 @@ ALONE = {'display', 'ddraw', 'graphics', 'gui', 'm4', 'cards', 'net64', 'net32',
 HOSTED = set('framework exit sandbox confined services64 services32 drawing64 drawing32 gui'.split())
 # Which suites a changed file is for, by the start of its path; what isn't here gets the first row's.
 AFTER = [
-    ('', 'framework processes system'), ('host/sockets', 'sockets offline net64'), ('host/confine', 'confined offline sandbox'),
-    ('host/bridge', 'bridge audio64 audio32 input64'), ('host/ui', 'gui display voice'), ('host/leftovers', 'leftovers'), ('host/quit', 'quit'), ('runtime/src/quit', 'together quit input64'), ('runtime/src/peers', 'together processes'), ('runtime/src/process', 'ending processes'), ('runtime/src/registry', 'atonce system'), ('runtime/src/launch', 'atonce framework launching'), ('host/confine', 'place confined'), ('runtime/src/start', 'place processes framework'), ('runtime/src/narrow_exception', 'ending narrow'), ('host/voice', 'voice'), ('runtime/src/voice', 'voice'), ('runtime/src/oleacc', 'voice ole'), ('runtime/src/uia', 'voice ole'), ('runtime/src/acclib', 'voice ole'), ('host/draw', 'gui drawing64'), ('host/launch', 'launching gui'), ('host/tape', 'tape'), ('host/threads', 'threads tape'), ('host/dispatch', 'threads tape'),
-    ('host/bundles', 'launching gui'), ('host/arm', 'arm'), ('host/intel', ''), ('cpu/', 'translator threads tape'), ('runtime/src/arm', 'arm'), ('runtime/src/hlsl', 'shaders'),
+    ('', 'framework processes system'), ('host/sockets', 'sockets offline net64'), ('host/confine', 'confined offline sandbox place'),
+    ('host/bridge', 'bridge audio64 audio32 input64'), ('host/ui', 'gui display voice'), ('host/leftovers', 'leftovers'), ('host/quit', 'quit'), ('runtime/src/quit', 'together quit input64'), ('runtime/src/peers', 'together processes'), ('runtime/src/process', 'ending processes'), ('runtime/src/registry', 'atonce system'), ('runtime/src/start', 'place processes framework'), ('runtime/src/narrow_exception', 'ending narrow'), ('host/voice', 'voice'), ('runtime/src/voice', 'voice'), ('runtime/src/oleacc', 'voice ole'), ('runtime/src/uia', 'voice ole'), ('runtime/src/acclib', 'voice ole'), ('host/draw', 'gui drawing64'), ('host/launch', 'launching gui'), ('host/tape', 'tape'), ('host/threads', 'threads tape'), ('host/dispatch', 'threads tape'),
+    ('host/bundles', 'launching gui'), ('host/arm', 'arm'), ('host/intel', ''), ('cpu/', 'translator threads tape'), ('runtime/src/arm', 'arm'), ('runtime/src/hlsl', 'shaders'), ('runtime/src/d3dcompiler', 'shaders'), ('runtime/src/d3dreflect', 'shaders'), ('runtime/src/dxbc', 'shaders'), ('runtime/src/choices', 'choices engines options'),
     ('runtime/src/msi', 'msi setups'), ('runtime/src/crt', 'cxx crt32'), ('runtime/src/cxx', 'cxx cxx32'), ('runtime/src/gdi', 'gui gdiplus64'),
     ('runtime/src/window', 'gui display'), ('runtime/src/module', 'framework setups mods runtimes'), ('runtime/src/nt', 'threads processes system'),
     ('runtime/src/xml', 'ole'), ('runtime/src/ole', 'ole'), ('runtime/src/typelib', 'ole'), ('runtime/src/narrow', 'narrow both'),
     ('runtime/src/shell', 'gui launching'), ('runtime/src/print', 'printing'), ('runtime/src/dbg', 'debug crash'), ('runtime/src/debug', 'debug debugserver'),
-    ('runtime/src/launch', 'launching framework'), ('runtime/src/translations', 'framework processes'), ('runtime/src/certs', 'both setups'),
+    ('runtime/src/launch', 'launching framework atonce'), ('runtime/src/translations', 'framework processes'), ('runtime/src/certs', 'both setups'),
     ('runtime/src/winbase', 'winrt'), ('runtime/src/winclasses', 'winrt'), ('runtime/src/winfacts', 'winrt'), ('runtime/src/winids', 'winrt'),
     ('runtime/src/winpads', 'winrt'), ('runtime/src/winqueue', 'winrt'), ('runtime/src/winrt', 'winrt'), ('runtime/src/winstreams', 'winrt'),
     ('bridges/', 'audio64 drawing64 gdiplus64 input64 media64 net64 services64'), ('bridges/ddraw', 'ddraw'),
     ('bridges/audio', 'audio64 audio32'), ('bridges/drawing', 'drawing64 drawing32'), ('bridges/gdiplus', 'gdiplus64 gdiplus32'), ('bridges/input', 'input64 input32'), ('bridges/media', 'media64 media32'), ('bridges/net', 'net64 net32'), ('bridges/services', 'services64 services32'),
     ('readers/', 'readers models msi'), ('signatures/', 'framework narrow'), ('resources/', 'framework system'), ('docs/', ''), ('assets/', ''), ('README', ''),
 ]
+assert len({r[0] for r in AFTER}) == len(AFTER), 'a path is twice in AFTER, and only one of its rows would count'
 as_json = False
 
 
@@ -268,6 +269,13 @@ def suites():
     found.update(MORE); return dict(sorted(found.items()))
 
 
+def older_than(framework):
+    """Which sources are newer than a package."""
+    built = os.path.getmtime(framework + '/Versions/A/Libraries/libmast.dylib')
+    sources = newest('runtime/src/*.rt', 'runtime/imports', 'runtime/exports', 'cpu/src/*.rt', 'signatures/*.sig'); native = newest('host/*', 'bridges/**/*', 'resources/**/*', 'readers/**/*')
+    return [w for w, s in (('runtime/, cpu/ or signatures/', sources), ('host/, bridges/, readers/ or resources/', native)) if s > built]
+
+
 def for_changes():
     files = [l[3:].split(' -> ')[-1].strip('"') for l in output('git', 'status', '--porcelain').splitlines()]
     files += output('git', 'diff', '--name-only', 'origin/main...HEAD').splitlines()
@@ -304,6 +312,9 @@ def test(a):
     if intel and a.all and not as_json: print("not in the build for Rosetta 2, and left out: %s" % ', '.join('%s (%s)' % o for o in OTHERS.items()))
     if intel and a.all: names = [n for n in names if n not in OTHERS or n in a.names]
     if not as_json: print('%d suites with %s, built %s' % (len(names), kind[0] if kind else framework, when(os.path.getmtime(framework + '/Versions/A/Libraries/libmast.dylib'))), flush=True)
+    # A package of someone else's, or an older one on purpose, is tested as it is.
+    older = older_than(framework) if kind else []
+    if older and not a.old: fail('the package %s is older than %s: build it again, or --old to test it as it is' % (kind[0], ' and '.join(older)), older_than=older)
     waiting = sorted(names, key=lambda n: n in ALONE, reverse=True); running, results = {}, []
     began = time.time()
     while waiting or running:
@@ -399,10 +410,9 @@ def crash(a):
 
 def status(a):
     have, facts, lines = packages(), {}, []
-    sources = newest('runtime/src/*.rt', 'runtime/imports', 'runtime/exports', 'cpu/src/*.rt', 'signatures/*.sig'); native = newest('host/*', 'bridges/**/*', 'resources/**/*', 'readers/**/*')
     for n in ('quick', 'main', 'rosetta'):
         t = os.path.getmtime(have[n] + '/Versions/A/Libraries/libmast.dylib') if n in have else 0
-        older = [w for w, s in (('runtime/, cpu/ or signatures/', sources), ('host/, bridges/, readers/ or resources/', native)) if t and s > t]
+        older = older_than(have[n]) if t else []
         facts[n] = dict(path=have.get(n), built=t, older_than=older); lines.append('%-7s %s%s' % (n, 'built ' + when(t) if t else 'not built', '; older than ' + ' and '.join(older) if older else ', up to date' if t else ''))
     running = [j for j in jobs() if j.get('code') is None]; facts['jobs'] = running
     lines += ['job    %s, %d min' % (j['name'], (time.time() - j['began']) / 60) for j in running]
@@ -431,7 +441,7 @@ def main():
     for n in ('status', 'check', 'jobs'): c.add_parser(n)
     b = c.add_parser('build'); b.add_argument('what', choices=('quick', 'host', 'full', 'resume', 'rosetta'))
     t = c.add_parser('test'); t.add_argument('names', nargs='*'); t.add_argument('--with', dest='package'); t.add_argument('--jobs', type=int, default=4); t.add_argument('--seconds', type=int, default=900); t.add_argument('--lines', type=int, default=8)
-    for f in ('--list', '--all', '--changed', '--last-failed'): t.add_argument(f, action='store_true')
+    for f in ('--list', '--all', '--changed', '--last-failed', '--old'): t.add_argument(f, action='store_true')
     for n in ('run', 'look'):
         r = c.add_parser(n); r.add_argument('--with', dest='package'); r.add_argument('--trace', metavar='FUNCTIONS', help="'*', or names with * at the end, with commas"); r.add_argument('--env', action='append', default=[], metavar='NAME=VALUE')
         r.add_argument('--seconds', type=int, default=60); r.add_argument('--lines', type=int, default=40); r.add_argument('--sandbox', action='store_true'); r.add_argument('--no-network', action='store_true'); r.add_argument('--fresh', action='store_true', help='with a new container')
