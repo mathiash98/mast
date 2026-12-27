@@ -2,7 +2,7 @@
 # Copyright 2026 MetalSharp
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# tests/launching/runtimes.sh INSTALLER DLL [NAME]: a game that needs DLL, with Microsoft's INSTALLER in the folder beside it. Mast installs it for every program without a
+# tests/launching/runtimes.sh INSTALLER DLL [NAME]: a game that needs the function NAME of DLL, one that Mast lacks, with Microsoft's INSTALLER in the folder beside it. Mast installs it for every program without a
 # window, and the game starts. The installer is Microsoft's and isn't part of Mast, so no suite runs this. MAST_FRAMEWORK as in run.sh.
 set -uo pipefail
 cd "$(dirname "$0")/../.."

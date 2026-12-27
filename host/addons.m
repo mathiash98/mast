@@ -153,32 +153,38 @@ static MastInstaller *installer_at(NSString *path) {
     return one;
 }
 
-// The installers in the folders beside a game that are named for them, and no others: in the game's folder and in the two above it, but
+// The folders beside a game that are named for installers: in the game's folder and in the two above it, but
 // never where many programs lie, as in Downloads.
-static NSArray<MastInstaller *> *installers_beside(NSString *program) {
+static NSArray<NSString *> *folders_beside(NSString *program) {
     static NSString *const folders[] = {@"_redist", @"redist", @"_commonredist", @"commonredist", @"redistributable", @"redistributables", @"_redistributables", @"support",
         @"directx", @"prerequisites", @"prereqs", @"vcredist", @"__installer", @"installers", @"runtimes", @"dependencies"};
     NSFileManager *files = [NSFileManager defaultManager];
     NSMutableArray *found = [NSMutableArray array];
     const char *path = [program fileSystemRepresentation];
     size_t size = mast_game_folder(path);
-    int looked = 0, read = 0;
     for (int up = 0; up < 3 && size; up++, size = mast_folder_above(path, size)) {
         NSString *base = [files stringWithFileSystemRepresentation:path length:size];
         for (NSString *name in [files contentsOfDirectoryAtPath:base error:nil]) {
             BOOL named = NO;
             for (size_t i = 0; i < sizeof folders / sizeof *folders; i++) named = named || ![name caseInsensitiveCompare:folders[i]];
-            if (!named) continue;
-            NSString *place = [base stringByAppendingPathComponent:name];
-            NSDirectoryEnumerator *all = [files enumeratorAtPath:place];
-            for (NSString *inside in all) {
-                if (++looked > 500 || read > 60) break;
-                if ([all level] >= 3) [all skipDescendants];
-                if ([[inside pathExtension] caseInsensitiveCompare:@"exe"]) continue;
-                read++;
-                MastInstaller *one = installer_at([place stringByAppendingPathComponent:inside]);
-                if (one) [found addObject:one];
-            }
+            if (named) [found addObject:[base stringByAppendingPathComponent:name]];
+        }
+    }
+    return found;
+}
+// The installers in them, and no others.
+static NSArray<MastInstaller *> *installers_in(NSArray<NSString *> *places) {
+    NSMutableArray *found = [NSMutableArray array];
+    int looked = 0, read = 0;
+    for (NSString *place in places) {
+        NSDirectoryEnumerator *all = [[NSFileManager defaultManager] enumeratorAtPath:place];
+        for (NSString *inside in all) {
+            if (++looked > 500 || read > 60) break;
+            if ([all level] >= 3) [all skipDescendants];
+            if ([[inside pathExtension] caseInsensitiveCompare:@"exe"]) continue;
+            read++;
+            MastInstaller *one = installer_at([place stringByAppendingPathComponent:inside]);
+            if (one) [found addObject:one];
         }
     }
     return found;
@@ -254,13 +260,17 @@ mast_status mast_lacks(const char *exe_path, mast_container *container, uint32_t
         mast_image_info info = {sizeof info};
         mast_status status = mast_inspect(real, &info);
         if (status != MAST_OK) return status;
-        NSArray<MastInstaller *> *beside = installers_beside(program);
-        if ((flags & MAST_LACKS_INSTALLABLE) && !beside.count) return MAST_OK;
+        NSArray<NSString *> *places = folders_beside(program);
+        if ((flags & MAST_LACKS_INSTALLABLE) && !places.count) return MAST_OK;
         char *text = NULL;
         status = mast_lacking(real, container ? mast_container_path(container) : NULL, [named_in(program) UTF8String], &text);
         if (status != MAST_OK) return status;
         NSArray *lines = [[NSString stringWithUTF8String:text] componentsSeparatedByString:@"\n"];
         free(text);
+        // Each start of a game comes here. The installers' signatures take the longest, so they are read only if something is missing.
+        BOOL known = NO;
+        for (NSString *line in lines) known = known || package_of([([line hasPrefix:@"?"] ? [line substringFromIndex:1] : line) UTF8String]);
+        NSArray<MastInstaller *> *beside = known ? installers_in(places) : @[];
         // One for each package, and one for each DLL that no package has. What it needs at its start comes first in the text.
         NSMutableDictionary<NSNumber *, NSValue *> *had = [NSMutableDictionary dictionary];
         mast_lack **list = calloc(lines.count + 1, sizeof *list);
