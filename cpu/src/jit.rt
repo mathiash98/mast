@@ -130,7 +130,7 @@ const MOST_ALIASES: u64 = 1 << 16;
 const MANY_HERES: u64 = 1 << 16;
 /// Of each generation: where its last block ends, and how many times it was dropped.
 const ENDS: u64 = 384;
-/// The table that `translate::WORDS` names.
+/// The tables that `translate::WORDS` names: for pshufd and shufps, pshuflw, and pshufhw.
 const WORDS: u64 = 368;
 const SERIALS: u64 = 640;
 /// How many addresses of instructions threads have breakpoints on by their debug registers, and those, see `breaks`.
@@ -299,7 +299,7 @@ fn make() -> u64 {
     let log = host::memory(ENTRIES << 4);
     let index = host::memory(BUCKETS << 3);
     let exits = host::memory(EXIT_TABLE * (MOST_GENERATIONS + 1));
-    let words = host::memory(256 << 4);
+    let words = host::memory(3 * (256 << 4));
     let seen = host::memory(LONGEST);
     let calm = host::memory(CALM_PLACES * CALM_SIZE);
     set(r.wrapping_add(SEEN_BYTES), seen);
@@ -313,6 +313,14 @@ fn make() -> u64 {
         let from = (((lane >> 2) >> (((lane & 3) << 1) as u32)) & 3) + if lane & 2 != 0 { 4 } else { 0 };
         let bytes = from.wrapping_mul(0x04040404).wrapping_add(0x03020100);
         unsafe { store(words.wrapping_add(lane << 2) as usize as *mut u32, bytes as u32) };
+        lane = lane.wrapping_add(1);
+    }
+    // pshuflw's and pshufhw's.
+    lane = 256;
+    while lane < 768 {
+        let (low, high) = translate::shuffle_indices(lane >> 8, lane & 255);
+        set(words.wrapping_add(lane << 4), low);
+        set(words.wrapping_add(lane << 4).wrapping_add(8), high);
         lane = lane.wrapping_add(1);
     }
     set(r.wrapping_add(WORDS), words);

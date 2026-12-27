@@ -1596,7 +1596,7 @@ fn operands_fit(insn: &Insn) -> bool {
 /// An instruction with one or two of ah to bh: bits 8 to 15 of rax to rbx. They go to HIGH_A and HIGH_B, the template
 /// takes them for the low bytes of registers, and what it writes goes back.
 fn high_bytes(t: &mut T, insn: &Insn) -> bool {
-    let one = insn.op == ops::MOV || insn.op == ops::ALU || insn.op == ops::TEST || insn.op == ops::UNARY || insn.op == ops::SETCC
+    let one = insn.op == ops::MOV || insn.op == ops::ALU || insn.op == ops::TEST || insn.op == ops::UNARY || insn.op == ops::SETCC || insn.op == ops::MULDIV
         || insn.op == ops::SHIFT || ((insn.op == ops::XCHG || insn.op == ops::XADD) && insn.direct);
     if !one || insn.size != 0 || insn.rex || insn.lock || shortened(insn) { return false; }
     let (ra, rb) = (register_of(insn, insn.a), register_of(insn, insn.b));
@@ -1606,7 +1606,7 @@ fn high_bytes(t: &mut T, insn: &Insn) -> bool {
     if high_a { t.put(extract(true, false, HIGH_A, host(ra - 4), 8, 8)); rename(&mut low, insn.a, HIGH_A); }
     if high_b { t.put(extract(true, false, HIGH_B, host(rb - 4), 8, 8)); rename(&mut low, insn.b, HIGH_B); }
     if !instruction(t, &low) { return false; }
-    let writes = insn.op != ops::TEST && !(insn.op == ops::ALU && insn.sub == 7);
+    let writes = insn.op != ops::TEST && insn.op != ops::MULDIV && !(insn.op == ops::ALU && insn.sub == 7);
     // xadd of a register with itself leaves the sum, which is its first operand's.
     if high_b && insn.op == ops::XADD { t.put(insert(true, host(rb - 4), HIGH_B, 8, 8)); }
     if high_a && writes { t.put(insert(true, host(ra - 4), HIGH_A, 8, 8)); }
@@ -1918,7 +1918,20 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             true
         }
         ops::POP => {
-            if size != word(insn) || in_memory(insn, insn.a) { return false; }
+            if size != word(insn) { return false; }
+            if in_memory(insn, insn.a) {
+                // An address by the stack pointer is of the one after the load.
+                if insn.base == 4 { return false; }
+                t.put(mov(true, AT, 27));
+                t.at(4, NO_REGISTER, 0, BIAS);
+                t.check(insn, size, READ);
+                t.through(memory(size, LOAD, B, AT, 0));
+                t.address(insn, true);
+                t.check(insn, size, WRITE);
+                t.through(memory(size, STORE, B, AT, 0));
+                t.put(add_sub_imm(!insn.low, false, false, 27, 27, word_bytes(insn), false));
+                return true;
+            }
             t.put(mov(true, AT, 27));
             t.at(4, NO_REGISTER, 0, BIAS);
             t.check(insn, size, READ);
@@ -1984,16 +1997,24 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             t.through(memory(2, LOAD, T3, AT, 0));
             t.put(lsr_imm(true, T1, T3, 16));
             t.slow_zero(T1, true, insn.at);
+            t.put(memory(3, LOAD, T2, STATE, MXCSR));
             t.put(memory(3, STORE, T3, STATE, MXCSR));
-            // What the host's arithmetic raised was for the old one. FPCR is set again when it is next needed.
+            // What the host's arithmetic raised was for the old one.
             t.put(read_raised(T1));
             let at = t.here();
             t.put(branch_zero(at, at + 8, T1, false));
             t.put(write_raised(ZR));
+            // FPCR is set again when it is next needed. It stays if all but the flags of what was raised is as it was: most code
+            // that loads MXCSR puts back what it had, and each write takes 10 ns.
+            t.put(logic(true, EOR, false, T2, T2, T3, LSL, 0));
+            t.put(extract(true, false, T2, T2, 6, 10));
+            let kept = t.here();
+            t.put(0);
             t.put(read_control(T1));
             let at = t.here();
             t.put(branch_zero(at, at + 8, T1, false));
             t.put(write_control(ZR));
+            patch(kept, branch_zero(kept, t.c.here(), T2, false));
             t.mxcsr_plain = false;
             true
         }
@@ -3949,15 +3970,57 @@ fn bit_test(t: &mut T, insn: &Insn) -> bool {
     true
 }
 
+/// The same of 8 bits, in ax, and of 16, in dx:ax, with 64 bits of the host. The other bits of the registers stay.
+fn small_multiply_divide(t: &mut T, insn: &Insn, b: u64) {
+    let n = bits(insn.size);
+    let signed = insn.sub & 1 != 0;
+    let (rax, rdx) = (host(0), host(2));
+    t.put(extract(true, signed, T4, b, 0, n));
+    if insn.sub < 2 {
+        t.put(extract(true, signed, T3, rax, 0, n));
+        t.put(multiply(true, T3, T3, T4, ZR));
+        if signed {
+            t.put(extract(true, true, T2, T3, 0, n));
+            t.put(logic(true, EOR, false, T2, T2, T3, LSL, 0));
+        } else { t.put(lsr_imm(true, T2, T3, n)); }
+        // CF and OF: whether T2 isn't 0, as bit 0 of it.
+        t.put(unary(true, 4, T2, T2));
+        t.put(lsr_imm(true, T2, T2, 6));
+        t.put(logic(true, ORR, true, T2, ZR, T2, LSL, 0));
+        t.put(rmif(T2, 63, 2));
+        t.put(rmif(T2, 0, 1));
+        t.put(insert(true, rax, T3, 0, 16));
+        if n == 16 { t.put(lsr_imm(true, T3, T3, 16)); t.put(insert(true, rdx, T3, 0, 16)); }
+        return;
+    }
+    // The dividend in T3, and the quotient, which must fit, in T1.
+    if n == 8 { t.put(extract(true, signed, T3, rax, 0, 16)); }
+    else {
+        t.put(extract(true, false, T3, rax, 0, 16));
+        t.put(insert(true, T3, rdx, 16, 16));
+        if signed { t.put(extract(true, true, T3, T3, 0, 32)); }
+    }
+    t.slow_zero(T4, false, insn.at);
+    t.put(divide(true, signed, T1, T3, T4));
+    if signed {
+        t.put(extract(true, true, T2, T1, 0, n));
+        t.put(logic(true, EOR, false, T2, T2, T1, LSL, 0));
+    } else { t.put(lsr_imm(true, T2, T1, n)); }
+    t.slow_zero(T2, true, insn.at);
+    t.put(multiply_subtract(true, T2, T1, T4, T3));
+    t.put(insert(true, rax, T1, 0, n));
+    if n == 8 { t.put(insert(true, rax, T2, 8, 8)); } else { t.put(insert(true, rdx, T2, 0, 16)); }
+}
+
 /// mul, imul, div and idiv of rdx:rax, or edx:eax, by one operand. A divide that would fault, or whose dividend
 /// needs more than rax, goes to the interpreter before anything changes; dividing changes no flag.
 fn multiply_divide(t: &mut T, insn: &Insn) -> bool {
     let size = insn.size;
-    if size < 2 { return false; }
     let wide = size == 3;
     let signed = insn.sub & 1 != 0;
     let (rax, rdx) = (host(0), host(2));
     let b = source(t, insn, insn.a, B);
+    if size < 2 { small_multiply_divide(t, insn, b); return true; }
     if insn.sub < 2 {
         // The low half in T3, the high in T4, and in T2 what isn't 0 if the product needs the high half.
         if wide {
@@ -4077,16 +4140,19 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
     if (op == ops::INT_TO_FLOAT || op == ops::FLOAT_TO_GPR) && insn.x != 2 && insn.x != 3 { return false; }
     t.plain_mxcsr(rip);
     if t.alternate { scalar_alternate(t, insn); return true; }
-    // The source in B: a register of the SIMD unit's, a general one, or memory.
-    let source_size = if op == ops::INT_TO_FLOAT { insn.x } else { size };
-    if insn.direct {
-        if rm_xmm { t.put(fp_to(source_size == 3, B, insn.rm)); }
-        else { t.put(mov(source_size == 3, B, host(insn.rm))); }
-    } else {
+    // The source is `b`, and B has its bits, for the checks alone: what computes with them waits for the way out of the SIMD unit
+    // and back, 3 ns a step on an M6 for 0.6. The same for A and `a`, the first source.
+    let mut b = QS;
+    if rm_xmm {
+        b = low_vector_source(t, insn, size);
+        t.put(fp_to(double, B, b));
+    } else if insn.direct { t.put(mov(insn.x == 3, B, host(insn.rm))); }
+    else {
         t.address(insn, true);
-        t.check(insn, source_size, READ);
-        t.through(memory(source_size, LOAD, B, AT, 0));
+        t.check(insn, insn.x, READ);
+        t.through(memory(insn.x, LOAD, B, AT, 0));
     }
+    let a = insn.v;
     let (low, high, low_b, high_b) = arithmetic_range(if op == ops::FSQRT { 6 } else { insn.sub }, double);
     let top = if double { 2047 } else { 255 };
     match op {
@@ -4101,18 +4167,16 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
                 t.in_range(A, double, low, high, true, rip);
                 t.in_range(B, double, low_b, high_b, sub != 4, rip);
             }
-            t.put(fp_from(double, QR, A));
-            t.put(fp_from(double, QS, B));
             match sub {
-                0 => t.put(fp_arith(double, FADD, QR, QR, QS)),
-                1 => t.put(fp_arith(double, FMUL, QR, QR, QS)),
-                2 => t.put(fp_arith(double, FSUB, QR, QR, QS)),
-                4 => t.put(fp_arith(double, FDIV, QR, QR, QS)),
+                0 => t.put(fp_arith(double, FADD, QR, a, b)),
+                1 => t.put(fp_arith(double, FMUL, QR, a, b)),
+                2 => t.put(fp_arith(double, FSUB, QR, a, b)),
+                4 => t.put(fp_arith(double, FDIV, QR, a, b)),
                 _ => {
                     // The destination if it is less, or greater, else the source: so the source for a NaN or two
                     // zeros. fcmgt raises invalid for any NaN, as x86 does.
-                    if sub == 3 { t.put(fp_mask(double, FCMGT, Q2, QS, QR)); } else { t.put(fp_mask(double, FCMGT, Q2, QR, QS)); }
-                    t.put(vlogic(VBSL, Q2, QR, QS));
+                    if sub == 3 { t.put(fp_mask(double, FCMGT, Q2, b, a)); } else { t.put(fp_mask(double, FCMGT, Q2, a, b)); }
+                    t.put(vlogic(VBSL, Q2, a, b));
                     t.put(vlogic(VORR, QR, Q2, Q2));
                 }
             }
@@ -4124,8 +4188,7 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
             t.put(lsr_imm(double, T1, B, if double { 63 } else { 31 }));
             t.slow_zero(T1, true, rip);
             t.in_range(B, double, low, high, true, rip);
-            t.put(fp_from(double, QS, B));
-            t.put(fp_sqrt(double, QR, QS));
+            t.put(fp_sqrt(double, QR, b));
             vector_copy(t, insn.reg, insn.v);
             t.put(v_insert_low(size, insn.reg, QR));
         }
@@ -4133,19 +4196,15 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
             t.put(fp_to(double, A, insn.v));
             t.in_range(A, double, 1, top, true, rip);
             t.in_range(B, double, 1, top, true, rip);
-            t.put(fp_from(double, QR, A));
-            t.put(fp_from(double, QS, B));
             // comisd takes a quiet NaN for invalid, ucomisd only a signaling one, as fcmpe and fcmp do.
-            t.put(fp_compare(double, QR, QS, insn.sub != 0));
+            t.put(fp_compare(double, a, b, insn.sub != 0));
             ordered_flags(t);
         }
         ops::FCMP => {
             t.put(fp_to(double, A, insn.v));
             t.in_range(A, double, 1, top, true, rip);
             t.in_range(B, double, 1, top, true, rip);
-            t.put(fp_from(double, QR, A));
-            t.put(fp_from(double, QS, B));
-            compare_scalar(t, relation(insn), double, QR, QS);
+            compare_scalar(t, relation(insn), double, a, b);
             vector_copy(t, insn.reg, insn.v);
             t.put(v_insert_low(size, insn.reg, Q2));
         }
@@ -4154,17 +4213,16 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
             let how = insn.imm & 15;
             let mode = if how & 4 != 0 { 0 } else { how & 3 };
             t.in_range(B, double, 1, top, true, rip);
-            t.put(fp_from(double, QS, B));
             if mode == 0 && how & 8 == 0 {
                 // To the nearest as FPCR has it, with inexact.
-                t.put(fp_round(double, FRINTX, QR, QS));
+                t.put(fp_round(double, FRINTX, QR, b));
             } else {
                 let op = match mode { 0 => FRINTN, 1 => FRINTM, 2 => FRINTP, _ => FRINTZ };
-                t.put(fp_round(double, op, QR, QS));
+                t.put(fp_round(double, op, QR, b));
                 if how & 8 == 0 {
                     // Inexact if a number that isn't a NaN changed.
-                    t.put(fp_mask(double, FCMEQ, Q2, QR, QS));
-                    t.put(fp_mask(double, FCMEQ, Q3, QS, QS));
+                    t.put(fp_mask(double, FCMEQ, Q2, QR, b));
+                    t.put(fp_mask(double, FCMEQ, Q3, b, b));
                     t.put(vlogic(VBIC, Q3, Q3, Q2));
                     t.put(fp_to(true, T1, Q3));
                     let skip = t.here();
@@ -4188,15 +4246,13 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
             let wide = insn.x == 3;
             let bias = if double { 1023 } else { 127 };
             t.in_range(B, double, 1, bias + if wide { 61 } else { 29 }, true, rip);
-            t.put(fp_from(double, QS, B));
-            t.put(fp_to_int(wide, double, insn.sub != 0, host(insn.reg), QS));
+            t.put(fp_to_int(wide, double, insn.sub != 0, host(insn.reg), b));
         }
         _ => {
             // To the other size: from a double, one that isn't too small for a normal float; from a float, any but
             // a denormal. The host makes a NaN quiet and keeps the top of its fraction, as x86 does.
             t.in_range(B, double, if double { 1023 - 126 } else { 1 }, top, true, rip);
-            t.put(fp_from(double, QS, B));
-            t.put(fp_convert(!double, QR, QS));
+            t.put(fp_convert(!double, QR, b));
             vector_copy(t, insn.reg, insn.v);
             t.put(v_insert_low(if double { 2 } else { 3 }, insn.reg, QR));
         }
@@ -4263,14 +4319,10 @@ fn above_from(t: &mut T, insn: &Insn, b: u64) -> u64 {
 /// The flags of comisd and ucomisd after fcmp: CF for less or unordered, ZF for equal or unordered, PF for unordered;
 /// SF, OF and AF clear.
 fn ordered_flags(t: &mut T) {
-    t.put(cset(T1, LT));
-    t.put(cset(T2, EQ));
-    t.put(cset(T3, VS));
     t.put(cset(PF, VC));
-    t.put(logic(true, ORR, false, T2, T2, T3, LSL, 0));
-    t.put(logic(true, ORR, false, T1, ZR, T1, LSL, 29));
-    t.put(logic(true, ORR, false, T1, T1, T2, LSL, 30));
-    t.put(write_flags(T1));
+    // axflag makes Z of equal or unordered, C of neither less nor unordered, and N and V 0. All of the Mac's processors have it.
+    t.put(AXFLAG);
+    t.put(CFINV);
     t.put(movz(true, false, AF, 0, 0));
 }
 
@@ -4449,7 +4501,7 @@ fn any_lane(t: &mut T, q: u64, rip: u64) {
 }
 
 /// The index bytes of `tbl` for pshufd, pshuflw and pshufhw.
-fn shuffle_indices(sub: u64, how: u64) -> (u64, u64) {
+pub fn shuffle_indices(sub: u64, how: u64) -> (u64, u64) {
     let mut bytes = [0u64; 16];
     let mut i = 0u64;
     while i < 16 { bytes[i as usize] = i; i += 1; }
@@ -4542,34 +4594,27 @@ pub fn vector_copy(t: &mut T, d: u64, n: u64) { if d != n { t.put(v_logic(VORR, 
 
 /// The signs of the lanes of `q` in `d`: of its bytes, or of floats or doubles.
 pub fn sign_mask(t: &mut T, d: u64, q: u64, bytes: bool, size: u64) {
+    if bytes || size == 2 {
+        // Each sign to the lowest bit of its lane, then neighbours together, each step to lanes twice as wide.
+        if bytes {
+            t.put(v_shift_right(false, 0, Q2, q, 7));
+            t.put(v_shift_right_add(1, Q2, Q2, 7));
+            t.put(v_shift_right_add(2, Q2, Q2, 14));
+            t.put(v_shift_right_add(3, Q2, Q2, 28));
+        } else {
+            t.put(v_shift_right(false, 2, Q2, q, 31));
+            t.put(v_shift_right_add(3, Q2, Q2, 31));
+        }
+        t.put(v_lane_to(0, T3, Q2, 0));
+        t.put(v_lane_to(0, T4, Q2, 8));
+        t.put(logic(true, ORR, false, d, T3, T4, LSL, if bytes { 8 } else { 2 }));
+        return;
+    }
     t.put(fp_to(true, T3, q));
     t.put(v_high_to(T4, q));
-    if bytes {
-        // The sign of each byte, gathered by a multiplication: bit 7 of byte i goes to bit 56 + i.
-        t.constant(T1, 0x0101010101010101);
-        t.put(lsr_imm(true, T3, T3, 7));
-        t.put(lsr_imm(true, T4, T4, 7));
-        t.put(logic(true, AND, false, T3, T3, T1, LSL, 0));
-        t.put(logic(true, AND, false, T4, T4, T1, LSL, 0));
-        t.constant(T1, 0x0102040810204080);
-        t.put(multiply(true, T3, T3, T1, ZR));
-        t.put(multiply(true, T4, T4, T1, ZR));
-        t.put(lsr_imm(true, T3, T3, 56));
-        t.put(lsr_imm(true, T4, T4, 56));
-        t.put(logic(true, ORR, false, d, T3, T4, LSL, 8));
-    } else if size == 3 {
-        t.put(lsr_imm(true, T3, T3, 63));
-        t.put(lsr_imm(true, T4, T4, 63));
-        t.put(logic(true, ORR, false, d, T3, T4, LSL, 1));
-    } else {
-        t.put(extract(true, false, T1, T3, 31, 1));
-        t.put(lsr_imm(true, T2, T3, 63));
-        t.put(logic(true, ORR, false, T1, T1, T2, LSL, 1));
-        t.put(extract(true, false, T2, T4, 31, 1));
-        t.put(logic(true, ORR, false, T1, T1, T2, LSL, 2));
-        t.put(lsr_imm(true, T2, T4, 63));
-        t.put(logic(true, ORR, false, d, T1, T2, LSL, 3));
-    }
+    t.put(lsr_imm(true, T3, T3, 63));
+    t.put(lsr_imm(true, T4, T4, 63));
+    t.put(logic(true, ORR, false, d, T3, T4, LSL, 1));
 }
 
 /// The packed forms of SSE that take NEON an instruction or a few: arithmetic and comparisons of whole numbers, logic, shifts, shuffles,
@@ -4609,13 +4654,10 @@ pub fn packed(t: &mut T, insn: &Insn) -> bool {
             // By the low quadword of the source, which ushl and sshl take from each lane's low byte: one of 128 or
             // more is 127, which shifts every bit out as it does on x86, and a right shift is a negative one.
             let b = vector_source(t, insn);
-            t.put(fp_to(true, T1, b));
-            t.put(lsr_imm(true, T2, T1, 7));
-            let skip = t.here();
-            t.put(branch_zero(skip, skip + 8, T2, false));
-            t.put(movz(true, false, T1, 127, 0));
-            if sub != 0 { t.put(add_sub(true, true, false, T1, ZR, T1, LSL, 0)); }
-            t.put(v_dup(0, Q2, T1));
+            t.put(fp_least_7(Q2, b));
+            t.put(fp_shift_right(Q2, Q2, 57));
+            if sub != 0 { t.put(v2(V_NEG, 0, Q2, Q2)); }
+            t.put(v_dup_lane(0, Q2, Q2, 0));
             t.put(v3(if sub == 2 { V_SSHL } else { V_USHL }, size, insn.reg, insn.v, Q2));
             return true;
         }
@@ -4687,8 +4729,9 @@ pub fn packed(t: &mut T, insn: &Insn) -> bool {
         ops::UNPCK => t.put(v_permute(if sub != 0 { V_ZIP2 } else { V_ZIP1 }, size, d, a, b)),
         ops::PSHUF => {
             if sub == 0 { shuffle_words(t, d, b, how); return true; }
-            let (low, high) = shuffle_indices(sub, how);
-            vector_constant(t, Q2, low, high);
+            // The tables of pshuflw and pshufhw come after that of words.
+            t.put(memory(3, LOAD, T1, STATE, WORDS));
+            t.put(fp_memory(4, true, Q2, T1, (sub << 12) + (how << 4)));
             t.put(v_table(false, d, b, Q2));
         }
         ops::SHUFP => {
@@ -4790,22 +4833,15 @@ fn lane_mask(t: &mut T, q: u64, chosen: u64, size: u64) {
     vector_constant(t, q, low, high);
 }
 
-/// Whether every bit of `q` is 0, as bit 0 of `d`, with `other` free.
-fn all_zero(t: &mut T, d: u64, other: u64, q: u64) {
-    t.put(fp_to(true, d, q));
-    t.put(v_high_to(other, q));
-    t.put(logic(true, ORR, false, d, d, other, LSL, 0));
-    t.put(unary(true, 4, d, d));
-    t.put(lsr_imm(true, d, d, 6));
-}
-
 /// The flags of ptest: ZF if no bit of Q2 is set, CF if none of Q3 is, the others clear.
 pub fn test_flags(t: &mut T) {
-    all_zero(t, T1, T2, Q2);
-    all_zero(t, T3, T4, Q3);
-    t.put(logic(true, ORR, false, T1, ZR, T1, LSL, 30));
-    t.put(logic(true, ORR, false, T1, T1, T3, LSL, 29));
-    t.put(write_flags(T1));
+    // The greatest word of each in words 0 and 1, and whether it is 0 in bits 0 to 31 and 32 to 63 of T1.
+    t.put(v3(V_UMAXP, 2, Q2, Q2, Q3));
+    t.put(v3(V_UMAXP, 2, Q2, Q2, Q2));
+    t.put(v2(V_CMEQ_ZERO, 2, Q2, Q2));
+    t.put(fp_to(true, T1, Q2));
+    t.put(logic(true, ANDS, false, ZR, ZR, ZR, LSL, 0));
+    t.put(rmif(T1, 62, 6));
     t.put(movz(true, false, PF, 1, 0));
     t.put(movz(true, false, AF, 0, 0));
 }
@@ -4962,9 +4998,8 @@ fn estimate(t: &mut T, insn: &Insn) -> bool {
     let high = if root { 254 } else { 252 };
     let mut b = if insn.x == 0 { low_vector_source(t, insn, 2) } else { vector_source(t, insn) };
     if insn.x == 0 {
-        // The one lane, with zeros above it.
-        t.put(fp_to(false, T1, b));
-        t.put(fp_from(false, QS, T1));
+        // The one number in every lane: zeros would be divided by, which costs 12 ns.
+        t.put(v_dup_lane(2, QS, b, 0));
         b = QS;
     }
     outside(t, b, false, 1, high, true);
