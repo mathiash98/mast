@@ -121,6 +121,8 @@ pub trait Vm: Place {
     fn decommit(&self, at: u64, size: u64);
     /// Gives back what pages hold that the program may read and write. They are zero, and usable as before, at every moment.
     fn renew(&self, at: u64, size: u64);
+    /// A byte at `to` for each of these pages: 0 if nobody used it since the program got it, so that it is still zero.
+    fn touched(&self, at: u64, size: u64, to: u64);
     /// Drops what the translator made of code in these pages, which are about to change.
     fn forget_code(&self, at: u64, size: u64);
     /// The instructions that threads have breakpoints on by their debug registers, from now on.
@@ -335,12 +337,12 @@ pub trait Threads: Place {
     /// Puts `new` in the place of `old` in a word of 4 or 8 bytes that the program's own code changes at any time, and tells
     /// whether `old` was there. What is read afterwards is read after it.
     fn exchange(&self, at: u64, size: u64, old: u64, new: u64) -> bool;
-    /// Has the thread of these records, which is asked to stop, leave an ARM64 program's code: that never asks by itself.
-    fn stop_now(&self, record: u64);
     /// Takes the lock that is in this word of the runtime's memory, which is 0 while nobody has it, and gives it back. It is held for a
     /// moment only, and nothing is waited for meanwhile. True if another thread had it.
     fn brief_lock(&self, at: u64) -> bool;
     fn brief_unlock(&self, at: u64);
+    /// Has the thread of these records, which is asked to stop, leave an ARM64 program's code: that never asks by itself.
+    fn stop_now(&self, record: u64);
     /// Lets another thread run.
     fn give_way(&self);
     /// The readers in Blood, see `readers/`: what is kept of a cabinet's folder of this kind, or 0; where its next block's `plain`

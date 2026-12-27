@@ -1,6 +1,7 @@
 tape_mmap runtime::host::mmap iiiiii>i
 tape_munmap runtime::host::munmap ii>i
 mprotect runtime::host::mprotect iii>i
+mincore runtime::host::mincore iii>i
 tape_calloc runtime::host::calloc ii>i
 tape_malloc runtime::host::malloc i>i
 tape_realloc runtime::host::realloc ii>i
@@ -197,9 +198,9 @@ tape_start_thread runtime::host::mast_start_thread i>i
 mast_end_thread runtime::host::mast_end_thread >i
 tape_start_watcher runtime::host::mast_start_watcher i>i
 mast_exchange runtime::host::mast_exchange iiii>i
-mast_folder_begin runtime::host::mast_folder_begin i>i
 mast_lock_word runtime::host::mast_lock_word i>i
 os_unfair_lock_unlock runtime::host::os_unfair_lock_unlock i>i
+mast_folder_begin runtime::host::mast_folder_begin i>i
 mast_folder_block runtime::host::mast_folder_block iiii>i
 mast_folder_end runtime::host::mast_folder_end i>i
 tape_counter_scale runtime::host::mast_counter_scale >i

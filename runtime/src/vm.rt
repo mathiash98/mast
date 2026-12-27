@@ -71,6 +71,9 @@ const ROOM: u64 = 262144;
 // loads a level has tens of thousands of regions, and a search from the bottom for each allocation held up all its threads.
 const CLASSES: u64 = 128;
 const HINTS: u64 = ROOM * REGION;
+/// The same for a search from the top: above this address there isn't that much free. 0 for one that nobody searched for yet.
+const TOPS: u64 = HINTS + PLACES.len() as u64 * CLASSES * 8;
+const ALL_REGIONS: u64 = TOPS + PLACES.len() as u64 * CLASSES * 8;
 
 pub fn page(pages: u64, at: u64) -> u64 {
     if at >> 47 != 0 { return 0; }
@@ -111,9 +114,6 @@ pub fn check(pages: u64, at: u64, size: u64, need: u64) -> Result<(), Fault> {
     }
 }
 
-/// The table's bits for a PAGE_ constant.
-fn bits(protect: u64) -> Option<u64> {
-    let base = match protect & 0xFF {
 /// Whether all of these pages can be read and written, and are nothing else: no guard, no code, no copy.
 pub fn plain(pages: u64, at: u64, size: u64) -> bool {
     let mut here = at & !0xFFF;
@@ -131,6 +131,9 @@ pub fn plain(pages: u64, at: u64, size: u64) -> bool {
     true
 }
 
+/// The table's bits for a PAGE_ constant.
+fn bits(protect: u64) -> Option<u64> {
+    let base = match protect & 0xFF {
         0x01 => 0, 0x02 => READ, 0x04 => READ | WRITE, 0x08 => READ | WRITE | COPY, 0x10 => READ | EXECUTE | ONLY_EXECUTE,
         0x20 => READ | EXECUTE, 0x40 => READ | WRITE | EXECUTE, 0x80 => READ | WRITE | EXECUTE | COPY,
         _ => return None,
@@ -164,6 +167,7 @@ fn class_of(units: u64) -> u64 {
 /// The least size of a class.
 fn least_of(class: u64) -> u64 { if class < 7 { class + 1 } else { (4 + ((class - 7) & 3)) << ((class - 7) / 4 + 1) } }
 fn hint<S: Place>(s: &S, place: u64, class: u64) -> u64 { s.p(REGIONS) + HINTS + (place * CLASSES + class) * 8 }
+fn top<S: Place>(s: &S, place: u64, class: u64) -> u64 { s.p(REGIONS) + TOPS + (place * CLASSES + class) * 8 }
 /// Between two regions, or a region and the end of a place, there is this much free now.
 fn note_free<S: Place>(s: &S, i: u64) {
     let before = if i == 0 { 0 } else { round_up(peek(region(s, i - 1)) + peek(region(s, i - 1) + 8), 0x10000) };
@@ -177,6 +181,8 @@ fn note_free<S: Place>(s: &S, i: u64) {
             while class < CLASSES && least_of(class) <= units {
                 let at = hint(s, place, class);
                 if peek(at) > from { poke(at, from); }
+                let at = top(s, place, class);
+                if peek(at) != 0 && peek(at) < to { poke(at, to); }
                 class += 1;
             }
         }
@@ -222,7 +228,7 @@ fn inside<S: Place>(s: &S, at: u64, size: u64) -> bool {
 
 fn add<S: Place>(s: &S, at: u64, size: u64, protect: u64, kind: u64) -> bool {
     let count = s.p(REGION_COUNT);
-    if s.p(REGIONS) == 0 { s.set_p(REGIONS, keep(HINTS + PLACES.len() as u64 * CLASSES * 8)); }
+    if s.p(REGIONS) == 0 { s.set_p(REGIONS, keep(ALL_REGIONS)); }
     if count + 1 >= ROOM { return false; }
     let i = after(s, at);
     let r = region(s, i);
@@ -238,21 +244,43 @@ fn add<S: Place>(s: &S, at: u64, size: u64, protect: u64, kind: u64) -> bool {
 /// No program gets this: the Mac has something there.
 pub fn withhold<S: Place>(s: &S, at: u64, size: u64) { add(s, at, size, 0x01, MEM_MAPPED); }
 
+/// The highest free place of this size and alignment between two addresses of one of the PLACES.
+fn look_down<S: Place>(s: &S, place: usize, size: u64, low: u64, high: u64, align: u64) -> Option<u64> {
+    if s.p(REGIONS) == 0 || size == 0 { return if size <= high - low && (high - size) & !(align - 1) >= low { Some((high - size) & !(align - 1)) } else { None }; }
+    let class = class_of(round_up(size, 0x10000) >> 16);
+    let known = top(s, place as u64, class);
+    // A search that began lower doesn't say what is above.
+    let all = high >= if peek(known) != 0 { peek(known) } else { self::place(s, place).1 };
+    let mut end = if peek(known) != 0 { least(high, peek(known)) } else { high };
+    let mut first = 0u64;
+    // The regions before number i all end before `end`.
+    let mut i = after(s, end - 1);
+    if i < s.p(REGION_COUNT) { end = least(end, peek(region(s, i))); }
+    while end > low {
+        let before = if i == 0 { 0 } else { peek(region(s, i - 1)) + peek(region(s, i - 1) + 8) };
+        let from = most(low, before);
+        if from < end {
+            if first == 0 && round_up(before, 0x10000) < end && round_up(end - round_up(before, 0x10000), 0x10000) >> 16 >= least_of(class) { first = end; }
+            if end >= size && (end - size) & !(align - 1) >= from {
+                if all && first != 0 { poke(known, first); }
+                return Some((end - size) & !(align - 1));
+            }
+        }
+        if i == 0 { break; }
+        i -= 1;
+        end = peek(region(s, i));
+    }
+    if all { poke(known, if first != 0 { first } else { most(low, 1) }); }
+    None
+}
+
 /// A free place of this size in one of the PLACES, from the bottom or the top.
 fn look<S: Place>(s: &S, place: usize, size: u64, down: bool) -> Option<u64> {
     let (low, high) = self::place(s, place);
     let high = if place == 1 && high > LAST_LOW { LAST_LOW } else { high };
     if size > high - low { return None; }
     if down {
-        let mut at = (high - size) & !0xFFFF;
-        loop {
-            if at < low { return None; }
-            let i = after(s, at);
-            if i >= s.p(REGION_COUNT) || peek(region(s, i)) >= at + size { return Some(at); }
-            let base = peek(region(s, i));
-            if base < size { return None; }
-            at = (base - size) & !0xFFFF;
-        }
+        return look_down(s, place, size, low, high, 0x10000);
     }
     if s.p(REGIONS) == 0 { return Some(low); }
     let class = class_of(round_up(most(size, 1), 0x10000) >> 16);
@@ -323,12 +351,14 @@ pub fn allocate<S: Vm>(s: &S, at: u64, size: u64, kind: u64, protect: u64, below
         return Err(INVALID_PARAMETER_5);
     }
     if kind & (MEM_RESET | MEM_RESET_UNDO) != 0 {
-        // The contents may stay, and here they do.
         if kind & (MEM_COMMIT | MEM_RESERVE) != 0 { return Err(INVALID_PARAMETER_5); }
-        return match find(s, at) {
-            Some(_) => Ok((at & !0xFFF, round_up(at + size, 4096) - (at & !0xFFF))),
-            None => Err(CONFLICTING_ADDRESSES),
-        };
+        if find(s, at).is_none() { return Err(CONFLICTING_ADDRESSES); }
+        // The contents are gone. A program that hears that it can't have them back makes them again.
+        if kind & MEM_RESET_UNDO != 0 { return Err(NO_MEMORY); }
+        // What is beside the range in its first and last page is still wanted.
+        let (from, to) = (round_up(at, 4096), (at + size) & !0xFFF);
+        if from < to { discard(s, from, to - from); }
+        return Ok((at & !0xFFF, round_up(at + size, 4096) - (at & !0xFFF)));
     }
     if kind & MEM_RESERVE == 0 && at != 0 {
         let base = at & !0xFFF;
@@ -476,14 +506,7 @@ pub fn place_between<S: Vm>(s: &S, size: u64, lowest: u64, highest: u64, align: 
         let end = least(high, if s.narrow() { least(highest + 1, s.p(NARROW)) } else { highest + 1 });
         if end <= low || size > end - low { continue; }
         if down {
-            let mut at = (end - size) & !(align - 1);
-            while at >= low {
-                let i = after(s, at);
-                if i >= s.p(REGION_COUNT) || peek(region(s, i)) >= at + size { return Some(at); }
-                let base = peek(region(s, i));
-                if base < size { break; }
-                at = (base - size) & !(align - 1);
-            }
+            if let Some(at) = look_down(s, *place, size, low, end, align) { return Some(at); }
         } else {
             let known = if align >= 0x10000 && s.p(REGIONS) != 0 { peek(hint(s, *place as u64, class_of(round_up(most(size, 1), 0x10000) >> 16))) } else { 0 };
             let mut at = round_up(most(low, known), align);
@@ -531,9 +554,11 @@ pub fn protect<S: Vm>(s: &S, at: u64, size: u64, protect: u64) -> Result<(u64, u
     }
     // A writable page of an image is the process's own from the start.
     let image = peek(r + 24) & KIND == MEM_IMAGE;
-    if protect & 0x88 != 0 && !image { return Err(INVALID_PAGE_PROTECTION); }
-    // A view gets no more rights than it was mapped with: VirtualProtect's documentation wants them compatible.
+    // A view gets no more rights than it was mapped with: VirtualProtect's documentation wants them compatible. One that was mapped to
+    // be copied when it is written can be that again.
     let (given, wanted) = (peek(r + 16) & 0xFF, protect & 0xFF);
+    let copied = peek(r + 24) & KIND == MEM_MAPPED && (given == 0x08 && wanted == 0x08 || given == 0x80);
+    if protect & 0x88 != 0 && !image && !copied { return Err(INVALID_PAGE_PROTECTION); }
     if peek(r + 24) & KIND == MEM_MAPPED && (wanted & 0x44 != 0 && given & 0x22 != 0 || wanted & 0x70 != 0 && given < 0x10) { return Err(SECTION_PROTECTION); }
     let old = constant(page(s.t(PAGES), base));
     set_pages(s, base, length, value);
@@ -563,7 +588,17 @@ pub fn query<S: Place>(s: &S, at: u64) -> Option<(u64, u64, u64, u64, u64, u64, 
     // Where the translator has been is no one's business.
     let first = page(s.t(PAGES), base) & !CODE;
     let mut here = base + 4096;
-    while here < end && page(s.t(PAGES), here) & !CODE == first { here += 4096; }
+    let eight = first * 0x0101010101010101;
+    while here < end {
+        // A region of a gigabyte has a quarter million pages: eight at a time where that goes.
+        if here & 0x7FFF == 0 && end - here >= 0x8000 {
+            let part = peek(s.t(PAGES) + (here >> 32) * 8);
+            if part == 0 && first == 0 { here = part_end(here, end); continue; }
+            if part != 0 && peek(part + ((here >> 12) & 0xFFFFF)) & !(CODE * 0x0101010101010101) == eight { here += 0x8000; continue; }
+        }
+        if page(s.t(PAGES), here) & !CODE != first { break; }
+        here += 4096;
+    }
     if first & COMMITTED_PAGE == 0 {
         return Some((base, start, peek(r + 16), least(here, end) - base, MEM_RESERVE, 0, peek(r + 24) & KIND));
     }
@@ -622,6 +657,16 @@ pub fn view_pages<S: Vm>(s: &S, at: u64, size: u64, protect: u64) -> bool {
     match bits(protect) { Some(value) => commit(s, at, round_up(size, 4096), value), None => false }
 }
 
+/// Where the region with this address ends, or 0 if there is none.
+pub fn end_of<S: Place>(s: &S, at: u64) -> u64 { match find(s, at) { Some(r) => peek(r) + peek(r + 8), None => 0 } }
+
+/// What one page is: its protection and the kind of its memory, or None if it isn't committed.
+pub fn page_kind<S: Place>(s: &S, at: u64) -> Option<(u64, u64)> {
+    let may = page(s.t(PAGES), at) & !CODE;
+    if may & COMMITTED_PAGE == 0 { return None; }
+    match find(s, at) { Some(r) => Some((constant(may), peek(r + 24) & KIND)), None => None }
+}
+
 /// The view that has this address: its base and size.
 pub fn view_of<S: Place>(s: &S, at: u64) -> Option<(u64, u64)> {
     match find(s, at) { Some(r) => if is_view(r) { Some((peek(r), peek(r + 8))) } else { None }, None => None }
@@ -657,16 +702,6 @@ pub fn drop_image<S: Vm>(s: &S, at: u64) {
 }
 
 /// Where the host has the page that the guest sees at SHARED.
-/// Where the region with this address ends, or 0 if there is none.
-pub fn end_of<S: Place>(s: &S, at: u64) -> u64 { match find(s, at) { Some(r) => peek(r) + peek(r + 8), None => 0 } }
-
-/// What one page is: its protection and the kind of its memory, or None if it isn't committed.
-pub fn page_kind<S: Place>(s: &S, at: u64) -> Option<(u64, u64)> {
-    let may = page(s.t(PAGES), at) & !CODE;
-    if may & COMMITTED_PAGE == 0 { return None; }
-    match find(s, at) { Some(r) => Some((constant(may), peek(r + 24) & KIND)), None => None }
-}
-
 pub fn shared_here<S: Place>(s: &S) -> u64 { SHARED.wrapping_add(s.p(SHARED_MOVED)) }
 
 /// `KUSER_SHARED_DATA`, which is in none of the regions that a program can free.
@@ -680,6 +715,7 @@ pub fn grow<S: Vm>(s: &S, at: u64) -> bool {
     set_page(s.t(PAGES), page_at, READ | WRITE | COMMITTED_PAGE);
     s.guard(page_at, 4096, READ | WRITE | COMMITTED_PAGE);
     poke(s.t(TEB) + 0x10, page_at);
+    if s.narrow() && s.t(TEB32) != 0 { poke32(s.t(TEB32) + 8, page_at); }
     let next = page_at - 4096;
     // The last page stays out of reach.
     if next <= s.t(STACK_LOW) { return false; }

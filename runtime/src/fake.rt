@@ -169,6 +169,7 @@ impl GuestMem for Fake { fn span(&self, at: u64, _size: u64, need: u64) -> Resul
 impl Vm for Fake {
     fn commit(&self, _at: u64, _size: u64) -> bool { false }
     fn decommit(&self, _at: u64, _size: u64) {}
+    fn touched(&self, _at: u64, size: u64, to: u64) { fill(to, 1, size / 4096); }
     fn renew(&self, _at: u64, _size: u64) {}
     fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _shared: bool) -> bool { false }
     fn flush_view(&self, _at: u64, _size: u64) -> bool { false }
@@ -352,9 +353,9 @@ impl Threads for Fake {
         if size == 4 { if peek32(at) != old & 0xFFFFFFFF { return false; } poke32(at, new); } else { if peek(at) != old { return false; } poke(at, new); }
         true
     }
-    fn stop_now(&self, _record: u64) {}
     fn brief_lock(&self, _at: u64) -> bool { false }
     fn brief_unlock(&self, _at: u64) {}
+    fn stop_now(&self, _record: u64) {}
     fn give_way(&self) {}
     fn folder_begin(&self, _kind: u64) -> u64 { 0 }
     fn folder_block(&self, _folder: u64, _data: u64, _packed: u64, _plain: u64) -> u64 { 0 }

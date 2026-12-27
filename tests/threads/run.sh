@@ -100,7 +100,7 @@ for compiler in x86_64 i686; do
   $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/idle.c -o "$out/idle-$compiler.exe" -lws2_32
   echo "idle, $compiler"
   (cd "$out" && "$mast" run "idle-$compiler.exe") || failed=$((failed + 1))
-  $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/space.c -o "$out/space-$compiler.exe"
+  $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/space.c -o "$out/space-$compiler.exe" -lpsapi
   echo "many regions of memory, $compiler"
   (cd "$out" && "$mast" run "space-$compiler.exe") || failed=$((failed + 1))
   $compiler-w64-mingw32-gcc -O1 -Wall -static tests/threads/late.c -o "$out/late-$compiler.exe"

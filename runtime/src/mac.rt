@@ -54,6 +54,12 @@ pub fn large(size: u64) -> u64 { host::mmap(0, size, READ_WRITE, PRIVATE | NORES
 impl Vm for Mac {
     fn commit(&self, at: u64, size: u64) -> bool { host::mprotect(at, size, READ_WRITE) & 0xFFFFFFFF == 0 }
     fn decommit(&self, at: u64, size: u64) { reserve(at, size); }
+    fn touched(&self, at: u64, size: u64, to: u64) {
+        let good = host::mincore(at, size, to) & 0xFFFFFFFF == 0;
+        // 0x80 says that the memory is no file's. All else is of a page that is there, or that the Mac put away.
+        let mut i = 0u64;
+        while i < size / 4096 { poke8(to + i, if good { peek8(to + i) & 0x7F } else { 1 }); i += 1; }
+    }
     fn renew(&self, at: u64, size: u64) { host::mmap(at, size, READ_WRITE, PRIVATE | FIXED | NORESERVE | ANONYMOUS, FAILED, 0); }
     fn breaks(&self, list: u64, count: u64) { if !self.arm() { host::x86_breaks(self.thread, list, count); } }
     fn forget_code(&self, at: u64, size: u64) { if self.arm() { crate::arm::forget(self, at, size); } else { host::x86_forget(self.thread, at, size); } }
@@ -611,14 +617,14 @@ impl Threads for Mac {
     }
     fn wake(&self, at: u64) { self.set_p(WAKES, self.p(WAKES) + 1); host::mast_wake(at); }
     fn exchange(&self, at: u64, size: u64, old: u64, new: u64) -> bool { host::mast_exchange(at, size, old, new) != 0 }
+    fn brief_lock(&self, at: u64) -> bool { host::mast_lock_word(at) != 0 }
+    fn brief_unlock(&self, at: u64) { host::os_unfair_lock_unlock(at); }
     fn folder_begin(&self, kind: u64) -> u64 { host::mast_folder_begin(kind) }
     fn folder_block(&self, folder: u64, data: u64, packed: u64, plain: u64) -> u64 { host::mast_folder_block(folder, data, packed, plain) }
     fn folder_end(&self, folder: u64) { host::mast_folder_end(folder); }
     fn give_way(&self) {
         host::mast_runtime_unlock();
         host::sched_yield();
-    fn brief_lock(&self, at: u64) -> bool { host::mast_lock_word(at) != 0 }
-    fn brief_unlock(&self, at: u64) { host::os_unfair_lock_unlock(at); }
         host::mast_runtime_lock();
     }
     fn new_thread(&self) -> u64 {
