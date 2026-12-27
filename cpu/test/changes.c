@@ -3,6 +3,7 @@
 
 // Code that writes code: a loop changes the constant of a function in another page and calls it, many times, with
 // the translator. Each call has to see the constant just written. Then functions so small that a block has them within it.
+// With a second argument, only this: one thread patches what another runs, four times for that many milliseconds.
 
 #include <pthread.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@ uint64_t x86_host_clock_page(uint64_t state, uint64_t page) { return 0; }
 
 uint64_t x86_cache(uint64_t what);
 uint64_t x86_collect(uint64_t *state);
+uint64_t x86_wants_collect(void);
 
 // Runs until something else than a collection stops it.
 static uint64_t run(uint64_t *state) {
@@ -132,6 +134,88 @@ static int rounds_end(uint64_t *state) {
     return wrong;
 }
 
+// One thread runs a function all the time, and another writes its constant and waits until the first has returned the new one. As
+// nothing writes or flushes in between, a block that is made of the old bytes and stays is never dropped. The writer is x86 code; or
+// the runtime, which changes the rights of the page and back before x86 code writes. The function is long, so that making its block
+// takes a while, and called through a register; or short, so that the caller's block has it within it. Two threads, for at most as many
+// milliseconds as said, or until the first patch that isn't seen within a second.
+#define PATCHED (PLACE + 0x10800)
+#define RUNNER (PLACE + 0x20000)
+#define WRITER (PLACE + 0x30000)
+#define SEEN (PLACE + 0x40000)
+#define STACKS (PLACE + 0x50000)
+static void *runs(void *state) { return (void *)x86_run(state, 0); }
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static void at_page(uint8_t *part, uint64_t at, uint8_t rights) { part[(at >> 12) & 0xFFFFF] = rights; }
+static int patches(const uint64_t *like, uint8_t *part, double most) {
+    int wrong = 0;
+    for (int how = 0; how < 4; how++) {
+        const int within = how & 1, rights = how >> 1;
+        _Alignas(16) static uint64_t one[0x400], two[0x400];
+        memset(one, 0, sizeof one);
+        for (int i = CPU_MXCSR / 8; i <= CPU_NARROW / 8; i++) one[i] = like[i];
+        one[CPU_FLAGS / 8] = 0x202;
+        memcpy(two, one, sizeof two);
+        x86_forget(one, PLACE, PAGES << 12);
+        while (x86_wants_collect()) x86_collect(one);
+        at_page(part, PATCHED, PAGE_READ | PAGE_WRITE | PAGE_EXECUTE);
+        at_page(part, RUNNER, PAGE_READ | PAGE_EXECUTE);
+        at_page(part, WRITER, PAGE_READ | PAGE_EXECUTE);
+        at_page(part, SEEN, PAGE_READ | PAGE_WRITE);
+        at_page(part, STACKS, PAGE_READ | PAGE_WRITE);
+        x86_plain(one, PLACE, PAGES << 12);
+        // mov eax, imm32; lea r8d, [r8 + 1], 40 times or not at all; ret
+        uint8_t *f = (uint8_t *)PATCHED;
+        *f++ = 0xB8; memset(f, 0, 4); f += 4;
+        for (int i = 0; i < (within ? 0 : 40); i++) { memcpy(f, (uint8_t[]){0x45, 0x8D, 0x40, 0x01}, 4); f += 4; }
+        *f = 0xC3;
+        // again: call rdi, or call PATCHED; mov [rsi], eax; xor eax, eax; cpuid; jmp again
+        uint8_t *c = (uint8_t *)RUNNER;
+        if (within) { int32_t by = (int32_t)(PATCHED - RUNNER - 5); *c++ = 0xE8; memcpy(c, &by, 4); c += 4; } else { *c++ = 0xFF; *c++ = 0xD7; }
+        memcpy(c, (uint8_t[]){0x89, 0x06, 0x31, 0xC0, 0x0F, 0xA2, 0xEB}, 7); c += 7;
+        *c = (uint8_t)(RUNNER - (uint64_t)(c + 1));
+        // mov [rbx], esi; int3
+        memcpy((void *)WRITER, (uint8_t[]){0x89, 0x33, 0xCC}, 3);
+        volatile uint32_t *seen = (uint32_t *)SEEN;
+        *seen = 0;
+        one[CPU_RIP / 8] = RUNNER; one[4] = STACKS + 0x800; one[6] = SEEN; one[7] = PATCHED;
+        two[4] = STACKS + 0xF00; two[3] = PATCHED + 1;
+        pthread_t other;
+        pthread_create(&other, NULL, runs, one);
+        const double start = now();
+        uint32_t n = 0;
+        int lost = 0;
+        // Each patch makes a block. Once they fill the cache both threads would have to stop for it.
+        int full = 0;
+        while (!lost && !full && (n & 63 || now() - start < most)) {
+            n++;
+            if (rights) for (int k = 0; k < 2; k++) {
+                x86_rights(two, PATCHED & ~0xFFFull, 0x1000, PAGE_READ | PAGE_EXECUTE | (k ? PAGE_WRITE : 0));
+                x86_plain(two, PATCHED & ~0xFFFull, 0x1000);
+            }
+            two[6] = n;
+            two[CPU_RIP / 8] = WRITER;
+            const uint64_t stop = x86_run(two, 0);
+            if (stop == STOP_SAFEPOINT && x86_wants_collect()) { full = 1; break; }
+            if (stop != STOP_BREAKPOINT) { printf("changes: the writer's stop is %llu\n", stop); lost = 1; }
+            uint64_t turns = 0;
+            double since = 0;
+            while (!lost && !full && *seen != n) if ((++turns & 0xFFFF) == 0) {
+                if (x86_wants_collect()) { full = 1; break; }
+                if (since == 0) since = now(); else if (now() - since > 1000) lost = 1;
+            }
+            // Not always at the same point of the other's work.
+            for (volatile uint32_t k = 0; k < n * 7 % 50; k++) {}
+        }
+        if (lost) printf("changes: patch %u isn't seen: memory has %u, the function gave %u\n", n, *(uint32_t *)(PATCHED + 1), *seen);
+        __atomic_store_n(one + 0x320 / 8, 1, __ATOMIC_SEQ_CST);
+        pthread_join(other, NULL);
+        printf("changes: another thread's patches, %s%s: %u, %s\n", within ? "within the caller's block" : "a function of its own", rights ? ", after new rights" : "", n, lost ? "one was lost" : "all seen");
+        wrong |= lost;
+    }
+    return wrong;
+}
+
 int main(int argc, char **argv) {
     static uint64_t pages[0x8000];
     static uint8_t part[0x100000];
@@ -144,6 +228,16 @@ int main(int argc, char **argv) {
     // MADE: lea eax, [rcx + imm32]; ret
     static const uint8_t made[] = {0x8D, 0x81, 0, 0, 0, 0, 0xC3};
     memcpy((void *)MADE, made, sizeof made);
+    if (argc > 2) {
+        // A process of its own, as the cache mustn't want a collection while the other thread runs.
+        _Alignas(16) static uint64_t like[0x100];
+        like[CPU_MXCSR / 8] = 0x1F80;
+        like[CPU_PAGES / 8] = (uint64_t)pages;
+        like[CPU_OPCODES / 8] = (uint64_t)x86_opcodes;
+        like[CPU_FORMS / 8] = (uint64_t)x86_forms;
+        if (mmap((void *)PLACE, PAGES << 12, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_FIXED, -1, 0) == MAP_FAILED) return perror("mmap"), 1;
+        return patches(like, part, atof(argv[2]));
+    }
     // CODE: rbx = MADE, rsi = 0, rdi = rounds
     // again: mov [rbx + 2], esi; mov ecx, 1000; call rbx; add r8, rax; inc esi; cmp esi, edi; jne again; int3
     static const uint8_t code[] = {0x89, 0x73, 0x02, 0xB9, 0xE8, 0x03, 0x00, 0x00, 0xFF, 0xD3, 0x49, 0x01, 0xC0,

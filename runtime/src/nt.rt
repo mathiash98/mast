@@ -1029,7 +1029,11 @@ pub fn NtRaiseException<S: Sys>(s: &S, record: u64, context: u64, _first: u64) -
     exception::restore(s, c);
     exception::dispatch(s, r, c)
 }
-pub fn NtFlushInstructionCache<S: Sys>(_s: &S, _handle: u64, _at: u64, _size: u64) -> Answer { Ok(SUCCESS) }
+/// What FlushInstructionCache does, with a status.
+pub fn NtFlushInstructionCache<S: Sys>(s: &S, h: u64, at: u64, size: u64) -> Answer {
+    match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => crate::k_base::flush_code(s, o, at, size), Err(e) => return Ok(e) }
+    Ok(SUCCESS)
+}
 
 // Volumes and devices.
 

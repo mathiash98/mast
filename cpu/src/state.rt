@@ -70,6 +70,10 @@ pub const X87: u64 = 0x220;
 pub const X87_IP: u64 = 0x2A0;
 pub const X87_DATA: u64 = 0x2A8;
 pub const X87_OPCODE: u64 = 0x2B0;
+/// The pages that the interpreter's instruction wrote and that may have code, from and to before which address, or 0 and 0. `jit::rewritten`
+/// looks at them again after it.
+pub const WROTE_FROM: u64 = 0x2B8;
+pub const WROTE_TO: u64 = 0x2F8;
 /// Whether what the host's arithmetic raised is x87's, see `float_stack::claim`.
 pub const X87_RAISES: u64 = 0x2D8;
 

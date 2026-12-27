@@ -173,6 +173,7 @@ impl Vm for Fake {
     fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _shared: bool) -> bool { false }
     fn flush_view(&self, _at: u64, _size: u64) -> bool { false }
     fn forget_code(&self, _at: u64, _size: u64) {}
+    fn rights(&self, _at: u64, _size: u64, _value: u64) -> bool { false }
     fn guard(&self, _at: u64, _size: u64, _value: u64) {}
     fn make_code(&self, _at: u64, _size: u64) -> bool { false }
     fn show_clocks(&self) {}

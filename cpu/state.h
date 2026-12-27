@@ -28,7 +28,7 @@
 #define CPU_SHADOW_EPOCH 0x2C0
 #define CPU_DIRECT 0x2C8
 #define CPU_DIRECT_FRAME 0x2D0
-// 0x2D8, 0x2E0 and 0x2E8 are the translator's own.
+// 0x2B8, and 0x2D8 to 0x300, are the translator's own.
 // The upper halves of ymm0 to ymm15, after the shadow stack that the translator has from 0x800 to 0x1000.
 #define CPU_UPPERS 0x1000
 // Whether x87's registers may have doubles in the state, within 64-bit code: 0 for a state whose registers are set anew.
@@ -104,6 +104,9 @@ uint64_t x86_breaks(uint64_t *state, const uint64_t *list, uint64_t count);
 // Has to follow every change of the table of pages from `address` on, but for a new page that nothing reached yet: tells
 // translated code what it may go to without a further look.
 uint64_t x86_plain(uint64_t *state, uint64_t address, uint64_t size);
+// Gives the pages from `address` on the byte `value` in the table of pages, and drops their translations, in one step for other threads.
+// x86_plain has to follow.
+uint64_t x86_rights(uint64_t *state, uint64_t address, uint64_t size, uint64_t value);
 // What a handler of SIGSEGV or SIGBUS asks first, with its third argument: 1 if translated code faulted as it may, and goes on.
 uint64_t x86_fault(void *context);
 extern const uint16_t x86_opcodes[];

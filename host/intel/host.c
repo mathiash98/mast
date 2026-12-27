@@ -209,6 +209,7 @@ uint64_t x86_breaks(uint64_t *t, const uint64_t *list, uint64_t n) { (void)t; (v
 uint64_t mast_counter_rate(void) { return 0; }
 uint64_t x86_forget(uint64_t *t, uint64_t at, uint64_t size) { (void)t; (void)at; (void)size; return 0; }
 uint64_t x86_plain(uint64_t *t, uint64_t at, uint64_t size) { (void)t; (void)at; (void)size; return 0; }
+uint64_t x86_rights(uint64_t *t, uint64_t at, uint64_t size, uint64_t value) { (void)t; (void)at; (void)size; (void)value; return 0; }
 uint64_t x86_alias(uint64_t *t, uint64_t a, uint64_t b) { (void)t; (void)a; (void)b; return 0; }
 uint64_t x86_ahead(uint64_t *t, const uint64_t *what) { (void)t; (void)what; return 0; }
 uint64_t x86_load(uint64_t *t, const void *at, uint64_t size, uint64_t low, const void *blocks, uint64_t bytes) {

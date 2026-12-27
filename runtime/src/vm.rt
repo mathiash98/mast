@@ -79,13 +79,17 @@ pub fn page(pages: u64, at: u64) -> u64 {
 }
 
 pub fn set_page(pages: u64, at: u64, value: u64) {
+    make_part(pages, at);
+    poke8(peek(pages + (at >> 32) * 8) + ((at >> 12) & 0xFFFFF), value);
+}
+/// The bytes for the pages of the 4 GB with this address.
+fn make_part(pages: u64, at: u64) {
     let slot = pages + (at >> 32) * 8;
     if peek(slot) == 0 {
         // calloc would write all of it, of which most programs use a page or two.
         let part = crate::mac::large(0x100000);
         poke(slot, if part == 0 || part >= 0xFFFFFFFFFFFFF000 { keep(0x100000) } else { part });
     }
-    poke8(peek(slot) + ((at >> 12) & 0xFFFFF), value);
 }
 
 /// Whether the translator has code from any of these pages.
@@ -275,9 +279,13 @@ fn set_pages<S: Vm>(s: &S, at: u64, size: u64, value: u64) {
     }
 }
 fn set_some_pages<S: Vm>(s: &S, at: u64, size: u64, value: u64) {
-    if has_code(s.t(PAGES), at, size) { s.forget_code(at, size); }
     let mut here = at;
-    while here < at + size { set_page(s.t(PAGES), here, value); here += 4096; }
+    while here < at + size { make_part(s.t(PAGES), here); here = part_end(here, at + size); }
+    if !s.rights(at, size, value) {
+        if has_code(s.t(PAGES), at, size) { s.forget_code(at, size); }
+        here = at;
+        while here < at + size { set_page(s.t(PAGES), here, value); here += 4096; }
+    }
     s.guard(at, size, value);
 }
 

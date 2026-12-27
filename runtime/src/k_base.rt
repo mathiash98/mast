@@ -574,13 +574,16 @@ pub fn GetProcessDEPPolicy<S: Sys>(s: &S, h: u64, flags: u64, permanent: u64) ->
 /// AlwaysOn.
 pub fn GetSystemDEPPolicy<S: Sys>(_s: &S) -> Answer { Ok(1) }
 pub fn IsWow64Process<S: Sys>(s: &S, h: u64, to: u64) -> Answer { match object::get(s, h, object::PROCESS_OBJECT) { Ok(_) => { s.w32(to, if crate::k_process::is_narrow(s, h) { 1 } else { 0 })?; Ok(1) } Err(e) => refuse(s, e) } }
-/// Drops what was translated of the range, so that every thread runs the code that is there now. Translating takes
-/// the translator's lock, so a translation of the old code that another thread was making when the code was written
-/// is done before this, and goes with the rest. A null address is all of the process's code.
+/// Drops what was translated of the range, so that every thread runs the code that is there now. A translation of the old
+/// code that another thread was making when the code was written goes with the rest, or isn't kept, see `expect` in `jit`. A null address is all of the process's code.
 pub fn FlushInstructionCache<S: Sys>(s: &S, h: u64, at: u64, size: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => if crate::child::other(o) { crate::door::forget(s, o, at, size); return Ok(1); }, Err(e) => return refuse(s, e) }
-    if at == 0 { s.forget_code(0, vm::HIGHEST); } else if size != 0 { s.forget_code(at, size); }
+    match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => flush_code(s, o, at, size), Err(e) => return refuse(s, e) }
     Ok(1)
+}
+/// The same for the object of a process.
+pub fn flush_code<S: Sys>(s: &S, o: u64, at: u64, size: u64) {
+    if crate::child::other(o) { crate::door::forget(s, o, at, size); }
+    else if at == 0 { s.forget_code(0, vm::HIGHEST); } else if size != 0 { s.forget_code(at, size); }
 }
 pub fn FlushProcessWriteBuffers<S: Sys>(_s: &S) -> Answer { Ok(0) }
 pub fn Sleep<S: Sys>(s: &S, time: u64) -> Answer { sync::pause(s, sync::milliseconds(time), false)?; Ok(0) }
