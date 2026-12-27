@@ -426,6 +426,8 @@ pub fn GetSystemMetrics<S: Sys>(s: &S, index: u64) -> Answer {
         61 => w + 16,
         62 => h + 16 - 40,
         63 => 3,
+        // SM_CONVERTIBLESLATEMODE: no tablet with its keyboard away. SM_MOUSEHORIZONTALWHEELPRESENT.
+        0x2003 | 91 => 1,
         // SM_REMOTESESSION, SM_SHUTTINGDOWN and the rest that are false.
         _ => 0,
     })
