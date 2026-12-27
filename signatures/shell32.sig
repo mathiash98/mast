@@ -187,6 +187,11 @@ MastCustomize_StartVisualGroup i32(ptr,u64,u64) partial -
 MastCustomize_EndVisualGroup i32(ptr) partial -
 MastCustomize_MakeProminent i32(ptr,u64) partial -
 MastCustomize_SetControlItemText i32(ptr,u64,u64,u64) partial -
+MastDialogWindow_QueryInterface i32(ptr,u64,u64) implemented -
+MastDialogWindow_AddRef u32(ptr) implemented -
+MastDialogWindow_Release u32(ptr) implemented -
+MastDialogWindow_GetWindow i32(ptr,ptr) implemented -
+MastDialogWindow_ContextSensitiveHelp i32(ptr,bool) implemented -
 MastFileDialog_GetSelectedItems i32(ptr,u64) implemented -
 MastFileDialog_SetSaveAsItem i32(ptr,u64) implemented -
 MastFileDialog_SetProperties i32(ptr,u64) implemented -

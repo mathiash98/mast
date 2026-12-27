@@ -7019,6 +7019,11 @@ mast_com_MastCustomize_StartVisualGroup runtime::api::com_MastCustomize_StartVis
 mast_com_MastCustomize_EndVisualGroup runtime::api::com_MastCustomize_EndVisualGroup ii>i
 mast_com_MastCustomize_MakeProminent runtime::api::com_MastCustomize_MakeProminent iii>i
 mast_com_MastCustomize_SetControlItemText runtime::api::com_MastCustomize_SetControlItemText iiiii>i
+mast_com_MastDialogWindow_QueryInterface runtime::api::com_MastDialogWindow_QueryInterface iiii>i
+mast_com_MastDialogWindow_AddRef runtime::api::com_MastDialogWindow_AddRef ii>i
+mast_com_MastDialogWindow_Release runtime::api::com_MastDialogWindow_Release ii>i
+mast_com_MastDialogWindow_GetWindow runtime::api::com_MastDialogWindow_GetWindow iii>i
+mast_com_MastDialogWindow_ContextSensitiveHelp runtime::api::com_MastDialogWindow_ContextSensitiveHelp iii>i
 mast_com_MastFileDialog_GetSelectedItems runtime::api::com_MastFileDialog_GetSelectedItems iii>i
 mast_com_MastFileDialog_SetSaveAsItem runtime::api::com_MastFileDialog_SetSaveAsItem iii>i
 mast_com_MastFileDialog_SetProperties runtime::api::com_MastFileDialog_SetProperties iii>i

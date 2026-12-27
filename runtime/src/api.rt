@@ -6991,6 +6991,11 @@ pub fn com_MastCustomize_StartVisualGroup(t: u64, a0: u64, a1: u64, a2: u64) -> 
 pub fn com_MastCustomize_EndVisualGroup(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastCustomize_EndVisualGroup(&s, a0); finish(&s, m, r) }
 pub fn com_MastCustomize_MakeProminent(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastCustomize_MakeProminent(&s, a0, a1); finish(&s, m, r) }
 pub fn com_MastCustomize_SetControlItemText(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastCustomize_SetControlItemText(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn com_MastDialogWindow_QueryInterface(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastDialogWindow_QueryInterface(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn com_MastDialogWindow_AddRef(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastDialogWindow_AddRef(&s, a0); finish(&s, m, r) }
+pub fn com_MastDialogWindow_Release(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastDialogWindow_Release(&s, a0); finish(&s, m, r) }
+pub fn com_MastDialogWindow_GetWindow(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastDialogWindow_GetWindow(&s, a0, a1); finish(&s, m, r) }
+pub fn com_MastDialogWindow_ContextSensitiveHelp(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastDialogWindow_ContextSensitiveHelp(&s, a0, a1); finish(&s, m, r) }
 pub fn com_MastFileDialog_GetSelectedItems(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastFileDialog_GetSelectedItems(&s, a0, a1); finish(&s, m, r) }
 pub fn com_MastFileDialog_SetSaveAsItem(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastFileDialog_SetSaveAsItem(&s, a0, a1); finish(&s, m, r) }
 pub fn com_MastFileDialog_SetProperties(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::com::MastFileDialog_SetProperties(&s, a0, a1); finish(&s, m, r) }

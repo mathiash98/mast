@@ -38,7 +38,7 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**J**](docs/provenance/j.md) | 12 | 0 | 3 | 4 | 5 | 0 |
 | [**K**](docs/provenance/k.md) | 33 | 0 | 15 | 11 | 7 | 0 |
 | [**L**](docs/provenance/l.md) | 415 | 0 | 106 | 61 | 248 | 27 |
-| [**M**](docs/provenance/m.md) | 1,822 | 0 | 1,492 | 289 | 41 | 18 |
+| [**M**](docs/provenance/m.md) | 1,827 | 0 | 1,497 | 289 | 41 | 18 |
 | [**N**](docs/provenance/n.md) | 374 | 2 | 110 | 78 | 184 | 16 |
 | [**O**](docs/provenance/o.md) | 177 | 0 | 86 | 36 | 55 | 3 |
 | [**P**](docs/provenance/p.md) | 567 | 0 | 316 | 67 | 184 | 4 |
@@ -53,7 +53,7 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**Y**](docs/provenance/y.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Z**](docs/provenance/z.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Other**](docs/provenance/other.md) | 853 | 1 | 502 | 350 | 0 | 96 |
-| **All** | **11,150** | **14** | **6,993** | **2,002** | **2,141** | **573** |
+| **All** | **11,155** | **14** | **6,998** | **2,002** | **2,141** | **573** |
 
 <!-- rows end -->
 
@@ -84,7 +84,7 @@ the C standard defines; the thunk checks errno and the rounding mode as Microsof
 What programs rely on and no page tells. All of it is part of the review.
 
 - The order of the methods in the vtables of the COM objects Mast makes (the file dialogs, their
-  `IFileDialogCustomize`, shell items, IMalloc, shell links, OLE data objects) is an interoperability fact, the
+  `IFileDialogCustomize` and `IOleWindow`, shell items, IMalloc, shell links, OLE data objects) is an interoperability fact, the
   order in which programs call them. Microsoft Learn names each interface's methods but lists them alphabetically,
   so the orders in `runtime/src/com.rt`, `shelllink.rt` and `dragdrop.rt` were written by a language model and
   are checked by what programs call: Notepad++'s `IFileDialogCustomize` calls, `tests/gui/shell.c` and the

@@ -184,6 +184,11 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastDesktops_IsWindowOnCurrentVirtualDesktop` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastDesktops_MoveWindowToDesktop` | shell32.dll | partial | `runtime/src/shellobjects.rt` | no page of its own | – | Waits | Waits |
 | `MastDialogProc` | user32.dll | implemented | `runtime/src/controls.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mastdialogproc) | – | Waits | Waits |
+| `MastDialogWindow_AddRef` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastDialogWindow_ContextSensitiveHelp` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastDialogWindow_GetWindow` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastDialogWindow_QueryInterface` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
+| `MastDialogWindow_Release` | shell32.dll | implemented | `runtime/src/com.rt` | no page of its own | – | Waits | Waits |
 | `MastDispatch_GetIDsOfNames` | oleaut32.dll | implemented | `runtime/src/dispatch_api.rt` | no page of its own | – | Waits | Waits |
 | `MastDispatch_GetTypeInfo` | oleaut32.dll | implemented | `runtime/src/dispatch_api.rt` | no page of its own | – | Waits | Waits |
 | `MastDispatch_GetTypeInfoCount` | oleaut32.dll | implemented | `runtime/src/dispatch_api.rt` | no page of its own | – | Waits | Waits |

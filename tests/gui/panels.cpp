@@ -17,6 +17,7 @@ struct Events : IFileDialogEvents, IFileDialogControlEvents {
     std::string log;
     int refusals = 0;
     HRESULT close = S_OK;
+    HWND owner = NULL, window = NULL;
     void add(const char *f, ...) { char t[100]; va_list a; va_start(a, f); vsnprintf(t, sizeof t, f, a); va_end(a); log += t; log += ' '; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID i, void **to) override {
         if (IsEqualIID(i, __uuidof(IUnknown)) || IsEqualIID(i, __uuidof(IFileDialogEvents))) *to = static_cast<IFileDialogEvents *>(this);
@@ -33,6 +34,18 @@ struct Events : IFileDialogEvents, IFileDialogControlEvents {
         CHECK(d->GetFileName(&name) == S_OK && name && *name, "the name in OnFileOk");
         CHECK(d->GetResult(&item) == S_OK && item, "the result in OnFileOk");
         if (item) item->Release();
+        // The dialog's own window, which programs put their message boxes over.
+        IOleWindow *w = NULL;
+        char kind[20] = "";
+        CHECK(d->QueryInterface(IID_IOleWindow, (void **)&w) == S_OK && w, "IOleWindow");
+        if (w) {
+            HWND h = NULL;
+            CHECK(w->GetWindow(&h) == S_OK && IsWindow(h) && !IsWindowVisible(h), "the dialog's window, %p", h);
+            CHECK(GetClassNameA(h, kind, sizeof kind) && !strcmp(kind, "#32770") && GetWindow(h, GW_OWNER) == owner, "its class and owner, %s", kind);
+            CHECK(!window || window == h, "the same window for as long as it is shown");
+            window = h;
+            w->Release();
+        }
         add("ok:%ls", name ? name : L"");
         CoTaskMemFree(name);
         if (close != S_OK) { d->Close(close); return S_FALSE; }
@@ -80,7 +93,15 @@ static void dialogs() {
     c->SetControlState(6, CDCS_ENABLED);
     // The first answer presses the button, the second chooses another kind and sets the controls but is refused, the third goes through.
     events.refusals = 1;
-    CHECK(d->Show(NULL) == S_OK, "Show");
+    IOleWindow *w = NULL;
+    HWND h = NULL;
+    CHECK(d->QueryInterface(IID_IOleWindow, (void **)&w) == S_OK && w && w->GetWindow(&h) != S_OK && !h, "no window before Show");
+    events.owner = CreateWindowA("static", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    CHECK(d->Show(events.owner) == S_OK, "Show");
+    CHECK(events.window && !IsWindow(events.window) && w->GetWindow(&h) != S_OK, "no window after Show");
+    w->Release();
+    DestroyWindow(events.owner);
+    events.owner = events.window = NULL;
     CHECK(events.log == "folder type1 button5 check1=1 item2=11 item4=21 type2 selection ok:first.png selection ok:second.png ", "what the program heard: %s", events.log.c_str());
     BOOL on = FALSE;
     DWORD item = 0, later = 0;

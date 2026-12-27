@@ -34,6 +34,7 @@ const NO_OBJECT: u64 = 0x800401E5;
 pub const IUNKNOWN: (u64, u64) = (0x0000000000000000, 0x46000000000000C0);
 const IMALLOC: (u64, u64) = (0x0000000000000002, 0x46000000000000C0);
 const IMODALWINDOW: (u64, u64) = (0x485E70D7B4DB1657, 0x02185C5ACB6F3E8E);
+const IOLEWINDOW: (u64, u64) = (0x0000000000000114, 0x46000000000000C0);
 const IFILEDIALOG: (u64, u64) = (0x439CDB7E42F85136, 0xC85F135D07E4F185);
 const IFILEOPENDIALOG: (u64, u64) = (0x4768D4ADD57C7288, 0x60D93295969D02BE);
 const IFILESAVEDIALOG: (u64, u64) = (0x4CDB5FDE84BCCD23, 0xAB783DB864AFA4AE);
@@ -107,6 +108,12 @@ const ITEM_METHODS: [&[u8]; 21] = [
 const ITEM_IMAGE: u64 = 17;
 const ITEM_PICTURE: u64 = 32;
 const IMAGE_METHODS: [&[u8]; 4] = [b"MastItemImage_QueryInterface", b"MastItemImage_AddRef", b"MastItemImage_Release", b"MastItemImage_GetImage"];
+/// The dialogs' IOleWindow, whose vtable stands behind that of an item's pictures.
+const DIALOG_WINDOW: u64 = PART * ITEM_IMAGE + 0x80;
+const WINDOW_METHODS: [&[u8]; 5] = [
+    b"MastDialogWindow_QueryInterface", b"MastDialogWindow_AddRef", b"MastDialogWindow_Release", b"MastDialogWindow_GetWindow",
+    b"MastDialogWindow_ContextSensitiveHelp",
+];
 /// Their identifiers and the order of IShellItem2's methods are from Microsoft's metadata.
 const ISHELLITEM2: (u64, u64) = (0x4307919F7E9FB0D3, 0x930C3160189B2EAB);
 const IIMAGEFACTORY: (u64, u64) = (0x442FBA16BCC18B79, 0x3B460CC3598AC480);
@@ -152,6 +159,7 @@ pub fn prepare<S: Sys>(s: &S, m: u64) {
     fill_table(s, m, after, &SAVE_METHODS);
     fill_table(s, m, block + PART * ITEM, &ITEM_METHODS);
     fill_table(s, m, block + PART * ITEM_IMAGE, &IMAGE_METHODS);
+    fill_table(s, m, block + DIALOG_WINDOW, &WINDOW_METHODS);
     fill_table(s, m, block + PART * ITEMS, &ITEMS_METHODS);
     fill_table(s, m, block + PART * MALLOC, &MALLOC_METHODS);
     crate::shelllink::prepare(s, m, block);
@@ -620,8 +628,13 @@ pub fn malloc_object<S: Sys>(s: &S) -> u64 { let t = tables(s); if t == 0 { 0 } 
 
 /// 144 and 152: the default folder; 160: IFileDialogCustomize's vtable, the interface QueryInterface gives for it;
 /// 168 and 176: its controls, see `customize`.
-/// 184 and 200: the labels of its button and of the name's field; 216: whether the program closed it, and with what.
-const DIALOG_SIZE: u64 = 232;
+/// 184 and 200: the labels of its button and of the name's field; 216: whether the program closed it, and with what;
+/// 232: IOleWindow's vtable, as with 160; 240: its window, if the program has asked for it; 248: whether it is shown; 256: its owner.
+const DIALOG_SIZE: u64 = 264;
+const WINDOW_PART: u64 = 232;
+const DIALOG_HANDLE: u64 = 240;
+const SHOWN: u64 = 248;
+const OWNER: u64 = 256;
 const ACCEPT_LABEL: u64 = 184;
 const NAME_LABEL: u64 = 200;
 const CLOSED: u64 = 216;
@@ -645,6 +658,7 @@ fn new_dialog<S: Sys>(s: &S, save: bool) -> u64 {
     let _ = s.w64(o + 96, 1);
     let t = tables(s);
     let _ = s.w64(o + CUSTOM_PART, t + PART * CUSTOMIZE);
+    let _ = s.w64(o + WINDOW_PART, t + DIALOG_WINDOW);
     o
 }
 /// Replaces kept text at a field and its count after it.
@@ -692,6 +706,11 @@ pub fn MastFileDialog_QueryInterface<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -
     if is_iid(s, iid, IFILEDIALOGCUSTOMIZE)? {
         add_ref(s, o)?;
         s.w64(to, o + CUSTOM_PART)?;
+        return Ok(S_OK);
+    }
+    if is_iid(s, iid, IOLEWINDOW)? {
+        add_ref(s, o)?;
+        s.w64(to, o + WINDOW_PART)?;
         return Ok(S_OK);
     }
     s.w64(to, 0)?;
@@ -843,11 +862,16 @@ fn closed<S: Sys>(s: &S, o: u64) -> Result<bool, Fault> { Ok(s.r64(o + CLOSED)? 
 /// The panel: S_OK with results, HRESULT_FROM_WIN32(ERROR_CANCELLED), or what the program closed it with. The Mac's panel tells of
 /// what the user does once it is done, so the program hears then, before OnFileOk. If that one refuses, or a button of the
 /// program's was pressed, the panel comes again.
-pub fn MastFileDialog_Show<S: Sys>(s: &S, o: u64, _owner: u64) -> Answer {
+pub fn MastFileDialog_Show<S: Sys>(s: &S, o: u64, owner: u64) -> Answer {
     // The functions that are called may let go of the dialog.
     add_ref(s, o)?;
     s.w64(o + CLOSED, 0)?;
+    s.w64(o + OWNER, owner)?;
+    s.w64(o + SHOWN, 1)?;
     let r = show_dialog(s, o);
+    s.w64(o + SHOWN, 0)?;
+    let h = s.r64(o + DIALOG_HANDLE)?;
+    if h != 0 { s.w64(o + DIALOG_HANDLE, 0)?; let _ = window::DestroyWindow(s, h)?; }
     let closed = s.r64(o + CLOSED)? != 0;
     let result = s.r64(o + CLOSED + 8)?;
     let _ = MastFileDialog_Release(s, o)?;
@@ -925,6 +949,25 @@ fn came_back<S: Sys>(s: &S, o: u64, came: &panel::Came, controls: u64, control_c
     drop_results(s, o)?;
     Ok(None)
 }
+// The dialog's IOleWindow, at WINDOW_PART in it. Programs ask for it in their events, for a message box of their own over the dialog,
+// and WPF does before it takes the chosen name.
+
+pub fn MastDialogWindow_QueryInterface<S: Sys>(s: &S, this: u64, iid: u64, to: u64) -> Answer { MastFileDialog_QueryInterface(s, this - WINDOW_PART, iid, to) }
+pub fn MastDialogWindow_AddRef<S: Sys>(s: &S, this: u64) -> Answer { add_ref(s, this - WINDOW_PART) }
+pub fn MastDialogWindow_Release<S: Sys>(s: &S, this: u64) -> Answer { MastFileDialog_Release(s, this - WINDOW_PART) }
+/// The Mac's panel is no window of Windows', so the first to ask makes a hidden dialog that belongs to the owner. It goes when Show ends.
+pub fn MastDialogWindow_GetWindow<S: Sys>(s: &S, this: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_INVALIDARG); }
+    let o = this - WINDOW_PART;
+    let mut h = s.r64(o + DIALOG_HANDLE)?;
+    if h == 0 && s.r64(o + SHOWN)? != 0 {
+        h = window::create_builtin(s, window::B_DIALOG, 0, 0, window::WS_POPUP, 0, 0, 0, 0, s.r64(o + OWNER)?, 0, 0)?;
+        s.w64(o + DIALOG_HANDLE, h)?;
+    }
+    crate::comobj::put_handle(s, to, h)?;
+    Ok(if h == 0 { E_FAIL } else { S_OK })
+}
+pub fn MastDialogWindow_ContextSensitiveHelp<S: Sys>(_s: &S, _this: u64, _enter: u64) -> Answer { Ok(E_NOTIMPL) }
 /// COMDLG_FILTERSPEC: pszName 0, pszSpec 8.
 pub fn MastFileDialog_SetFileTypes<S: Sys>(s: &S, o: u64, n: u64, specs: u64) -> Answer {
     let n = n & 0xFFFFFFFF;

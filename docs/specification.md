@@ -822,6 +822,7 @@ monitor's, also for one thread or window (`look.rt`, `k_actctx.rt`). `tests/gui/
   the controls that the program adds, and its own labels (`host/panel.m`, `runtime/src/panel.rt`).
 - `IFileDialogEvents` hears of what the user did once the panel is done: OnTypeChange, OnSelectionChange, the controls' events, and
   OnFileOk, which can refuse and so bring the panel back. A button of the program's closes the panel for the time of its event.
+- A dialog has an `IOleWindow` with a hidden window of the owner's while it is shown. WPF asks for it before it takes the chosen name.
 - Not there: hook procedures and templates of `GetOpenFileName`, and the events of folders, of files in use and of replacing.
 - `tests/gui/panels.cpp`.
 
