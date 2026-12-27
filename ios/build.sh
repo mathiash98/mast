@@ -31,8 +31,8 @@ core() {
     "$LLVM/llvm-ar" --format=darwin rcs "$out/plain.a" "$out/runtime.o"
     from=$out/plain.a
   fi
-  # The runtime names this one itself, without host/tape.c between.
-  "$LLVM/llvm-objcopy" --redefine-sym _mprotect=_mast_ios_mprotect "$from" "$out/runtime.a"
+  # The runtime names these itself, without host/tape.c between.
+  "$LLVM/llvm-objcopy" --redefine-sym _mprotect=_mast_ios_mprotect --redefine-sym _mincore=_mast_ios_mincore "$from" "$out/runtime.a"
 }
 # The readers in Blood, as readers/build.sh makes them for the Mac. Its compiler wants a folder as Apple's SDK is, and /usr/bin/libtool.
 readers() {

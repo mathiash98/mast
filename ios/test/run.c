@@ -122,6 +122,7 @@ int d_fstatat(int fd, const char *path, struct stat_darwin *t, int flags) {
     return r;
 }
 int d_unlinkat(int fd, const char *path, int flags) { return unlinkat(folder(fd), path, flags & 0x80 ? AT_REMOVEDIR : 0); }
+int d_linkat(int from, const char *a, int to, const char *b, int flags) { return linkat(folder(from), a, folder(to), b, flags & 0x40 ? AT_SYMLINK_FOLLOW : 0); }
 int d_fchflags(int fd, int flags) { return 0; }
 int d_fstatfs(int fd, void *to) {
     struct statfs s;
@@ -326,6 +327,56 @@ __attribute__((naked)) static void own_variable_of(void) {
 static const char *path_of;
 int d__NSGetExecutablePath(char *to, uint32_t *size) { strcpy(to, path_of); return 0; }
 void d__exit(int code) { fflush(0); _exit(code); }
+
+// iOS has a byte for each 16 KB.
+int d_mincore(char *at, size_t size, char *to) {
+    unsigned char four[4];
+    for (size_t i = 0; i < size; i += PAGE + 1) {
+        if (mincore(at + i, PAGE + 1, four)) return -1;
+        *to++ = (four[0] | four[1] | four[2] | four[3]) & 1;
+    }
+    return 0;
+}
+
+int d_pthread_cpu_number_np(size_t *to) { *to = (size_t)sched_getcpu(); return 0; }
+// Only when a file was made is set by it, which Linux has no word for.
+int d_fsetattrlist(int fd, void *list, void *from, size_t size, unsigned how) { return 0; }
+
+// SHA-256, as FIPS 180-4 has it: the runtime tells programs apart by it.
+static uint32_t turned(uint32_t v, int by) { return v >> by | v << (32 - by); }
+static void sha_block(uint32_t *h, const uint8_t *from) {
+    static const uint32_t k[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+        0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+        0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+        0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+        0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    uint32_t w[64], s[8];
+    for (int i = 0; i < 16; i++) { memcpy(&w[i], from + 4 * i, 4); w[i] = __builtin_bswap32(w[i]); }
+    for (int i = 16; i < 64; i++) w[i] = w[i - 16] + w[i - 7] + (turned(w[i - 15], 7) ^ turned(w[i - 15], 18) ^ w[i - 15] >> 3) + (turned(w[i - 2], 17) ^ turned(w[i - 2], 19) ^ w[i - 2] >> 10);
+    memcpy(s, h, sizeof s);
+    for (int i = 0; i < 64; i++) {
+        uint32_t a = s[7] + (turned(s[4], 6) ^ turned(s[4], 11) ^ turned(s[4], 25)) + ((s[4] & s[5]) ^ (~s[4] & s[6])) + k[i] + w[i];
+        uint32_t b = (turned(s[0], 2) ^ turned(s[0], 13) ^ turned(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
+        memmove(s + 1, s, 28);
+        s[4] += a, s[0] = a + b;
+    }
+    for (int i = 0; i < 8; i++) h[i] += s[i];
+}
+uint8_t *d_CC_SHA256(const uint8_t *from, uint32_t size, uint8_t *to) {
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}, left = size;
+    uint8_t end[128] = {0};
+    for (; left >= 64; left -= 64, from += 64) sha_block(h, from);
+    memcpy(end, from, left);
+    end[left] = 0x80;
+    int blocks = left < 56 ? 1 : 2;
+    uint64_t bits = __builtin_bswap64(8ull * size);
+    memcpy(end + 64 * blocks - 8, &bits, 8);
+    for (int i = 0; i < blocks; i++) sha_block(h, end + 64 * i);
+    for (int i = 0; i < 8; i++) { h[i] = __builtin_bswap32(h[i]); memcpy(to + 4 * i, &h[i], 4); }
+    return to;
+}
 
 // What nothing answers: it says its name, and the program ends.
 static void nothing(const char *name) { fprintf(stderr, "run: %s was called, which the test hasn't\n", name); abort(); }

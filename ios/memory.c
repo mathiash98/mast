@@ -7,7 +7,7 @@
 // so a page of the host's is simply readable and writable once any part of it is in use. And KUSER_SHARED_DATA is somewhere
 // else than where the guest sees it.
 //
-// The runtime's mmap, mprotect and msync come here by the names mast_ios_*. This is for 64-bit programs: a 32-bit one has all
+// The runtime's mmap, mprotect, mincore and msync come here by the names mast_ios_*. This is for 64-bit programs: a 32-bit one has all
 // its memory below 4 GB, and gets no place here yet.
 
 #include <errno.h>
@@ -90,6 +90,18 @@ int mast_ios_mprotect(void *address, size_t size, int protection) {
         if (*u != NONE) continue;
         if (mprotect((void *)at, HOST_PAGE, PROT_READ | PROT_WRITE)) return -1;
         *u = OWN;
+    }
+    return 0;
+}
+
+// A byte for each page of 4 KB, where iOS has one for each of its own.
+int mast_ios_mincore(void *address, size_t size, char *to) {
+    uint64_t at = (uint64_t)address, end = at + size;
+    while (at < end) {
+        uint64_t page = at & ~(HOST_PAGE - 1);
+        char one = 0;
+        if (mincore((void *)page, HOST_PAGE, &one)) return -1;
+        for (; at < end && at < page + HOST_PAGE; at += 0x1000) *to++ = one;
     }
     return 0;
 }
