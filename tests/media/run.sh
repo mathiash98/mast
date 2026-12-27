@@ -36,5 +36,7 @@ for part in reader hevc sound files async streams platform sources decoders conv
 for part in session grab sink engine texture play; do play $part; done
 for part in graph windowless grabber custom devices; do play $part; done
 play show-sound 440 0.25 2
+printf '1 48000 2\n' > devices
+MAST_AUDIO_DEVICES=$out/devices play moved-sound 440 0 2 5
 play play-sound 440 0.25 3 30
 [ "$failed" = 0 ] && echo "media: passed" || { echo "media: $failed failed"; exit 1; }

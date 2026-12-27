@@ -153,3 +153,6 @@ void show_sound_part() { IGraphBuilder *g; OK(MAKE(CLSID_FilterGraph, g)); OK(g-
 void play_sound_part() {
     typedef HRESULT (WINAPI *Create)(const WCHAR *, BOOL, DWORD, IUnknown *, HWND, IUnknown **); Create create = (Create)GetProcAddress(LoadLibraryW(L"mfplay.dll"), "MFPCreateMediaPlayer"); IUnknown *p = NULL; OK(create(L"clip.mp4", TRUE, 0, NULL, NULL, &p)); pump(4000); p->Release();
 }
+// The output changes while a film plays: MAST_AUDIO_DEVICES names the file of them.
+static DWORD WINAPI another_output(void *) { Sleep(300); HANDLE f = CreateFileA("devices.new", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n; WriteFile(f, "2 48000 2\n", 10, &n, NULL); CloseHandle(f); CHECK(MoveFileExA("devices.new", "devices", MOVEFILE_REPLACE_EXISTING)); return 0; }
+void moved_sound_part() { HANDLE t = CreateThread(NULL, 0, another_output, NULL, 0, NULL); show_sound_part(); WaitForSingleObject(t, 1000); CloseHandle(t); }

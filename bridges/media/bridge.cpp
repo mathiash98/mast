@@ -54,14 +54,14 @@ extern "C" __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_e
         for (auto name : { "msmpeg2vdec.dll", "msauddecmft.dll", "mp3dmod.dll", "colorcnv.dll", "resampledmo.dll", "msvproc.dll", "hevcdecoder.dll", "mp4sdecd.dll", "mfmjpegdec.dll", "msvp9dec.dll", "qedit.dll", "devenum.dll", "evr.dll" }) add(name, server);
         return v;
     }();
-    static const std::vector<mbi_interface> interfaces = interfaces_of<IUnknown, IClassFactory, ISequentialStream, IStream, IMFAttributes, IMFMediaType, IMFVideoMediaType, IMFAudioMediaType, IMFMediaBuffer, IMF2DBuffer, IMF2DBuffer2, IMFDXGIBuffer, IMFSample,
+    static const std::vector<mbi_interface> interfaces = joined<mbi_interface>({ sound_interfaces(), interfaces_of<IUnknown, IClassFactory, ISequentialStream, IStream, IMFAttributes, IMFMediaType, IMFVideoMediaType, IMFAudioMediaType, IMFMediaBuffer, IMF2DBuffer, IMF2DBuffer2, IMFDXGIBuffer, IMFSample,
         IMFMediaEvent, IMFMediaEventGenerator, IMFMediaEventQueue, IMFAsyncResult, IMFAsyncCallback, IMFByteStream, IMFCollection, IMFActivate, IMFDXGIDeviceManager, IMFMediaSource, IMFMediaStream, IMFStreamDescriptor, IMFPresentationDescriptor,
         IMFMediaTypeHandler, IMFSourceResolver, IMFTopologyNode, IMFTopology, IMFTopoLoader, IMFMediaSession, IMFMediaSink, IMFStreamSink, IMFClock, IMFPresentationClock, IMFPresentationTimeSource, IMFClockStateSink, IMFGetService, IMFRateControl,
         IMFRateSupport, IMFSimpleAudioVolume, IMFAudioStreamVolume, IMFSampleGrabberSinkCallback, IMFVideoDisplayControl, IMFShutdown, IMFTransform, IMFSourceReader, IMFSourceReaderEx, IMFSourceReaderCallback, IMFReadWriteClassFactory, IWMResamplerProps, IMFMediaEngine, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineClassFactory, IMFMediaError, IMFMediaTimeRange, IMFMediaEngineSrcElements,
         IMFPMediaPlayer, IMFPMediaItem, IMFPMediaPlayerCallback,
         IPersist, IMediaFilter, IBaseFilter, IPin, IMemInputPin, IMemAllocator, IMediaSample, IEnumPins, IEnumFilters, IEnumMediaTypes, IFilterGraph, IGraphBuilder, IFilterGraph2, IFileSourceFilter, IReferenceClock, IDispatch, IMediaControl, IMediaEvent,
         IMediaEventEx, IMediaEventSink, IMediaPosition, IMediaSeeking, IBasicAudio, IBasicVideo, IBasicVideo2, IVideoWindow, ISampleGrabber, ISampleGrabberCB, IVMRWindowlessControl, IVMRWindowlessControl9, IVMRFilterConfig, IVMRFilterConfig9, IAMFilterMiscFlags,
-        ICreateDevEnum, IEnumMoniker, IPersistStream, IMoniker, IPropertyBag, IFilterMapper2>();
+        ICreateDevEnum, IEnumMoniker, IPersistStream, IMoniker, IPropertyBag, IFilterMapper2>() });
     static const std::vector<mbi_structure> structures = { mbi::structure<PropBlob>, mbi::structure<PropValue>, mbi::structure<STATSTG>, mbi::structure<TransformOutput>, mbi::structure<PlayEvent>, mbi::structure<MediaType>, mbi::structure<PinInfo>, mbi::structure<FilterInfo>, mbi::structure<AllocatorProperties> };
     static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "media", "1.0", "AGPL-3.0-only", modules.data(), modules.size(), interfaces.data(), interfaces.size(), attach, nullptr, structures.data(), structures.size() };
     return &bridge;

@@ -246,13 +246,14 @@ static void registered() {
     // One of the program's own, which only it sees.
     struct Maker : Own<IClassFactory, &IID_IClassFactory> { int made = 0; STDMETHODIMP CreateInstance(IUnknown *, REFIID, void **to) override { made++; *to = NULL; return E_OUTOFMEMORY; } STDMETHODIMP LockServer(BOOL) override { return S_OK; } } f;
     MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_WMV3 }, out = { MFMediaType_Video, MFVideoFormat_NV12 }; OK(MFTRegisterLocal(&f, MFT_CATEGORY_VIDEO_DECODER, L"Mine", 0, 1, &in, 1, &out)); IMFActivate **a = NULL; UINT32 n = 0; OK(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &in, NULL, &a, &n)); IS(n, 1);
-    if (n) { wchar_t t[20]; OK(a[0]->GetString(MFT_FRIENDLY_NAME_Attribute, t, 20, NULL)); CHECK(!wcscmp(t, L"Mine")); void *p; IS(a[0]->ActivateObject(IID_IMFTransform, &p), E_OUTOFMEMORY); IS(f.made, 1); a[0]->Release(); CoTaskMemFree(a); } OK(MFTUnregisterLocal(&f)); OK(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &in, NULL, &a, &n)); IS(n, 0); IS(f.count, 1);
+    if (n) { wchar_t t[20]; OK(a[0]->GetString(MFT_FRIENDLY_NAME_Attribute, t, 20, NULL)); CHECK(!wcscmp(t, L"Mine")); void *p; IS(a[0]->ActivateObject(IID_IMFTransform, &p), E_OUTOFMEMORY); IS(f.made, 1); a[0]->Release(); CoTaskMemFree(a); } 
+    OK(MFTUnregisterLocal(&f)); OK(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_ALL, &in, NULL, &a, &n)); IS(n, 0); IS(f.count, 1);
 }
 
 int main(int count, char **args) {
     const struct { const char *name; void (*what)(); } parts[] = { { "reader", reader }, { "hevc", hevc }, { "sound", sound }, { "files", files }, { "async", async }, { "streams", streams }, { "platform", platform }, { "sources", sources }, { "decoders", decoders }, { "converters", converters }, { "registered", registered },
         { "session", session_part }, { "grab", grab_part }, { "sink", sink_part }, { "engine", engine_part }, { "texture", texture_part }, { "play", play_part },
-        { "graph", graph_part }, { "windowless", windowless_part }, { "grabber", grabber_part }, { "custom", custom_part }, { "devices", devices_part }, { "show-sound", show_sound_part }, { "play-sound", play_sound_part },
+        { "graph", graph_part }, { "windowless", windowless_part }, { "grabber", grabber_part }, { "custom", custom_part }, { "devices", devices_part }, { "show-sound", show_sound_part }, { "moved-sound", moved_sound_part }, { "play-sound", play_sound_part },
     };
     CoInitializeEx(NULL, COINIT_MULTITHREADED); IS(MFStartup(MF_VERSION, MFSTARTUP_FULL), S_OK);
     for (auto &p : parts) if (count > 1 && !strcmp(args[1], p.name)) { p.what(); printf("%s: done, %d failed\n", p.name, failures); fflush(stdout); return failures != 0; }

@@ -5,10 +5,23 @@
 // that MAST_AUDIO holds for it too.
 #include "../audio/wasapi.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include "player.hpp"
 
 using media::SECOND, media::Time;
+
+// Waits until the operation is over.
+struct Activated final : Object<IActivateAudioInterfaceCompletionHandler> {
+    std::mutex lock;
+    std::condition_variable over;
+    bool done = false;
+    HRESULT ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override { { std::lock_guard hold(lock); done = true; } over.notify_all(); return S_OK; }
+    bool wait() { std::unique_lock hold(lock); return over.wait_for(hold, std::chrono::seconds(5), [&] { return done; }); }
+};
+// What this file's calls name.
+std::vector<mbi_interface> sound_interfaces() { return { mbi::interface<IAudioClient>, mbi::interface<IActivateAudioInterfaceCompletionHandler>, mbi::interface<IActivateAudioInterfaceAsyncOperation> }; }
 
 struct Speaker::Device {
     Ref<IAudioClient> client;
@@ -23,20 +36,19 @@ struct Speaker::Device {
     static Time system() { return static_cast<Time>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100); }
     template <class T> Ref<T> service() { void *p = nullptr; client->GetService(mbi::iid<T>, { &p }); return Ref<T>(static_cast<T *>(p)); }
     Device() {
-        constexpr GUID ENUMERATOR = mbi::guid_of("BCDE0395-E52F-467C-8E3D-C4579291692E");
-        IClassFactory *f = nullptr;
-        uint64_t a[] = { argument(&ENUMERATOR), argument(&mbi::iid<IClassFactory>), argument(&f) };
-        call_module("mmdevapi.dll", "DllGetClassObject", "iqq{out:IClassFactory}", a);
-        if (!f) return;
-        Ref<IClassFactory> factory(f);
+        // By the name of the class of outputs, the stream goes on as the default device changes or is unplugged: "Automatic Stream Routing".
+        Ref<Activated> heard(new Activated);
+        IActivateAudioInterfaceAsyncOperation *o = nullptr;
+        uint64_t a[] = { argument(u"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}"), argument(&mbi::iid<IAudioClient>), 0, argument(heard.get()), argument(&o) };
+        call_module("mmdevapi.dll", "ActivateAudioInterfaceAsync", "iWqp{by:IActivateAudioInterfaceCompletionHandler}{out:IActivateAudioInterfaceAsyncOperation}", a);
+        if (!o) return;
+        Ref<IActivateAudioInterfaceAsyncOperation> operation(o);
+        HRESULT made = E_FAIL;
+        IUnknown *u = nullptr;
+        if (!heard->wait() || failed(o->GetActivateResult(&made, &u)) || !u) return;
+        Ref<IUnknown> unknown(u);
         void *p = nullptr;
-        if (failed(f->CreateInstance(nullptr, mbi::iid<IMMDeviceEnumerator>, { &p })) || !p) return;
-        Ref<IMMDeviceEnumerator> all(static_cast<IMMDeviceEnumerator *>(p));
-        IMMDevice *d = nullptr;
-        if (failed(all->GetDefaultAudioEndpoint(0, 0, &d)) || !d) return;
-        Ref<IMMDevice> device(d);
-        p = nullptr;
-        if (failed(d->Activate(mbi::iid<IAudioClient>, 1, { nullptr }, { &p })) || !p) return;
+        if (failed(made) || failed(u->QueryInterface(mbi::iid<IAudioClient>, { &p })) || !p) return;
         client = Ref<IAudioClient>(static_cast<IAudioClient *>(p));
         // Float in stereo: the engine makes of it what the device has.
         struct __attribute__((packed)) { WORD tag, channels; DWORD rate, bytes; WORD align, bits, extra; } f32 = { 3, 2, 48000, 384000, 8, 32, 0 };
