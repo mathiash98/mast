@@ -350,6 +350,7 @@ typedef struct mbi_host {
     void *(*window_layer)(mbi_hwnd window);
     mbi_status (*layer_configure)(mbi_hwnd window, const mbi_layer_config *config);
     mbi_status (*window_events)(mbi_hwnd window, mbi_window_callback callback, void *context);
+    // No event comes after this returns, so `context` may go then. It waits for one that is on its way, but in a callback itself.
     void (*window_events_end)(mbi_hwnd window, mbi_window_callback callback, void *context);
     // Gives the window the whole of the program's screen, without a frame, or puts it back. With a mode, the program's
     // screen has that size until then; with NULL, the size that it has. Mast does it as the Mac does full screen: the
