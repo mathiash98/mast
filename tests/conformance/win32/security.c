@@ -97,8 +97,8 @@ static void certificates(void) {
     while ((context = CertEnumCertificatesInStore(store, context)) != 0) {
         count++;
         const u8 *ctx = context; u8 *info = *(u8 **)(ctx + 24);
-        // A root is its own issuer, so its subject and issuer are the same name.
-        if (*(u32 *)ctx == 0x10001 && *(u32 *)(info + 48) == *(u32 *)(info + 80) && *(u64 *)(info + 72) > *(u64 *)(info + 64)) good++;
+        // A root is its own issuer, so its subject and issuer are the same name. X509_ASN_ENCODING alone is the kind, as Python wants it.
+        if (*(u32 *)ctx == 1 && *(u32 *)(info + 48) == *(u32 *)(info + 80) && *(u64 *)(info + 72) > *(u64 *)(info + 64)) good++;
     }
     TRUE_("many", count > 20); IS("each decoded", good, count);
     context = CertFindCertificateInStore(store, 1, 0, 0x80007, L"Apple Root CA", 0);
