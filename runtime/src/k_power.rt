@@ -255,8 +255,7 @@ pub fn QueryMemoryResourceNotification<S: Sys>(s: &S, h: u64, to: u64) -> Answer
     if kind > 1 || to == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
     s.span(to, 4, WRITE)?;
     let now = memory_is(s, kind);
-    poke(o + object::SIGNAL, bool_of(now));
-    if now { crate::sync::signal(s, o); }
+    if now { crate::sync::set(s, o); } else { crate::sync::reset(s, o); }
     s.w32(to, bool_of(now))?;
     set_last_error(s, 0);
     Ok(1)

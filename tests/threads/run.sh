@@ -94,6 +94,8 @@ for compiler in x86_64 i686; do
   $compiler-w64-mingw32-gcc -O1 -Wall -shared -static -DDLL tests/threads/moved.c -o "$out/moved-$compiler.dll"
   $compiler-w64-mingw32-gcc -O1 -Wall -static tests/threads/moved.c -o "$out/moved-$compiler.exe"
   (cd "$out" && "$mast" run "moved-$compiler.exe" "moved-$compiler.dll") || failed=$((failed + 1))
+  $compiler-w64-mingw32-gcc -O1 -Wall -static tests/threads/signals.c -o "$out/signals-$compiler.exe"
+  (cd "$out" && "$mast" run "signals-$compiler.exe") || failed=$((failed + 1))
   $compiler-w64-mingw32-gcc -O2 -Wall -static tests/threads/idle.c -o "$out/idle-$compiler.exe" -lws2_32
   echo "idle, $compiler"
   (cd "$out" && "$mast" run "idle-$compiler.exe") || failed=$((failed + 1))

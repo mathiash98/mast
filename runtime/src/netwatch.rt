@@ -178,7 +178,7 @@ fn tell<S: Sys>(s: &S, events: u64, count: u64) -> Result<(), Fault> {
         poke(at, peek(n + N_NEXT));
         let (overlapped, o) = (peek(n + N_OVERLAPPED), peek(n + N_EVENT));
         give_back(n);
-        if o != 0 { poke(o + object::SIGNAL, 1); crate::sync::signal(s, o); object::release(s, o); }
+        if o != 0 { crate::sync::set(s, o); object::release(s, o); }
         if overlapped != 0 && crate::layout::status(s, overlapped) == Ok(0x103) {
             crate::layout::set_result(s, overlapped, 0, 0)?;
             let event = crate::layout::event(s, overlapped)?;

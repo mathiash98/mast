@@ -10,6 +10,7 @@ pub mod api;
 pub mod arm;
 pub mod avrt;
 pub mod bridge;
+pub mod cell;
 pub mod chains;
 pub mod changes;
 pub mod check;

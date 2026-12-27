@@ -586,26 +586,19 @@ pub fn NtCreateEvent<S: Sys>(s: &S, out: u64, _access: u64, attributes: u64, kin
 }
 pub fn set_event<S: Sys>(s: &S, handle: u64, value: u64, old: u64) -> Answer {
     let o = match object::get(s, handle, EVENT) { Ok(o) => o, Err(e) => return Ok(e) };
-    crate::shared_object::begin(s, o, true);
-    let was = peek(o + object::SIGNAL);
-    poke(o + object::SIGNAL, value);
-    crate::shared_object::end(s, o);
+    if old != 0 { s.span(old, 4, WRITE)?; }
+    let was = if value != 0 { sync::set(s, o) } else { sync::reset(s, o) };
     s.want32(old, was)?;
-    if value != 0 { sync::signal(s, o); }
     Ok(SUCCESS)
 }
 pub fn NtSetEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer { set_event(s, handle, 1, old) }
 pub fn NtResetEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer { set_event(s, handle, 0, old) }
 pub fn NtClearEvent<S: Sys>(s: &S, handle: u64) -> Answer { set_event(s, handle, 0, 0) }
-/// Sets the event long enough for the threads that wait for it now to see it, then resets it. As Microsoft's page
+/// The threads that wait for the event now go on, one of them if it resets by itself, and it is reset. As Microsoft's page
 /// warns, a thread that is about to wait may miss it.
 pub fn NtPulseEvent<S: Sys>(s: &S, handle: u64, old: u64) -> Answer {
     let r = set_event(s, handle, 1, old)?;
     if r != SUCCESS { return Ok(r); }
-    let o = object::get(s, handle, EVENT).unwrap_or(0);
-    // The waiters run once each before it resets, as they hold the runtime's lock when they look.
-    let mut tries = 0u64;
-    while peek(o + object::WAITERS) != 0 && tries < 64 { s.give_way(); tries += 1; }
     set_event(s, handle, 0, 0)
 }
 pub fn NtCreateMutant<S: Sys>(s: &S, out: u64, _access: u64, attributes: u64, owned: u64) -> Answer {
@@ -644,7 +637,8 @@ pub fn NtReleaseSemaphore<S: Sys>(s: &S, handle: u64, by: u64, old: u64) -> Answ
     sync::signal(s, o);
     Ok(SUCCESS)
 }
-/// Waits for the objects of `count` handles in the guest's memory.
+/// Waits for the objects of `count` handles in the guest's memory. For all of them, none may be there twice, as Microsoft's page on
+/// WaitForMultipleObjects has it.
 pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u64, alertable: bool) -> Answer {
     if count == 0 || count > 64 { return Ok(INVALID_PARAMETER_1); }
     let list = scratch(s, 8 * count);
@@ -654,6 +648,8 @@ pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u
             Ok(o) => if peek(o + object::TYPE) == KEY { return Ok(OBJECT_TYPE_MISMATCH); } else { poke(list + 8 * i, o) },
             Err(e) => return Ok(e),
         }
+        let mut k = if all { 0 } else { i };
+        while k < i { if peek(list + 8 * k) == peek(list + 8 * i) && (s.r64(handles + 8 * k)? ^ s.r64(handles + 8 * i)?) >> 2 == 0 { return Ok(INVALID_PARAMETER_MIX); } k += 1; }
         i += 1;
     }
     sync::wait(s, list, count, all, limit, alertable)

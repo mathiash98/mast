@@ -35,6 +35,8 @@ const P_OWNER: u64 = 32;
 /// The host's process id of the mutex's owner.
 const P_OWNER_PROCESS: u64 = 40;
 const P_ORPHANED: u64 = 48;
+/// How often an event that stays set was set, see `times_set`.
+const P_SETS: u64 = 64;
 const OBJECT_MAGIC: u64 = 0x4A424F5453414D; // "MASTOBJ"
 const SHARED_SIZE: u64 = 4096;
 
@@ -131,11 +133,12 @@ pub fn given<S: Sys>(s: &S, o: u64) -> Option<(u64, u64)> {
         let none = scratch(s, 24);
         crate::own::fill(none, 0, 24);
         if !attach(s, o, fd, none) { s.close(fd); return None; }
+        crate::cell::let_go(s, o);
         let page = peek(o + O_PAGE);
         poke(page + P_KIND, peek(o + TYPE));
         store(s, o);
         poke(page + P_MAGIC, OBJECT_MAGIC);
-        crate::sync::signal(s, o);
+        crate::sync::look_again(s, o);
     }
     let host = peek(o + O_HOST_NAME);
     Some((peek(o + O_FD), if peek8(host) != 0 { host } else { 0 }))
@@ -159,9 +162,10 @@ pub fn taken<S: Sys>(s: &S, kind: u64, fd: u64, host: u64) -> u64 {
     o
 }
 
-/// Takes the page's lock and its state, before the object is looked at or changed. Nothing for an object of this
-/// process alone. With `wait` false it only tries, and tells whether it could.
+/// Takes the page's lock and its state, before the object is looked at or changed, or that of its `cell` for one of this process
+/// alone. Whoever reads or changes the state of an event, a mutex or a semaphore does it between this and `end`. With `wait` false it only tries, and tells whether it could.
 pub fn begin<S: Sys>(s: &S, o: u64, wait: bool) -> bool {
+    crate::cell::begin(s, o);
     if !shared(o) || peek(o + O_HELD) != 0 { return true; }
     if !s.lock_word(peek(o + O_PAGE) + P_LOCK, wait) { return false; }
     poke(o + O_HELD, 1);
@@ -170,6 +174,7 @@ pub fn begin<S: Sys>(s: &S, o: u64, wait: bool) -> bool {
 }
 /// Puts its state back and lets go of the lock.
 pub fn end<S: Sys>(s: &S, o: u64) {
+    crate::cell::end(s, o);
     if !shared(o) || peek(o + O_HELD) == 0 { return; }
     store(s, o);
     poke(o + O_HELD, 0);
@@ -206,6 +211,7 @@ fn store<S: Sys>(s: &S, o: u64) {
 
 /// When its last reference goes.
 pub fn closed<S: Sys>(s: &S, o: u64) {
+    crate::cell::let_go(s, o);
     if shared(o) { detach(s, o); }
 }
 fn detach<S: Sys>(s: &S, o: u64) {
@@ -214,6 +220,12 @@ fn detach<S: Sys>(s: &S, o: u64) {
     give_back(peek(o + O_HOST_NAME));
     poke(o + O_PAGE, 0);
 }
+
+/// How often an event that stays set was set by any process. A thread that waits sees by this that another process set the event,
+/// though that one reset it before the thread looked. Read without the page's lock: it only grows.
+pub fn times_set(o: u64) -> u64 { if shared(o) && peek(o + TYPE) == EVENT && peek(o + LIMIT) != 0 { peek(peek(o + O_PAGE) + P_SETS) } else { 0 } }
+/// The event is being set, with the page's lock held.
+pub fn was_set(o: u64) { if shared(o) && peek(o + LIMIT) != 0 { let at = peek(o + O_PAGE) + P_SETS; poke(at, peek(at) + 1); } }
 
 /// Whether a wait for these objects has one that another process may change, so that it looks again in a while.
 pub fn any_shared(list: u64, count: u64) -> bool {

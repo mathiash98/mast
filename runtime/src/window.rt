@@ -1220,7 +1220,7 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
         if let Err(f) = serve_sent(s, own) { if peek(m + SM_DONE) == 0 { poke(m + SM_ABANDONED, 1); } fault = Err(f); break; }
         if peek(m + SM_DONE) != 0 { break; }
         let oe = peek(own + crate::user::Q_EVENT);
-        if peek(own + crate::user::Q_SENT) == 0 { poke(oe + crate::object::SIGNAL, 0); }
+        if peek(own + crate::user::Q_SENT) == 0 { crate::sync::reset(s, oe); }
         poke(list, e);
         poke(list + 8, oe);
         let now = s.ticks();
@@ -1347,9 +1347,7 @@ fn answer<S: Sys>(s: &S, m: u64, r: u64) {
     }
     poke(m + SM_RESULT, r);
     poke(m + SM_DONE, 1);
-    let e = peek(m + SM_EVENT);
-    poke(e + crate::object::SIGNAL, 1);
-    crate::sync::signal(s, e);
+    crate::sync::set(s, peek(m + SM_EVENT));
 }
 /// The top-level windows of the session by their handles, in memory of its own that ends with a 0. Programs are called for each, and
 /// those destroy windows: a record from before the call may be gone.
@@ -3139,7 +3137,7 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
         present(s);
         if !wait { return Ok(false); }
         let e = peek(q + crate::user::Q_EVENT);
-        poke(e + crate::object::SIGNAL, 0);
+        crate::sync::reset(s, e);
         let limit = crate::timers::wait_limit(s);
         let _ = crate::sync::wait(s, crate::sync::one(s, e), 1, false, limit, true)?;
     }
@@ -3381,7 +3379,7 @@ pub fn WaitMessage<S: Sys>(s: &S) -> Answer {
     if crate::user::kinds(s) != 0 { return Ok(1); }
     present(s);
     let e = peek(q + crate::user::Q_EVENT);
-    poke(e + crate::object::SIGNAL, 0);
+    crate::sync::reset(s, e);
     let _ = crate::sync::wait(s, crate::sync::one(s, e), 1, false, crate::timers::wait_limit(s), false)?;
     Ok(1)
 }

@@ -978,10 +978,7 @@ fn check_events<S: Sys>(s: &S, o: u64) {
 
 /// Sets an event that the socket holds a reference to.
 fn signal_object<S: Sys>(s: &S, e: u64) {
-    crate::shared_object::begin(s, e, true);
-    poke(e + object::SIGNAL, 1);
-    crate::shared_object::end(s, e);
-    crate::sync::signal(s, e);
+    crate::sync::set(s, e);
 }
 
 fn waiting_bytes<S: Sys>(s: &S, o: u64) -> u64 {

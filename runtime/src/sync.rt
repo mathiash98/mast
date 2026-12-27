@@ -6,13 +6,13 @@
 //! A thread runs the runtime's code only while it holds the runtime's lock, see `effects::Threads`, so what this
 //! module reads and changes can't change under it. A thread that has to wait puts a wait block in the list of each
 //! object it waits for, clears its word WAKE, and sleeps on that word with the lock let go. What signals an object
-//! sets the word of each thread in its list and wakes it, and the thread looks again. A wait therefore never misses
-//! a signal, and wakes only for one that may end it. Nothing here makes a system call unless a thread has to sleep
+//! looks which waits end by that, does for each what its end does to the objects, and wakes the thread, see `signal`. A wait
+//! therefore never misses a signal, and wakes only for one that ends it. Nothing here makes a system call unless a thread has to sleep
 //! or wake one that sleeps.
 //!
 //! Locks that live in the guest's memory, critical sections, SRW locks, condition variables, one-time
 //! initialisation and WaitOnAddress, wait for a key instead: their address, with a tag for the kind in the top bits.
-//! The process has one list of threads that wait for keys.
+//! The process has lists of the threads that wait for keys.
 
 use crate::effects::*;
 use crate::object::*;
@@ -35,13 +35,21 @@ const AWAIT_KEY: u64 = 6 << 56;
 
 /// What `wait_or_change` gives when its word changed.
 pub const CHANGED: u64 = 0xFFFF;
-/// An APC's record: its function, three arguments, and the next.
-const APC_SIZE: u64 = 48;
+/// An APC's record: its function, three arguments, the next, a fourth argument, and the timer that queued it or 0.
+const APC_SIZE: u64 = 56;
 pub const APC_NEXT: u64 = 32;
+const APC_TIMER: u64 = 48;
 
 /// How many objects one wait may have: MAXIMUM_WAIT_OBJECTS.
 pub const MOST_OBJECTS: u64 = 64;
-// A wait block: the next in the object's list, the thread, and the object.
+// What a thread waits for, at its WAIT_BLOCKS: its objects, how many, whether for all of them, and what the wait ended with and 1 once
+// another thread ended it, see `signal`. A block for each object follows: the next in the object's list, the thread, and what
+// `shared_object::times_set` said as the wait began.
+const W_LIST: u64 = 0;
+const W_COUNT: u64 = 8;
+const W_ALL: u64 = 16;
+const W_RESULT: u64 = 24;
+const BLOCKS: u64 = 32;
 const BLOCK: u64 = 24;
 
 /// When a wait of so many units from now ends, in units of `ticks`.
@@ -68,26 +76,38 @@ fn sleep<S: Sys>(s: &S, units: u64) {
     crate::threads::check_end(s);
 }
 
-/// Whether a wait for the object would end now.
-fn ready<S: Sys>(s: &S, o: u64) -> bool {
+/// What another process says of the threads and processes among the objects: it doesn't signal them here. The runtime's lock may
+/// be let go meanwhile.
+fn refresh<S: Sys>(s: &S, list: u64, count: u64) {
+    let mut i = 0u64;
+    while i < count {
+        let o = peek(list + 8 * i);
+        if peek(o + TYPE) == THREAD_OBJECT { crate::far::refresh(s, o); }
+        if peek(o + TYPE) == PROCESS_OBJECT { crate::peers::refresh(s, o); }
+        i += 1;
+    }
+}
+/// Whether a wait of the thread `me`, a number, for the object would end now. `block` is the wait's for the object.
+fn ready(o: u64, me: u64, block: u64) -> bool {
     match peek(o + TYPE) {
+        // Another process may have reset it since it set it.
+        EVENT => peek(o + SIGNAL) != 0 || crate::shared_object::times_set(o) != peek(block + 16),
         // A port's SIGNAL counts its packets, which the waiter takes itself, see `port`.
-        THREAD_OBJECT => { crate::far::refresh(s, o); peek(o + SIGNAL) != 0 }
-        EVENT | SEMAPHORE | TIMER | PORT | crate::object::DEBUG => peek(o + SIGNAL) != 0,
-        PROCESS_OBJECT => { crate::peers::refresh(s, o); peek(o + SIGNAL) != 0 }
-        MUTANT => peek(o + SIGNAL) == 0 || peek(o + OWNER) == s.t(THREAD_ID),
+        THREAD_OBJECT | PROCESS_OBJECT | SEMAPHORE | TIMER | PORT | crate::object::DEBUG => peek(o + SIGNAL) != 0,
+        MUTANT => peek(o + SIGNAL) == 0 || peek(o + OWNER) == me,
         FILE => true,
         _ => false,
     }
 }
-/// What the end of a wait does to the object. It tells whether a mutant was abandoned.
-fn take<S: Sys>(s: &S, o: u64) -> bool {
+/// What the end of a wait of the thread `me` does to the object. It tells whether a mutant was abandoned.
+fn take(o: u64, me: u64) -> bool {
     match peek(o + TYPE) {
         EVENT | TIMER => { if peek(o + LIMIT) == 0 { poke(o + SIGNAL, 0); } false }
-        SEMAPHORE => { poke(o + SIGNAL, peek(o + SIGNAL) - 1); false }
+        // It may be among those of a wait for all twice, by two handles.
+        SEMAPHORE => { if peek(o + SIGNAL) != 0 { poke(o + SIGNAL, peek(o + SIGNAL) - 1); } false }
         MUTANT => {
             poke(o + SIGNAL, peek(o + SIGNAL) + 1);
-            poke(o + OWNER, s.t(THREAD_ID));
+            poke(o + OWNER, me);
             let abandoned = peek(o + ORPHANED) != 0;
             poke(o + ORPHANED, 0);
             abandoned
@@ -96,17 +116,17 @@ fn take<S: Sys>(s: &S, o: u64) -> bool {
     }
 }
 
-/// What ends the wait now, if anything does: the number of the object, with ABANDONED added for a mutant whose
-/// owner ended.
-fn ended<S: Sys>(s: &S, list: u64, count: u64, all: bool) -> Option<u64> {
-    crate::timer::fire(s);
-    if !all {
+/// What ends the wait at `w` of the thread `me` now, if anything does: the number of the object, with ABANDONED added for a mutant whose
+/// owner ended. An object that other processes share is looked at under its lock. If another has that at the moment, the object counts
+/// as not signalled, or, if it is the `last` look, that is waited for: programs ask with a wait of no time whether they are the only one.
+fn ended<S: Sys>(s: &S, w: u64, me: u64, last: bool) -> Option<u64> {
+    let (list, count) = (peek(w + W_LIST), peek(w + W_COUNT));
+    if peek(w + W_ALL) == 0 {
         let mut i = 0u64;
         while i < count {
             let o = peek(list + 8 * i);
-            // An object that other processes share is looked at under its lock, or next time if another has it.
-            if crate::shared_object::begin(s, o, false) {
-                let r = if ready(s, o) { Some(if take(s, o) { ABANDONED + i } else { i }) } else { None };
+            if crate::shared_object::begin(s, o, last) {
+                let r = if ready(o, me, w + BLOCKS + BLOCK * i) { Some(if take(o, me) { ABANDONED + i } else { i }) } else { None };
                 crate::shared_object::end(s, o);
                 if r.is_some() { return r; }
             }
@@ -115,51 +135,112 @@ fn ended<S: Sys>(s: &S, list: u64, count: u64, all: bool) -> Option<u64> {
         return None;
     }
     // All at once: under all of their locks.
-    let mut held = 0u64;
-    while held < count { if !crate::shared_object::begin(s, peek(list + 8 * held), false) { break; } held += 1; }
-    let mut n = 0u64;
-    if held == count {
+    let mut held = false;
+    let (mut first, mut tries) = (count, 0u64);
+    while !held {
+        // It waits only for the one that another process had before, and while it has no other: that process may want those.
+        if first != count { crate::shared_object::begin(s, peek(list + 8 * first), true); }
         let mut i = 0u64;
-        while i < count { if ready(s, peek(list + 8 * i)) { n += 1; } i += 1; }
+        while i < count && crate::shared_object::begin(s, peek(list + 8 * i), false) { i += 1; }
+        held = i == count;
+        if !held {
+            let mut k = 0u64;
+            while k < count { crate::shared_object::end(s, peek(list + 8 * k)); k += 1; }
+            if !last || tries == 1000 { break; }
+            first = i;
+            tries += 1;
+        }
+    }
+    let mut n = 0u64;
+    if held {
+        let mut i = 0u64;
+        while i < count { if ready(peek(list + 8 * i), me, w + BLOCKS + BLOCK * i) { n += 1; } i += 1; }
     }
     let mut abandoned = false;
-    if held == count && n == count {
+    if held && n == count {
         let mut i = 0u64;
-        while i < count { if take(s, peek(list + 8 * i)) { abandoned = true; } i += 1; }
+        while i < count { if take(peek(list + 8 * i), me) { abandoned = true; } i += 1; }
     }
     let mut i = 0u64;
-    while i < held { crate::shared_object::end(s, peek(list + 8 * i)); i += 1; }
-    if held != count || n != count { return None; }
+    while i < count { crate::shared_object::end(s, peek(list + 8 * i)); i += 1; }
+    if !held || n != count { return None; }
     Some(if abandoned { ABANDONED } else { 0 })
 }
 
-fn blocks<S: Sys>(s: &S) -> u64 {
-    if s.t(WAIT_BLOCKS) == 0 { s.set_t(WAIT_BLOCKS, keep(BLOCK * MOST_OBJECTS)); }
+fn waiting<S: Sys>(s: &S) -> u64 {
+    if s.t(WAIT_BLOCKS) == 0 { s.set_t(WAIT_BLOCKS, keep(BLOCKS + BLOCK * MOST_OBJECTS)); }
     s.t(WAIT_BLOCKS)
 }
-/// Puts the thread in the list of each object, or takes it out.
+/// Puts the thread at the end of the list of each object, or takes it out.
 fn enlist<S: Sys>(s: &S, list: u64, count: u64, on: bool) {
-    let first = blocks(s);
+    let first = waiting(s) + BLOCKS;
     let mut i = 0u64;
     while i < count {
         let (b, o) = (first + BLOCK * i, peek(list + 8 * i));
-        if !listed(o) {
-        } else if on {
-            poke(b, peek(o + WAITERS));
-            poke(b + 8, s.thread());
-            poke(b + 16, o);
-            poke(o + WAITERS, b);
-        } else {
+        if listed(o) {
             let mut at = o + WAITERS;
             while peek(at) != 0 && peek(at) != b { at = peek(at); }
-            if peek(at) == b { poke(at, peek(b)); }
+            if on {
+                poke(b, 0);
+                poke(b + 8, s.thread());
+                poke(at, b);
+            } else if peek(at) == b { poke(at, peek(b)); }
         }
         i += 1;
     }
 }
 
-/// Wakes the threads that wait for an object whose state changed, so that each looks again.
+/// After the state of an object changed: the threads whose waits end by that have what they waited for before this returns, in the
+/// order in which they came. A program may reset an event at once after it set it, or set it again for the next thread.
+///
+/// A mutant only wakes the first, which looks again: whoever lets go of one and takes it again needs no change of threads for that.
+/// A port wakes one thread for each packet, the last that came, as Microsoft's page on completion ports has it. Who was woken so and
+/// leaves without it wakes the next, see `leave`.
 pub fn signal<S: Sys>(s: &S, o: u64) {
+    let kind = peek(o + TYPE);
+    let mut b = peek(o + WAITERS);
+    let (mut last, mut woken) = (0u64, 0u64);
+    while b != 0 {
+        let t = peek(b + 8);
+        let w = peek(t + WAIT_BLOCKS);
+        b = peek(b);
+        if peek(t + TERMINATING) != 0 || peek(w + W_RESULT) != 0 { continue; }
+        let (list, count, all) = (peek(w + W_LIST), peek(w + W_COUNT), peek(w + W_ALL) != 0);
+        if kind == PORT {
+            if all { rouse(s, t); } else if peek32(t + WAKE) == 0 { last = t; }
+        } else if kind == MUTANT {
+            rouse(s, t);
+            if !all { woken += 1; if woken == ON_THEIR_WAY { return; } }
+        } else {
+            if peek(o + SIGNAL) == 0 { return; }
+            match ended(s, w, peek(t + THREAD_ID), false) {
+                Some(r) => { poke(w + W_RESULT, r + 1); rouse(s, t); }
+                // Another process may have the lock of one of them at this moment.
+                None => if crate::shared_object::any_shared(list, count) { rouse(s, t); }
+            }
+        }
+    }
+    if last != 0 { rouse(s, last); }
+}
+/// Sets and resets an event. Every change of one goes by these, as other processes may have it too. They tell what it was.
+pub fn set<S: Sys>(s: &S, o: u64) -> u64 {
+    crate::shared_object::begin(s, o, true);
+    let was = peek(o + SIGNAL);
+    poke(o + SIGNAL, 1);
+    crate::shared_object::was_set(o);
+    crate::shared_object::end(s, o);
+    signal(s, o);
+    was
+}
+pub fn reset<S: Sys>(s: &S, o: u64) -> u64 {
+    crate::shared_object::begin(s, o, true);
+    let was = peek(o + SIGNAL);
+    poke(o + SIGNAL, 0);
+    crate::shared_object::end(s, o);
+    was
+}
+/// Wakes all threads that wait for an object, so that each looks again.
+pub fn look_again<S: Sys>(s: &S, o: u64) {
     let mut b = peek(o + WAITERS);
     while b != 0 { rouse(s, peek(b + 8)); b = peek(b); }
 }
@@ -168,37 +249,76 @@ pub fn signal<S: Sys>(s: &S, o: u64) {
 /// of 100 ns. It gives the number of the one that ended it, TIMEOUT, or USER_APC if the wait is `alertable` and an
 /// APC came, which then ran.
 pub fn wait<S: Sys>(s: &S, list: u64, count: u64, all: bool, limit: u64, alertable: bool) -> Answer {
-    let result = wait_in(s, list, count, all, deadline(s, limit), alertable, 0);
+    let result = wait_in(s, list, count, all, deadline(s, limit), alertable, 0, false);
     if result == USER_APC { run_apcs(s)?; }
     Ok(result)
 }
 /// A wait for any of the objects until `end`, which also ends, with CHANGED, once the word at `word` isn't 0.
-pub fn wait_or_change<S: Sys>(s: &S, list: u64, count: u64, end: u64, word: u64) -> u64 { wait_in(s, list, count, false, end, false, word) }
+pub fn wait_or_change<S: Sys>(s: &S, list: u64, count: u64, end: u64, word: u64) -> u64 { wait_in(s, list, count, false, end, false, word, false) }
+/// `wait` for one port, whose first packet the caller takes if this gives 0. ABANDONED once the port's last handle closed.
+pub fn wait_packet<S: Sys>(s: &S, o: u64, limit: u64, alertable: bool) -> Answer {
+    let result = wait_in(s, one(s, o), 1, false, deadline(s, limit), alertable, 0, true);
+    if result == USER_APC { run_apcs(s)?; }
+    Ok(result)
+}
 
-fn wait_in<S: Sys>(s: &S, list: u64, count: u64, all: bool, end: u64, alertable: bool, word: u64) -> u64 {
+fn wait_in<S: Sys>(s: &S, list: u64, count: u64, all: bool, end: u64, alertable: bool, word: u64, packet: bool) -> u64 {
     // The objects stay while the thread waits for them, even if their handles close.
+    let w = waiting(s);
     let mut i = 0u64;
-    while i < count { let o = peek(list + 8 * i); poke(o + COUNT, peek(o + COUNT) + 1); i += 1; }
+    while i < count {
+        let o = peek(list + 8 * i);
+        poke(o + COUNT, peek(o + COUNT) + 1);
+        crate::cell::pin(s, o);
+        poke(w + BLOCKS + BLOCK * i + 16, crate::shared_object::times_set(o));
+        i += 1;
+    }
+    poke(w + W_LIST, list);
+    poke(w + W_COUNT, count);
+    poke(w + W_ALL, if all { 1 } else { 0 });
+    poke(w + W_RESULT, 0);
     let mut polled = 1000u64;
     let mut looked = false;
+    // It stays in the lists until the wait ends, and so keeps its place when something else wakes it.
+    let mut on = false;
     let result = loop {
+        crate::timer::fire(s);
+        refresh(s, list, count);
+        // It has what it waited for already, so nothing else counts.
+        if peek(w + W_RESULT) != 0 { break peek(w + W_RESULT) - 1; }
         if alertable && s.t(APCS) != 0 { break USER_APC; }
-        if let Some(r) = ended(s, list, count, all) { break r; }
+        if packet && crate::port::gone(peek(list)) { break ABANDONED; }
+        let foreign = crate::shared_object::any_shared(list, count);
+        let last = foreign && left(s, end) == 0;
+        if let Some(r) = ended(s, w, s.t(THREAD_ID), last) { break r; }
         if word != 0 && peek(word) != 0 { break CHANGED; }
         let mut units = least(left(s, end), crate::timer::soonest(s, list, count, alertable));
         // Another process can't wake it: it looks again in a while, sooner at first.
-        if crate::shared_object::any_shared(list, count) { units = least(units, polled); polled = least(2 * polled, crate::shared_object::POLL); }
-        if units == 0 { if left(s, end) == 0 { break TIMEOUT; } continue; }
+        if foreign { units = least(units, polled); polled = least(2 * polled, crate::shared_object::POLL); }
+        if units == 0 { if last || !foreign && left(s, end) == 0 { break TIMEOUT; } continue; }
         if !looked { looked = true; if crate::threads::calm(s) { continue; } }
         poke32(s.thread() + WAKE, 0);
-        enlist(s, list, count, true);
+        if !on { on = true; enlist(s, list, count, true); }
         s.block(s.thread() + WAKE, units);
-        enlist(s, list, count, false);
+        if s.t(TERMINATING) != 0 { leave(s, list, count, on, false); }
         crate::threads::check_end(s);
     };
-    let mut i = 0u64;
-    while i < count { release(s, peek(list + 8 * i)); i += 1; }
+    leave(s, list, count, on, packet && result == 0);
     result
+}
+/// The thread waits no longer. If it was woken for a mutant or a port and doesn't have it, that is another thread's. The one that
+/// takes a port's `packet` is about to.
+fn leave<S: Sys>(s: &S, list: u64, count: u64, on: bool, packet: bool) {
+    if on { enlist(s, list, count, false); }
+    let mut i = 0u64;
+    while i < count {
+        let o = peek(list + 8 * i);
+        if on && peek(o + TYPE) == MUTANT && peek(o + SIGNAL) == 0 { signal(s, o); }
+        if on && peek(o + TYPE) == PORT && peek(o + SIGNAL) > (if packet { 1 } else { 0 }) { signal(s, o); }
+        crate::cell::unpin(s, o);
+        release(s, o);
+        i += 1;
+    }
 }
 fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
@@ -231,9 +351,26 @@ pub fn run_apcs<S: Sys>(s: &S) -> Result<(), Fault> {
 /// Queues an APC for a thread, and wakes it if it waits.
 pub fn queue_apc<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64) { queue_apc4(s, thread, function, one, two, three, 0); }
 /// The same with a fourth argument, as the completion routines of Windows Sockets take.
-pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64) {
+pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64) { queue(s, thread, function, one, two, three, four, 0); }
+/// A timer's APC, unless the thread has one of this timer that didn't run yet: Microsoft's page on SetWaitableTimer has it so.
+pub fn queue_timer<S: Sys>(s: &S, thread: u64, timer: u64, function: u64, one: u64, two: u64, three: u64) {
+    let mut a = peek(thread + APCS);
+    while a != 0 { if peek(a + APC_TIMER) == timer { return; } a = peek(a + APC_NEXT); }
+    queue(s, thread, function, one, two, three, 0, timer);
+}
+/// Takes the APC of a timer back, if it didn't run yet.
+pub fn drop_timer<S: Sys>(_s: &S, thread: u64, timer: u64) {
+    let mut at = thread + APCS;
+    while peek(at) != 0 {
+        let a = peek(at);
+        if peek(a + APC_TIMER) == timer { poke(at, peek(a + APC_NEXT)); crate::own::give_back(a); return; }
+        at = a + APC_NEXT;
+    }
+}
+fn queue<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64, timer: u64) {
     let a = keep(APC_SIZE);
     poke(a + 40, four);
+    poke(a + APC_TIMER, timer);
     poke(a, function);
     poke(a + 8, one);
     poke(a + 16, two);
@@ -248,15 +385,23 @@ pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64,
 /// A wait for one object, for `wait`.
 pub fn one<S: Sys>(s: &S, o: u64) -> u64 { let list = crate::own::scratch(s, 8); poke(list, o); list }
 
+// The threads that wait for keys are in lists by a hash of the key: a program has hundreds that sleep, and each step in a list may be
+// a miss of the cache with the runtime's lock held. A list has its first thread and its last, and is in the order they came.
+const LISTS: u64 = 256;
+fn list_of(lists: u64, key: u64) -> u64 { lists + 16 * (key.wrapping_mul(0x9E3779B97F4A7C15) >> 56) }
+
 /// Sleeps until `wake_key` wakes it for `key`, or until `end`. It tells whether that woke it.
 pub fn wait_key<S: Sys>(s: &S, key: u64, end: u64) -> bool {
     let me = s.thread();
+    if s.p(KEYED_LISTS) == 0 { s.set_p(KEYED_LISTS, keep(16 * LISTS)); }
+    // At the end of its list, so that the first to wait is the first to wake.
+    let list = list_of(s.p(KEYED_LISTS), key);
+    let last = peek(list + 8);
     poke(me + KEYED, key);
     poke(me + KEYED_NEXT, 0);
-    // The list is in the order threads came, so that the first to wait is the first to wake.
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 { at = peek(at) + KEYED_NEXT; }
-    poke(at, me);
+    poke(me + KEYED_LAST, last);
+    poke(if last == 0 { list } else { last + KEYED_NEXT }, me);
+    poke(list + 8, me);
     poke32(me + WAKE, 0);
     loop {
         let units = left(s, end);
@@ -272,28 +417,48 @@ pub fn wait_key<S: Sys>(s: &S, key: u64, end: u64) -> bool {
     woken
 }
 fn unkey<S: Sys>(s: &S, thread: u64) {
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 && peek(at) != thread { at = peek(at) + KEYED_NEXT; }
-    if peek(at) == thread { poke(at, peek(thread + KEYED_NEXT)); }
+    let list = list_of(s.p(KEYED_LISTS), peek(thread + KEYED));
+    let (next, last) = (peek(thread + KEYED_NEXT), peek(thread + KEYED_LAST));
+    poke(if last == 0 { list } else { last + KEYED_NEXT }, next);
+    poke(if next == 0 { list + 8 } else { next + KEYED_LAST }, last);
     poke(thread + KEYED, 0);
 }
+/// The first thread from this one on in its list that waits for `key`, or 0. One that is about to end would lose the wake.
+fn next_of(from: u64, key: u64) -> u64 {
+    let mut t = from;
+    while t != 0 && (peek(t + KEYED) != key || peek(t + TERMINATING) != 0) { t = peek(t + KEYED_NEXT); }
+    t
+}
+fn first_of<S: Sys>(s: &S, key: u64) -> u64 { let lists = s.p(KEYED_LISTS); if lists == 0 { 0 } else { next_of(peek(list_of(lists, key)), key) } }
 /// Wakes the first thread that waits for `key`, or all of them. It gives how many it woke.
 pub fn wake_key<S: Sys>(s: &S, key: u64, all: bool) -> u64 {
     let mut n = 0u64;
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 {
-        let t = peek(at);
-        if peek(t + KEYED) == key {
-            poke(at, peek(t + KEYED_NEXT));
-            poke(t + KEYED, 0);
-            rouse(s, t);
-            n += 1;
-            if !all { break; }
-        } else {
-            at = t + KEYED_NEXT;
-        }
+    let mut t = first_of(s, key);
+    while t != 0 {
+        let next = peek(t + KEYED_NEXT);
+        unkey(s, t);
+        rouse(s, t);
+        n += 1;
+        if !all { break; }
+        t = next_of(next, key);
     }
     n
+}
+
+/// How many threads that want a lock alone are woken when it is free. The Mac takes longer to wake one than most hold a lock, and with
+/// one more on its way the lock is free for less time: a quarter more turns with eight threads that hold it for 2 microseconds.
+const ON_THEIR_WAY: u64 = 2;
+/// Of the threads that wait for an SRW lock, wakes the first, and if that one shares it, all that do and came before one that doesn't.
+fn wake_turn<S: Sys>(s: &S, key: u64) {
+    let mut t = first_of(s, key);
+    let (mut alone, mut sharing) = (0u64, 0u64);
+    while t != 0 {
+        if peek(t + KEYED_ALONE) != 0 { if sharing != 0 || alone == ON_THEIR_WAY { return; } alone += 1; } else { if alone != 0 { return; } sharing += 1; }
+        let next = peek(t + KEYED_NEXT);
+        unkey(s, t);
+        rouse(s, t);
+        t = next_of(next, key);
+    }
 }
 
 /// How long a LARGE_INTEGER of the NT functions says to wait: a negative number is from now, any other a date.
@@ -402,20 +567,28 @@ impl Word {
     fn change<S: Sys>(&self, s: &S, old: u64, new: u64) -> bool { s.exchange(self.p, self.size, old, new) }
 }
 pub fn srw_take<S: Sys>(s: &S, at: u64, alone: bool, only_try: bool) -> Result<bool, Fault> {
+    // Whether it is this thread's turn. Then others may still wait, and it marks the lock for them: a free lock has no marks.
+    let mut turn = false;
     loop {
         let w = Word::at(s, at)?;
         let v = w.get();
+        let mark = if turn && waited_for(s, SRW_KEY | at) { WAITING } else { 0 };
         if v & HELD == 0 {
-            if w.change(s, v, v | HELD | if alone { 0 } else { ONE_SHARED }) { return Ok(true); }
+            if w.change(s, v, v | HELD | mark | if alone { 0 } else { ONE_SHARED }) { return Ok(true); }
             continue;
         }
-        // Readers join readers, unless a writer waits: then they wait too, so that writers don't starve.
-        if !alone && v >= ONE_SHARED && v & WAITING == 0 {
-            if w.change(s, v, v + ONE_SHARED) { return Ok(true); }
+        // Readers join readers, unless a writer waits: then they wait too, so that writers don't starve. One whose turn it is came
+        // before that writer.
+        if !alone && v >= ONE_SHARED && (turn || v & WAITING == 0) {
+            if w.change(s, v, (v + ONE_SHARED) | mark) { return Ok(true); }
             continue;
         }
         if only_try { return Ok(false); }
-        if w.change(s, v, v | WAITING) { wait_key(s, SRW_KEY | at, FOREVER); }
+        if w.change(s, v, v | WAITING) {
+            s.set_t(KEYED_ALONE, if alone { 1 } else { 0 });
+            wait_key(s, SRW_KEY | at, FOREVER);
+            turn = true;
+        }
     }
 }
 pub fn srw_give<S: Sys>(s: &S, at: u64, alone: bool) -> Result<(), Fault> {
@@ -425,8 +598,7 @@ pub fn srw_give<S: Sys>(s: &S, at: u64, alone: bool) -> Result<(), Fault> {
         if v & HELD == 0 { return Ok(()); }
         let left = if alone || v >> 4 <= 1 { 0 } else { v - ONE_SHARED };
         if !w.change(s, v, left) { continue; }
-        // Each thread that waited looks again, and marks the lock again if it still has to wait.
-        if left == 0 && v & WAITING != 0 { wake_key(s, SRW_KEY | at, true); }
+        if left == 0 && v & WAITING != 0 { wake_turn(s, SRW_KEY | at); }
         return Ok(());
     }
 }
@@ -470,11 +642,7 @@ pub fn wake_condition<S: Sys>(s: &S, at: u64, all: bool) -> Result<(), Fault> {
     if !waited_for(s, CONDITION_KEY | at) { s.wp(at, 0)?; }
     Ok(())
 }
-fn waited_for<S: Sys>(s: &S, key: u64) -> bool {
-    let mut t = peek(s.t(PROCESS) + KEYED_FIRST);
-    while t != 0 { if peek(t + KEYED) == key { return true; } t = peek(t + KEYED_NEXT); }
-    false
-}
+fn waited_for<S: Sys>(s: &S, key: u64) -> bool { first_of(s, key) != 0 }
 
 // INIT_ONCE: the low two bits are 0 before, 1 while it runs and 2 once it is done, and the rest is the context.
 /// Waits while another thread runs the initialisation, and gives the state when it isn't running.

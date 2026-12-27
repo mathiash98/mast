@@ -184,10 +184,7 @@ fn answer<S: Sys>(s: &S, what: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
         // fields aren't an event's.
         11 | 12 if peek(a + object::TYPE) != (if what == 11 { object::EVENT } else { object::SEMAPHORE }) => 0,
         11 => {
-            crate::shared_object::begin(s, a, true);
-            poke(a + object::SIGNAL, b);
-            crate::shared_object::end(s, a);
-            if b != 0 { sync::signal(s, a); }
+            if b != 0 { sync::set(s, a); } else { sync::reset(s, a); }
             1
         }
         12 => {

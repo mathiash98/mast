@@ -80,7 +80,9 @@ const QUEUE: u64 = 144;
 const QUEUE_NEXT: u64 = 152;
 /// The callback of its cleanup group for callbacks that don't run.
 const CANCEL: u64 = 160;
-const ITEM_SIZE: u64 = 168;
+/// How many threads of the runtime's are in the middle of something with it, see `hold`.
+const HOLDERS: u64 = 168;
+const ITEM_SIZE: u64 = 176;
 
 // Kinds of item.
 const WORK: u64 = 1;
@@ -115,7 +117,9 @@ const N_RELEASE: u64 = 40;
 const N_LIBRARY: u64 = 48;
 /// Whether the callback is no longer counted as one that runs, see DisassociateCurrentThreadFromCallback.
 const N_LOOSE: u64 = 56;
-const INSTANCE_SIZE: u64 = 64;
+/// The item's pool: a callback that is loose may outlive its item.
+const N_POOL: u64 = 64;
+const INSTANCE_SIZE: u64 = 72;
 
 // The tags of keys that threads wait for in `sync::wait_key`.
 const IDLE_KEY: u64 = 6 << 56;
@@ -246,6 +250,7 @@ fn run<S: Sys>(s: &S, item: u64, result: u64) -> Result<(), Fault> {
     poke(item + RUNNING, peek(item + RUNNING) + 1);
     let n = record(s, INSTANCE_SIZE);
     poke(n + N_ITEM, item);
+    poke(n + N_POOL, peek(item + ITEM_POOL));
     let before = s.t(CALLBACK);
     s.set_t(CALLBACK, n);
     let (f, c) = (peek(item + FUNCTION), peek(item + CONTEXT));
@@ -272,8 +277,11 @@ fn returned<S: Sys>(s: &S, n: u64) -> Result<(), Fault> {
     if peek(n + N_SEMAPHORE) != 0 { crate::nt::NtReleaseSemaphore(s, peek(n + N_SEMAPHORE), peek(n + N_RELEASE), 0)?; }
     if peek(n + N_EVENT) != 0 { crate::nt::set_event(s, peek(n + N_EVENT), 1, 0)?; }
     if peek(n + N_LIBRARY) != 0 { crate::k_base::FreeLibrary(s, peek(n + N_LIBRARY))?; }
-    if peek(n + N_LOOSE) == 0 { poke(item + RUNNING, peek(item + RUNNING) - 1); }
+    // One that is loose was let go already, and the callback may have closed its item since.
+    let loose = peek(n + N_LOOSE) != 0;
     drop_record(s, n);
+    if loose { return Ok(()); }
+    poke(item + RUNNING, peek(item + RUNNING) - 1);
     finished(s, item);
     Ok(())
 }
@@ -283,11 +291,10 @@ fn returned<S: Sys>(s: &S, n: u64) -> Result<(), Fault> {
 fn finished<S: Sys>(s: &S, item: u64) {
     if peek(item + RUNNING) != 0 || peek(item + PENDING) != 0 { return; }
     sync::wake_key(s, ITEM_KEY | item, true);
-    if peek(item + CLOSED) == 0 || peek(item + WAITER) != 0 { return; }
+    if peek(item + CLOSED) == 0 || peek(item + WAITER) != 0 || peek(item + HOLDERS) != 0 { return; }
     if peek(item + DONE_EVENT) != 0 {
         let event = peek(item + DONE_EVENT);
-        poke(event + object::SIGNAL, 1);
-        sync::signal(s, event);
+        sync::set(s, event);
         object::release(s, event);
     }
     if peek(item + OBJECT) != 0 { object::release(s, peek(item + OBJECT)); }
@@ -306,12 +313,20 @@ fn finished<S: Sys>(s: &S, item: u64) {
     drop_record(s, item);
 }
 
-/// Waits until no callback of the item is queued or runs, after taking those that are queued out if `cancel`.
+/// Keeps an item until `let_go`, though it closes meanwhile and its last callback returns: one of TrySubmitThreadpoolCallback is closed
+/// from the start.
+fn hold(item: u64) { poke(item + HOLDERS, peek(item + HOLDERS) + 1); }
+fn let_go<S: Sys>(s: &S, item: u64) { poke(item + HOLDERS, peek(item + HOLDERS) - 1); finished(s, item); }
+
+/// Waits until no callback of the item is queued or runs, after taking those that are queued out if `cancel`. The caller holds the item
+/// if it needs it after that.
 fn settle<S: Sys>(s: &S, item: u64, cancel: bool) {
+    hold(item);
     if cancel { unqueue(s, item); }
     while peek(item + RUNNING) != 0 || peek(item + PENDING) != 0 {
         sync::wait_key(s, ITEM_KEY | item, FOREVER);
     }
+    let_go(s, item);
 }
 
 /// The program is done with the item: it stops, and goes once its callbacks have run.
@@ -568,8 +583,10 @@ pub fn CancelThreadpoolIo<S: Sys>(s: &S, io: u64) -> Answer {
 /// WaitForThreadpoolIoCallbacks: until the operations that were announced have ended and their callbacks have run, or,
 /// if `cancel`, until those that run are done.
 pub fn WaitForThreadpoolIoCallbacks<S: Sys>(s: &S, io: u64, cancel: u64) -> Answer {
+    hold(io);
     settle(s, io, cancel & 0xFF != 0);
     while cancel & 0xFF == 0 && (peek(io + STARTED) != 0 || peek(io + RUNNING) != 0 || peek(io + PENDING) != 0) { sync::wait_key(s, ITEM_KEY | io, FOREVER); }
+    let_go(s, io);
     Ok(0)
 }
 pub fn CloseThreadpoolIo<S: Sys>(s: &S, io: u64) -> Answer {
@@ -587,11 +604,13 @@ pub fn CloseThreadpoolCleanupGroupMembers<S: Sys>(s: &S, group: u64, cancel: u64
         let item = peek(group);
         poke(group, peek(item + GROUP_NEXT));
         poke(item + GROUP, 0);
+        hold(item);
         disarm(s, item);
         let had = peek(item + PENDING) != 0;
         settle(s, item, cancel);
         if cancel && had && peek(item + CANCEL) != 0 { s.call(peek(item + CANCEL), &[peek(item + CONTEXT), context])?; }
         close(s, item);
+        let_go(s, item);
     }
     Ok(0)
 }
@@ -605,7 +624,7 @@ pub fn LeaveCriticalSectionWhenCallbackReturns<S: Sys>(_s: &S, n: u64, section: 
 pub fn FreeLibraryWhenCallbackReturns<S: Sys>(_s: &S, n: u64, module: u64) -> Answer { poke(n + N_LIBRARY, module); Ok(0) }
 /// CallbackMayRunLong: another worker takes the queue's next callback if there is one.
 pub fn CallbackMayRunLong<S: Sys>(s: &S, n: u64) -> Answer {
-    let pool = peek(peek(n + N_ITEM) + ITEM_POOL);
+    let pool = peek(n + N_POOL);
     if peek(pool + FIRST) != 0 && peek(pool + IDLE) == 0 && peek(pool + WORKERS) < peek(pool + MOST) {
         if start(s, pool, threads::POOL_WORKER) != 0 { poke(pool + WORKERS, peek(pool + WORKERS) + 1); }
     }
@@ -617,7 +636,7 @@ pub fn DisassociateCurrentThreadFromCallback<S: Sys>(s: &S, n: u64) -> Answer {
         poke(n + N_LOOSE, 1);
         let item = peek(n + N_ITEM);
         poke(item + RUNNING, peek(item + RUNNING) - 1);
-        sync::wake_key(s, ITEM_KEY | item, true);
+        finished(s, item);
     }
     Ok(0)
 }
@@ -652,6 +671,7 @@ pub fn UnregisterWait<S: Sys>(s: &S, item: u64) -> Answer { UnregisterWaitEx(s, 
 /// an event it sets that once they have, and with neither it fails with ERROR_IO_PENDING if some run.
 pub fn UnregisterWaitEx<S: Sys>(s: &S, item: u64, event: u64) -> Answer {
     if item == 0 { return fail(s, 6); }
+    hold(item);
     disarm(s, item);
     let busy = peek(item + RUNNING) != 0 || peek(item + PENDING) != 0;
     if event == INVALID {
@@ -660,6 +680,7 @@ pub fn UnregisterWaitEx<S: Sys>(s: &S, item: u64, event: u64) -> Answer {
         if let Ok(o) = object::get(s, event, object::EVENT) { poke(o + COUNT, peek(o + COUNT) + 1); poke(item + DONE_EVENT, o); }
     }
     close(s, item);
+    let_go(s, item);
     if busy && event == 0 { return fail(s, 997); }
     Ok(1)
 }

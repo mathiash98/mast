@@ -451,7 +451,7 @@ go while it runs the program's code and while it sleeps.
 | Part | Where |
 | --- | --- |
 | Making, ending, suspending, contexts, priorities, APCs | `host/threads.s`, `runtime/src/threads.rt` |
-| Waits, events, mutexes, critical sections, slim locks, condition variables, `WaitOnAddress` | `sync.rt` |
+| Waits, events, mutexes, critical sections, slim locks, condition variables, `WaitOnAddress` | `sync.rt`, `cell.rt` |
 | Timers, completion ports, thread pools, fibers | `timer.rt`, `port.rt`, `pool.rt`, `fiber.rt` |
 | Storage of threads and fibers, `errno`, DllMain for threads | `module.rt`, `crt.rt` |
 

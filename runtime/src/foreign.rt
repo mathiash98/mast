@@ -626,9 +626,7 @@ fn answered<S: Sys>(s: &S, a: u64, r: u64) {
     if peek(a + A_DONE) != 0 { return; }
     poke(a + A_RESULT, r);
     poke(a + A_DONE, 1);
-    let e = peek(a + A_EVENT);
-    poke(e + crate::object::SIGNAL, 1);
-    crate::sync::signal(s, e);
+    crate::sync::set(s, peek(a + A_EVENT));
 }
 /// Waits for the answer, or for `limit` milliseconds, and serves what others send to this thread meanwhile, so that two
 /// processes that send to each other don't stop. With `block` it doesn't.
@@ -643,7 +641,7 @@ fn finish<S: Sys>(s: &S, a: u64, limit: u64, block: bool) -> Result<Option<u64>,
             if peek(a + A_DONE) != 0 { break; }
         }
         let oe = peek(own + crate::user::Q_EVENT);
-        if peek(own + crate::user::Q_SENT) == 0 { poke(oe + crate::object::SIGNAL, 0); }
+        if peek(own + crate::user::Q_SENT) == 0 { crate::sync::reset(s, oe); }
         poke(list, peek(a + A_EVENT));
         poke(list + 8, oe);
         let passed = (s.ticks() - start) / 10000;

@@ -1,0 +1,147 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Where the state of events, semaphores and mutexes is while no thread waits for them: a word in the program's memory, which
+//! signatures/guest.s changes without the runtime and the lock that all threads share. Eight threads that each set an event of their
+//! own have nothing to wait for then.
+//!
+//! The one rule: while OWNED is clear, the word changes only by an atomic exchange, by anyone. While it is set, only the holder of the
+//! runtime's lock changes it, and the state is in the object's own fields. `begin` sets it, in one step with taking the state, and `end`
+//! puts the state back. A wait has its objects PINNED from before its first look until it is over, so `end` leaves those owned: a
+//! thread that sets the event either did it before that look, which then sees it, or finds the word owned and comes to the runtime,
+//! where the wait is in the object's list.
+//!
+//! For each handle there is a slot, which says where the word is. A cell that is used again has another generation, which the word and
+//! the slot both have: whoever read the slot of a handle that was closed meanwhile finds that they differ, and asks the runtime.
+//! What the program writes there by mistake can spoil its own events, but not the runtime: no address is taken from there.
+//!
+//! An object that other processes have too has no cell, see `shared_object`, nor has any of an ARM64 program or of one that is traced
+//! or recorded: a replay with a trace has to do what the program did without one.
+
+use crate::effects::*;
+use crate::object::{EVENT, LIMIT, MUTANT, ORPHANED, OWNER, SEMAPHORE, SIGNAL, TYPE};
+use crate::state::*;
+use crate::vm;
+
+// The word. Its low half is an event's state, a semaphore's count or the number of the thread that has the mutex. In the high half are
+// the generation, how often more than once the thread has the mutex, and two marks.
+const GENERATION: u64 = 0x3FFFFF << 32;
+const NEXT_GENERATION: u64 = 1 << 32;
+const DEPTH_AT: u64 = 54;
+const OWNED: u64 = 1 << 62;
+/// The thread that had the mutex ended.
+const LEFT: u64 = 1 << 63;
+/// Behind the word a semaphore's limit, and of a free cell the number of the next one, plus 1.
+const C_LIMIT: u64 = 8;
+const C_NEXT: u64 = 16;
+/// A cell has a line of the processor's cache for itself, or threads with neighbouring events would slow each other.
+const CELL_SIZE: u64 = 128;
+
+// The kinds in the low bits of a slot, below where the cell is, counted from the slots. The generation is in the high half.
+const STAYS_SET: u64 = 1;
+const RESETS: u64 = 2;
+const COUNTS: u64 = 3;
+const HAD_BY_ONE: u64 = 4;
+
+// The fields of an object, past those of `shared_object`.
+/// Its cell or 0, how many waits have it, and whether its state is in its fields and not in the cell.
+const O_CELL: u64 = 160;
+const O_PINS: u64 = 168;
+const O_OWNED: u64 = 176;
+
+/// How many handles have a slot and how many cells there are. What is beyond goes the long way.
+fn sizes<S: Sys>(s: &S) -> (u64, u64) { if s.narrow() { (0x4000, 0x2000) } else { (0x10000, 0x8000) } }
+
+/// For a new process: the memory for both, and their place in the PEB.
+pub fn set_up<S: Sys>(s: &S) {
+    if s.arm() || s.p(TRACE) != 0 || s.p(TAPED) != 0 { return; }
+    let (slots, cells) = sizes(s);
+    let Ok((at, _)) = vm::allocate(s, 0, 8 * slots + CELL_SIZE * cells, vm::MEM_COMMIT | vm::MEM_RESERVE | vm::MEM_TOP_DOWN, 4, 0) else { return; };
+    s.set_p(CELLS, at);
+    let own = s.p(PEB) + crate::process::OWN_IN_PEB;
+    poke(own + 8, at);
+    poke(own + 16, 4 * slots);
+    if s.narrow() { poke(own + 0x3008, at); poke(own + 0x3010, 4 * slots); }
+}
+
+fn has_state(o: u64) -> bool { let t = peek(o + TYPE); t == EVENT || t == SEMAPHORE || t == MUTANT }
+pub fn has(o: u64) -> bool { has_state(o) && peek(o + O_CELL) != 0 }
+
+/// Puts a word there and gives the one that was. It is a full barrier.
+fn swap<S: Sys>(s: &S, at: u64, new: u64) -> u64 {
+    loop { let old = peek(at); if s.exchange(at, 8, old, new) { return old; } }
+}
+/// The word for what the object's fields say.
+fn word(o: u64) -> u64 {
+    let generation = peek(peek(o + O_CELL)) & GENERATION;
+    if peek(o + TYPE) != MUTANT { return generation | peek(o + SIGNAL); }
+    let depth = if peek(o + SIGNAL) == 0 { 0 } else { peek(o + SIGNAL) - 1 };
+    generation | peek(o + OWNER) | depth << DEPTH_AT | if peek(o + ORPHANED) != 0 { LEFT } else { 0 }
+}
+
+/// Before the object's state is read or changed, with the runtime's lock: takes it into its fields.
+pub fn begin<S: Sys>(s: &S, o: u64) {
+    if !has(o) || peek(o + O_OWNED) != 0 { return; }
+    let cell = peek(o + O_CELL);
+    let was = swap(s, cell, peek(cell) & GENERATION | OWNED);
+    let low = was & 0xFFFFFFFF;
+    if peek(o + TYPE) == MUTANT {
+        poke(o + OWNER, low);
+        poke(o + SIGNAL, if low == 0 { 0 } else { (was >> DEPTH_AT & 0xFF) + 1 });
+        poke(o + ORPHANED, was >> 63);
+    } else { poke(o + SIGNAL, low); }
+    poke(o + O_OWNED, 1);
+}
+/// Afterwards: gives it back, if no wait has the object. A mutex that a thread has more often than the word can say stays.
+pub fn end<S: Sys>(s: &S, o: u64) {
+    if !has(o) || peek(o + O_OWNED) == 0 || peek(o + O_PINS) != 0 { return; }
+    if peek(o + TYPE) == MUTANT && peek(o + SIGNAL) > 256 { return; }
+    poke(o + O_OWNED, 0);
+    let _ = swap(s, peek(o + O_CELL), word(o));
+}
+/// Around a wait: the object's state stays in its fields.
+pub fn pin<S: Sys>(s: &S, o: u64) {
+    if !has_state(o) { return; }
+    poke(o + O_PINS, peek(o + O_PINS) + 1);
+    begin(s, o);
+}
+pub fn unpin<S: Sys>(s: &S, o: u64) {
+    if !has_state(o) { return; }
+    poke(o + O_PINS, peek(o + O_PINS) - 1);
+    end(s, o);
+}
+
+/// The object has a new handle, whose place in the table is `i`.
+pub fn opened<S: Sys>(s: &S, i: u64, o: u64) {
+    let (slots, cells) = sizes(s);
+    if s.p(CELLS) == 0 || i >= slots || !has_state(o) || crate::shared_object::shared(o) { return; }
+    if peek(o + O_CELL) == 0 {
+        // The free ones are in a list in the program's memory: a number that it wrote over ends the list.
+        let free = s.p(CELL_FREE);
+        let n = if free != 0 { free - 1 } else { s.p(CELLS_USED) };
+        if n >= cells { return; }
+        let cell = s.p(CELLS) + 8 * slots + CELL_SIZE * n;
+        if free != 0 { let next = peek(cell + C_NEXT); s.set_p(CELL_FREE, if next <= s.p(CELLS_USED) { next } else { 0 }); } else { s.set_p(CELLS_USED, n + 1); }
+        poke(cell + C_LIMIT, peek(o + LIMIT));
+        let _ = swap(s, cell, peek(cell) & GENERATION | OWNED);
+        poke(o + O_CELL, cell);
+        poke(o + O_OWNED, 1);
+        end(s, o);
+    }
+    let kind = match peek(o + TYPE) { EVENT => if peek(o + LIMIT) != 0 { STAYS_SET } else { RESETS }, SEMAPHORE => COUNTS, _ => HAD_BY_ONE };
+    let cell = peek(o + O_CELL);
+    poke(s.p(CELLS) + 8 * i, cell - s.p(CELLS) | kind | peek(cell) & GENERATION);
+}
+/// A handle closed.
+pub fn handle_closed<S: Sys>(s: &S, i: u64) { if s.p(CELLS) != 0 && i < sizes(s).0 { poke(s.p(CELLS) + 8 * i, 0); } }
+/// The object goes, or other processes get it too: its state is in its fields from now on.
+pub fn let_go<S: Sys>(s: &S, o: u64) {
+    if !has(o) { return; }
+    begin(s, o);
+    let cell = peek(o + O_CELL);
+    poke(o + O_CELL, 0);
+    poke(o + O_OWNED, 0);
+    poke(cell + C_NEXT, s.p(CELL_FREE));
+    let _ = swap(s, cell, peek(cell).wrapping_add(NEXT_GENERATION) & GENERATION | OWNED);
+    s.set_p(CELL_FREE, (cell - s.p(CELLS) - 8 * sizes(s).0) / CELL_SIZE + 1);
+}

@@ -57,7 +57,8 @@ pub const WAKE: u64 = 0x360;
 pub const OWN_OBJECT: u64 = 0x368;
 /// The next thread of the process.
 pub const NEXT_THREAD: u64 = 0x370;
-/// What it waits for in `sync::wait_key`, or 0, and the next thread in that list.
+/// What it waits for in `sync::wait_key`, or 0, and the next thread in that list. The one before and whether it wants an SRW lock
+/// alone are at KEYED_LAST and KEYED_ALONE.
 pub const KEYED: u64 = 0x378;
 pub const KEYED_NEXT: u64 = 0x380;
 /// How often it was suspended, and whether it is to end.
@@ -181,6 +182,8 @@ pub const DEBUG_ONCE: u64 = 0x1F30;
 pub const DEBUG_CHANGED: u64 = 0x1F38;
 /// Blocks of memory for what the thread's scratch space has no room for: a list, the latest first, see `own`.
 pub const SPILLED: u64 = 0x1F40;
+pub const KEYED_LAST: u64 = 0x1F48;
+pub const KEYED_ALONE: u64 = 0x1F50;
 pub const THREAD_SIZE: u64 = 0x2000;
 
 // The process's.
@@ -240,8 +243,8 @@ pub const STANDARD: u64 = 0x150; // and 0x158, 0x160: the handles of input, outp
 pub const THREAD_NEXT: u64 = 0x1A0;
 pub const THREADS: u64 = 0x1A8;
 pub const THREAD_COUNT: u64 = 0x1B0;
-/// The first thread that waits in `sync::wait_key`.
-pub const KEYED_FIRST: u64 = 0x1B8;
+/// The lists of the threads that wait in `sync::wait_key`, or 0 until one does.
+pub const KEYED_LISTS: u64 = 0x1B8;
 /// The stack that the program's headers ask for, which threads get unless they ask for more.
 pub const STACK_RESERVE: u64 = 0x1C0;
 pub const STACK_COMMIT: u64 = 0x1C8;
@@ -512,7 +515,15 @@ pub const OPENS_BORN: u64 = 0x8A8;
 pub const DRIVE_NUMBERS: u64 = 0x8B0;
 /// What calls that wait for sockets are woken by when one is closed, see `winsock::wake_queue`.
 pub const SOCKET_WAKE: u64 = 0x8B8;
-pub const PROCESS_SIZE: u64 = 0x8C0;
+/// No handle's place below this one is free, see `object::open`.
+pub const HANDLE_FREE: u64 = 0x8C0;
+/// The memory of `cell`, how many cells were ever used, and the first free one's number, plus 1.
+pub const CELLS: u64 = 0x8C8;
+pub const CELLS_USED: u64 = 0x8D0;
+pub const CELL_FREE: u64 = 0x8D8;
+/// Whether the process is recorded, or this is the replay.
+pub const TAPED: u64 = 0x8E0;
+pub const PROCESS_SIZE: u64 = 0x8E8;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

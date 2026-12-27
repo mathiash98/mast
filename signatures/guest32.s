@@ -695,6 +695,182 @@ QUICK RtlFreeHeap
     pop ebx
 9:
 
+// Events, semaphores and mutexes that no thread waits for, as in guest.s. edi = the word's place, esi = the generation, to 8 if the
+// handle has none or its kind isn't between \least and \most, with the three registers on the stack. The word is read in one piece.
+.macro CELL least, most
+    push ebx
+    push esi
+    push edi
+    mov eax, fs:[0x30]
+    mov ecx, [esp + 16]
+    sub ecx, 4
+    cmp ecx, [eax + 0xF10]
+    jae 8f
+    test cl, 3
+    jnz 8f
+    mov edi, [eax + 0xF08]
+    movq xmm0, [edi + ecx * 2]
+    movd eax, xmm0
+    psrlq xmm0, 32
+    movd esi, xmm0
+    mov ecx, eax
+    and ecx, 127
+    cmp ecx, \least
+    jb 8f
+    cmp ecx, \most
+    ja 8f
+    and eax, -128
+    add edi, eax
+.endm
+.macro HALVES
+    movq xmm0, [edi]
+    movd eax, xmm0
+    psrlq xmm0, 32
+    movd edx, xmm0
+.endm
+.macro CELL_END
+    pop edi
+    pop esi
+    pop ebx
+.endm
+.irp name, SetEvent, ResetEvent
+QUICK \name
+    CELL 1, 2
+1:  HALVES
+    cmp edx, esi
+    jne 8f
+    mov ecx, edx
+    mov ebx, eax
+    .ifc \name, SetEvent
+    or ebx, 1
+    .else
+    and ebx, -2
+    .endif
+    lock cmpxchg8b [edi]
+    jne 1b
+    CELL_END
+    mov eax, 1
+    ret 4
+8:  CELL_END
+9:
+.endr
+QUICK ReleaseSemaphore
+    cmp dword ptr [esp + 12], 0
+    jne 9f
+    cmp dword ptr [esp + 8], 0
+    jle 9f
+    CELL 3, 3
+1:  HALVES
+    cmp edx, esi
+    jne 8f
+    mov ecx, edx
+    mov ebx, eax
+    add ebx, [esp + 20]
+    cmp ebx, [edi + 8]
+    ja 8f
+    lock cmpxchg8b [edi]
+    jne 1b
+    CELL_END
+    mov eax, 1
+    ret 12
+8:  CELL_END
+9:
+QUICK WaitForSingleObject
+    CELL 1, 4
+    cmp ecx, 4
+    je 5f
+    cmp ecx, 1
+    je 3f
+1:  HALVES
+    cmp edx, esi
+    jne 8f
+    xor ecx, ecx
+    test eax, eax
+    jz 3f
+    mov ecx, edx
+    lea ebx, [eax - 1]
+    lock cmpxchg8b [edi]
+    jne 1b
+2:  CELL_END
+    xor eax, eax
+    ret 8
+// ecx is 1 only for an event that stays set.
+3:  mov ebx, ecx
+    mfence
+    HALVES
+    cmp edx, esi
+    jne 8f
+    test eax, eax
+    jz 4f
+    cmp ebx, 1
+    je 2b
+    jmp 1b
+4:  cmp dword ptr [esp + 20], 0
+    jne 8f
+    CELL_END
+    mov eax, 0x102
+    ret 8
+
+5:  HALVES
+    test eax, eax
+    jnz 6f
+    cmp edx, esi
+    jne 8f
+    mov ecx, edx
+    mov ebx, fs:[0x24]
+    lock cmpxchg8b [edi]
+    jne 5b
+    jmp 2b
+6:  mov ecx, edx
+    and ecx, 0xC03FFFFF
+    cmp ecx, esi
+    jne 8f
+    cmp eax, fs:[0x24]
+    jne 7f
+    lea ecx, [edx + 0x400000]
+    test ecx, 0x40000000
+    jnz 8f
+    mov ebx, eax
+    lock cmpxchg8b [edi]
+    jne 5b
+    jmp 2b
+7:  cmp dword ptr [esp + 20], 0
+    jne 8f
+    mov ebx, eax
+    mov ecx, edx
+    mfence
+    HALVES
+    cmp eax, ebx
+    jne 5b
+    cmp edx, ecx
+    jne 5b
+    CELL_END
+    mov eax, 0x102
+    ret 8
+8:  CELL_END
+9:
+QUICK ReleaseMutex
+    CELL 4, 4
+1:  HALVES
+    cmp eax, fs:[0x24]
+    jne 8f
+    xor ebx, ebx
+    mov ecx, edx
+    cmp edx, esi
+    je 2f
+    and ecx, 0xC03FFFFF
+    cmp ecx, esi
+    jne 8f
+    lea ecx, [edx - 0x400000]
+    mov ebx, eax
+2:  lock cmpxchg8b [edi]
+    jne 1b
+    CELL_END
+    mov eax, 1
+    ret 4
+8:  CELL_END
+9:
+
 QUICK RtlEnterCriticalSection
     mov ecx, [esp + 4]
     mov edx, fs:[0x24]
