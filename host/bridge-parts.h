@@ -63,6 +63,7 @@ typedef struct Types {
     uint8_t count, plain;           // plain: only integers and pointers, with nothing to look at before or after
     uint8_t before, after;          // whether arguments or results have interfaces to look at
     uint8_t cdecl;
+    uint8_t direct;                 // few plain arguments, all in registers: see call_direct
     uint8_t windows;                // native code has x64 Windows' convention for it: only in the build for Rosetta 2
     uint16_t stack;                 // bytes of arguments on the Mac's stack, a multiple of 16
     uint16_t far;                   // and what all take there
@@ -77,6 +78,8 @@ typedef struct {
     const char *name, *module;
     uint64_t stub;                  // the guest's stub, or 0 until it is wanted
     uint32_t slot;
+    uint8_t call;                   // what it may do to a Direct3D 11 context, see host/calls.h
+    uint8_t sight;                  // whether it could tell that draws are still to come, see there
 } Native;
 
 // host/bridge.c
@@ -108,6 +111,10 @@ void bridge_unlock(void);
 const Types *bridge_types(const char *text, const void *const *refs, Scope *scope);     // with that lock held, as the next
 uint32_t bridge_native(void *function, const Types *types, const char *module, const char *name, uint32_t slot);
 const mbi_interface *bridge_interface(const uint8_t *iid);
+const mbi_interface *bridge_named(const char *name);       // the first interface with this name
+Native *bridge_numbered(uint32_t number);
+void *bridge_method(uint64_t object, uint32_t slot);        // a native object's method, whatever the program has put there
+uint64_t bridge_proxied(uint32_t at);                       // the native object of what a 32-bit program has, or 0
 const mbi_interface *bridge_longer(uint64_t object, const mbi_interface *of, uint32_t slot);     // without the lock of `tables`
 void bridge_see_function(uint64_t function, const char *text, const void *const *refs, Scope *scope);
 // The arguments of a call of the Mac's convention, whose registers are as mast_from_native has them, as narrow_call takes
@@ -157,7 +164,7 @@ uint32_t narrow_pointer_out(uint64_t at);                   // a window, if it n
 uint32_t narrow_text_out(uint64_t at, int unit);            // a copy that stays
 uint32_t narrow_function_out(uint64_t function, const char *types, const void *const *refs, Scope *scope);
 // The calls, and what mbi_host has for 32-bit programs.
-uint64_t mast_native_narrow(uint64_t t, const Native *n);
+uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked);
 void narrow_stub(uint8_t *to, uint32_t number, const Types *types);
 void *narrow_low(const void *at, size_t size);
 void *narrow_structures_in(const Structure *s, uint64_t at, uint32_t count);

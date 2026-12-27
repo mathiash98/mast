@@ -4,6 +4,10 @@
 //! Regions: sets of pixels as lists of rectangles that don't overlap, for windows' update and visible areas and
 //! for gdi32's HRGN. A region is a kept record: how many rectangles, room for how many, and where they are, each
 //! four i64s, left, top, right and bottom, the right and bottom outside.
+//!
+//! The rectangles are in bands from the top down: those of one band have the same top and bottom, go from left to right and
+//! don't touch each other, and two bands that touch differ. So a set of pixels is always the same list, and two regions are put
+//! together by going down both once, however many rectangles they have: a window's shape may have thousands.
 
 use crate::own::{copy, give_back, keep};
 use crate::state::*;
@@ -75,48 +79,77 @@ pub fn set_rect(r: u64, x: Rect) { clear(r); push(r, x); }
 
 /// The rectangle's pixels taken out.
 pub fn cut(r: u64, c: Rect) {
-    if c.empty() { return; }
-    let n = count(r);
-    let mut i = 0u64;
-    let mut kept = 0u64;
-    // Pieces go at the end and are looked at again only if they come before `n`; the list is squeezed as it goes.
-    let extra = new();
-    while i < n {
-        let x = get(r, i);
-        let o = x.and(c);
-        if o.empty() { set(r, kept, x); kept += 1; }
-        else {
-            push(extra, Rect::new(x.l, x.t, x.r, c.t));
-            push(extra, Rect::new(x.l, c.b, x.r, x.b));
-            push(extra, Rect::new(x.l, o.t, c.l, o.b));
-            push(extra, Rect::new(c.r, o.t, x.r, o.b));
-        }
-        i += 1;
-    }
-    poke(r + COUNT, kept);
-    let m = count(extra);
-    let mut j = 0u64;
-    while j < m { push(r, get(extra, j)); j += 1; }
-    free(extra);
+    if c.empty() || !touches(r, c) { return; }
+    let (out, one) = (new(), new());
+    push(one, c);
+    sweep(out, r, one, 4);
+    free(one);
+    take(r, out);
 }
 /// The rectangle's pixels added.
-pub fn add(r: u64, x: Rect) { if x.empty() { return; } cut(r, x); push(r, x); merge(r); }
-/// `n` rectangles from memory, as `list` gives them, which overlap neither each other nor the region's.
+pub fn add(r: u64, x: Rect) {
+    if x.empty() { return; }
+    let n = count(r);
+    if n == 0 { push(r, x); return; }
+    // Most come row by row: below all that there are, or at the end of the last band.
+    let last = get(r, n - 1);
+    if x.t >= last.b { push(r, x); join_last(r); return; }
+    if x.t == last.t && x.b == last.b && x.l >= last.r {
+        if x.l == last.r { set(r, n - 1, Rect::new(last.l, last.t, x.r, last.b)); } else { push(r, x); }
+        join_last(r);
+        return;
+    }
+    let (out, one) = (new(), new());
+    push(one, x);
+    sweep(out, r, one, 2);
+    free(one);
+    take(r, out);
+}
+/// `n` rectangles from memory, as `list` gives them, in any order, added.
 pub fn append(r: u64, at: u64, n: u64) {
-    let mut i = 0u64;
-    while i < n { let p = at + 32 * i; push(r, Rect::new(peek(p) as i64, peek(p + 8) as i64, peek(p + 16) as i64, peek(p + 24) as i64)); i += 1; }
+    if n == 0 { return; }
+    let all = gathered(at, n);
+    if is_empty(r) { take(r, all); } else { combine(r, r, all, 2); free(all); }
+}
+/// A region of rectangles in memory: that of the first half and that of the second put together.
+fn gathered(at: u64, n: u64) -> u64 {
+    let out = new();
+    if n <= 4 {
+        let mut i = 0u64;
+        while i < n { let p = at + 32 * i; add(out, Rect::new(peek(p) as i64, peek(p + 8) as i64, peek(p + 16) as i64, peek(p + 24) as i64)); i += 1; }
+        return out;
+    }
+    let half = n / 2;
+    let (a, b) = (gathered(at, half), gathered(at + 32 * half, n - half));
+    sweep(out, a, b, 2);
+    free(a);
+    free(b);
+    out
 }
 /// Only the pixels inside the rectangle kept.
 pub fn and_rect(r: u64, c: Rect) {
     let n = count(r);
     let mut i = 0u64;
     let mut kept = 0u64;
+    let mut whole = true;
     while i < n {
-        let x = get(r, i).and(c);
-        if !x.empty() { set(r, kept, x); kept += 1; }
+        let x = get(r, i);
+        let y = x.and(c);
+        if y.l != x.l || y.t != x.t || y.r != x.r || y.b != x.b { whole = false; }
+        if !y.empty() { set(r, kept, y); kept += 1; }
         i += 1;
     }
     poke(r + COUNT, kept);
+    // Bands that differed outside of the rectangle alone are one now.
+    if whole || kept < 2 { return; }
+    let out = new();
+    i = 0;
+    while i < kept {
+        let end = band_end(r, i);
+        while i < end { push(out, get(r, i)); i += 1; }
+        join_last(out);
+    }
+    take(r, out);
 }
 pub fn offset(r: u64, dx: i64, dy: i64) {
     let n = count(r);
@@ -143,91 +176,94 @@ pub fn touches(r: u64, c: Rect) -> bool {
     while i < n { if !get(r, i).and(c).empty() { return true; } i += 1; }
     false
 }
-pub fn area(r: u64) -> i64 {
-    let n = count(r);
-    let mut a = 0i64;
-    let mut i = 0u64;
-    while i < n { let x = get(r, i); a += x.width() * x.height(); i += 1; }
-    a
-}
 pub fn equal(a: u64, b: u64) -> bool {
-    if area(a) != area(b) { return false; }
-    let d = copied(a);
-    let n = count(b);
-    let mut i = 0u64;
-    while i < n { cut(d, get(b, i)); i += 1; }
-    let same = is_empty(d);
-    free(d);
-    same
+    count(a) == count(b) && crate::own::same(peek(a + RECTS), peek(b + RECTS), 32 * count(a))
 }
 
-/// Neighbours of the same rows or columns made one, so that lists stay short.
-fn merge(r: u64) {
-    let mut again = true;
-    while again {
-        again = false;
-        let n = count(r);
-        let mut i = 0u64;
-        while i < n && !again {
-            let a = get(r, i);
-            let mut j = i + 1;
-            while j < n {
-                let b = get(r, j);
-                let joined = if a.l == b.l && a.r == b.r && (a.b == b.t || b.b == a.t) { Some(a.or(b)) }
-                    else if a.t == b.t && a.b == b.b && (a.r == b.l || b.r == a.l) { Some(a.or(b)) }
-                    else { None };
-                if let Some(x) = joined {
-                    set(r, i, x);
-                    set(r, j, get(r, n - 1));
-                    poke(r + COUNT, n - 1);
-                    again = true;
-                    break;
-                }
-                j += 1;
-            }
-            i += 1;
+/// Puts what `from` has into `to`; `from` is gone.
+fn take(to: u64, from: u64) {
+    let at = peek(to + RECTS);
+    if at != 0 { give_back(at); }
+    copy(to, from, SIZE);
+    give_back(from);
+}
+/// One past the last rectangle of the band that begins at `i`.
+fn band_end(r: u64, i: u64) -> u64 {
+    let n = count(r);
+    let top = get(r, i).t;
+    let mut j = i + 1;
+    while j < n && get(r, j).t == top { j += 1; }
+    j
+}
+/// The last band made one with the one above it, if they touch and have the same columns.
+fn join_last(r: u64) {
+    let n = count(r);
+    if n < 2 { return; }
+    let last = get(r, n - 1);
+    let mut from = n - 1;
+    while from > 0 && get(r, from - 1).t == last.t { from -= 1; }
+    let size = n - from;
+    if from < size { return; }
+    let above = get(r, from - 1);
+    let first = from - size;
+    if above.b != last.t || get(r, first).t != above.t || (first > 0 && get(r, first - 1).t == above.t) { return; }
+    let mut i = 0u64;
+    while i < size { let (a, b) = (get(r, first + i), get(r, from + i)); if a.l != b.l || a.r != b.r { return; } i += 1; }
+    i = 0;
+    while i < size { let a = get(r, first + i); set(r, first + i, Rect::new(a.l, a.t, a.r, last.b)); i += 1; }
+    poke(r + COUNT, from);
+}
+/// Whether a pixel is in the result of one of `combine`'s modes, by whether it is in each of the two.
+fn holds(mode: u64, a: bool, b: bool) -> bool { match mode { 1 => a && b, 2 => a || b, 3 => a != b, _ => a && !b } }
+/// Goes down two regions at once, and along each stretch of rows in which neither changes, into `out`, which is empty.
+fn sweep(out: u64, a: u64, b: u64, mode: u64) {
+    const FAR: i64 = 0x7FFFFFFFFFFFFFFF;
+    let (n, m) = (count(a), count(b));
+    let (mut i, mut j) = (0u64, 0u64);
+    let (mut ie, mut je) = (if n != 0 { band_end(a, 0) } else { 0 }, if m != 0 { band_end(b, 0) } else { 0 });
+    let mut y = -FAR;
+    while i < n || j < m {
+        // Without the first there is nothing in both of them, nor in the first alone.
+        if (i >= n && (mode == 1 || mode == 4)) || (j >= m && mode == 1) { break; }
+        let (at, ab) = if i < n { let x = get(a, i); (x.t, x.b) } else { (FAR, FAR) };
+        let (bt, bb) = if j < m { let x = get(b, j); (x.t, x.b) } else { (FAR, FAR) };
+        let first = if at < bt { at } else { bt };
+        let top = if first > y { first } else { y };
+        let (in_a, in_b) = (at <= top, bt <= top);
+        let (na, nb) = (if in_a { ab } else { at }, if in_b { bb } else { bt });
+        let bottom = if na < nb { na } else { nb };
+        // From edge to edge: `p` and `q` count them, two for each rectangle.
+        let (mut p, mut q) = (2 * i, 2 * j);
+        let (pe, qe) = (if in_a { 2 * ie } else { p }, if in_b { 2 * je } else { q });
+        let (mut on, mut from) = (false, 0i64);
+        while p < pe || q < qe {
+            let xa = if p < pe { edge(a, p) } else { FAR };
+            let xb = if q < qe { edge(b, q) } else { FAR };
+            let x = if xa < xb { xa } else { xb };
+            if xa == x { p += 1; }
+            if xb == x { q += 1; }
+            let now = holds(mode, p & 1 != 0, q & 1 != 0);
+            if now && !on { from = x; }
+            if on && !now { push(out, Rect::new(from, top, x, bottom)); }
+            on = now;
         }
+        if count(out) != 0 && get(out, count(out) - 1).t == top { join_last(out); }
+        y = bottom;
+        if i < n && ab <= y { i = ie; if i < n { ie = band_end(a, i); } }
+        if j < m && bb <= y { j = je; if j < m { je = band_end(b, j); } }
     }
 }
+fn edge(r: u64, i: u64) -> i64 { let x = get(r, i / 2); if i & 1 == 0 { x.l } else { x.r } }
 
 /// CombineRgn's modes: RGN_AND 1, RGN_OR 2, RGN_XOR 3, RGN_DIFF 4, RGN_COPY 5. `to` may be `a` or `b`.
 pub fn combine(to: u64, a: u64, b: u64, mode: u64) {
+    if mode < 1 || mode > 4 || (count(b) == 0 && mode != 1) { assign(to, a); return; }
+    if mode == 1 && count(b) == 1 { let c = get(b, 0); assign(to, a); and_rect(to, c); return; }
+    // One rectangle more is often below or beside the last.
+    if mode == 2 && count(b) == 1 { let c = get(b, 0); assign(to, a); add(to, c); return; }
     let out = new();
-    match mode {
-        1 => {
-            let (n, m) = (count(a), count(b));
-            let mut i = 0u64;
-            while i < n {
-                let x = get(a, i);
-                let mut j = 0u64;
-                while j < m { push(out, x.and(get(b, j))); j += 1; }
-                i += 1;
-            }
-            merge(out);
-        }
-        2 => { assign(out, a); let m = count(b); let mut j = 0u64; while j < m { add(out, get(b, j)); j += 1; } }
-        3 => {
-            let d1 = copied(a);
-            let m = count(b);
-            let mut j = 0u64;
-            while j < m { cut(d1, get(b, j)); j += 1; }
-            let d2 = copied(b);
-            let n = count(a);
-            let mut i = 0u64;
-            while i < n { cut(d2, get(a, i)); i += 1; }
-            assign(out, d1);
-            let k = count(d2);
-            let mut q = 0u64;
-            while q < k { push(out, get(d2, q)); q += 1; }
-            merge(out);
-            free(d1);
-            free(d2);
-        }
-        4 => { assign(out, a); let m = count(b); let mut j = 0u64; while j < m { cut(out, get(b, j)); j += 1; } merge(out); }
-        _ => assign(out, a),
-    }
-    assign(to, out);
-    free(out);
+    sweep(out, a, b, mode);
+    take(to, out);
 }
 
 /// The region's rectangles as a list for the drawing's targets: four i64s each.

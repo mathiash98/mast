@@ -61,6 +61,7 @@ compile -Wall -Werror -O2 -I . -c host/arm.c -o build/host/arm-signals.o
 compile -Wall -Werror -O2 -I . -c host/bridge.c -o build/host/bridge.o
 compile -Wall -Werror -O2 -I . -c host/bridge-narrow.c -o build/host/bridge-narrow.o
 compile -Wall -Werror -O2 -I . -c host/bridge-structures.c -o build/host/bridge-structures.o
+compile -Wall -Werror -O2 -I . -c host/calls.c -o build/host/calls.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/bridge-ui.m -o build/host/bridge-ui.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/remote.m -o build/host/remote.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/frame.m -o build/host/frame.o

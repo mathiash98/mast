@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "host/bridge-parts.h"
+#include "host/calls.h"
 
 extern void mast_runtime_lock(void);
 extern void mast_runtime_unlock(void);
@@ -146,15 +147,23 @@ static uint32_t vtable_of(const mbi_interface *of, Scope *scope) {
     bridge_unlock();
     uint32_t ready = __atomic_load_n(&m->vtable, __ATOMIC_ACQUIRE);
     if (ready) return ready;
-    uint8_t *block = stays(VTABLE_HEAD + 4 * (size_t)(of->method_count > VTABLE_SLOTS ? of->method_count : VTABLE_SLOTS), TABLE), *stubs = stays(16 * (size_t)of->method_count, CODE);
+    uint8_t *block = stays(VTABLE_HEAD + 4 * (size_t)(of->method_count > VTABLE_SLOTS ? of->method_count : VTABLE_SLOTS), TABLE), *stubs = NULL;
+    // What stands before the setters of a Direct3D 11 context takes room too.
+    size_t size = 16 * (size_t)of->method_count;
+    calls_ahead();
+    for (uint32_t i = 0; i < of->method_count; i++) { Native n = { .call = calls_kind(of->name, of->methods[i].name) }; size += (calls_before_stub(NULL, &n, 0) + 15) & ~(size_t)15; }
+    stubs = stays(size, CODE);
     if (!block || !stubs) return 0;
     bridge_lock();
     if (!m->vtable) {
         *(Methods **)block = m;
         for (uint32_t i = 0; i < of->method_count; i++) {
-            uint8_t *stub = stubs + 16 * i;
+            uint8_t *stub = stubs;
             uint32_t number = m->types[i] ? bridge_native(NULL, m->types[i], of->name, of->methods[i].name, i) : 0;
-            narrow_stub(stub, number ? number - 1 : 0x3FFFFFFF, m->types[i]);
+            Native n = { .call = number ? calls_kind(of->name, of->methods[i].name) : 0, .types = m->types[i] };
+            size_t before = calls_before_stub(stub, &n, number - 1);
+            narrow_stub(stub + before, number ? number - 1 : 0x3FFFFFFF, m->types[i]);
+            stubs += (before + 16 + 15) & ~(size_t)15;
             ((uint32_t *)(block + VTABLE_HEAD))[i] = (uint32_t)(uint64_t)stub;
         }
         for (uint32_t i = of->method_count; i < VTABLE_SLOTS; i++) ((uint32_t *)(block + VTABLE_HEAD))[i] = beyond_stub(i);
@@ -208,6 +217,7 @@ uint32_t narrow_object_out(uint64_t object, const mbi_interface *of, Scope *scop
     return (uint32_t)(uint64_t)p;
 }
 static uint64_t proxied(uint32_t at) { return !(at & 15) && proxy_chunks[at >> 16] ? ((Proxy *)(uint64_t)at)->object : 0; }
+uint64_t bridge_proxied(uint32_t at) { return proxied(at); }
 
 uint64_t narrow_object_in(uint32_t at, const mbi_interface *of, Scope *scope) {
     if (at < 0x10000 || at >= 0xFFFF0000) return at;
@@ -568,18 +578,19 @@ static uint64_t beyond(uint64_t t, uint32_t slot) {
     return 0;
 }
 
-// The program called this native function. The runtime's lock is held as this begins and as it ends. It gives 0, or the
-// address of an argument on the program's stack that isn't there.
-uint64_t mast_native_narrow(uint64_t t, const Native *n) {
+// The program called this native function. The runtime's lock is held as this begins and as it ends if it is `locked`, and else not at all.
+// It gives 0, or the address of an argument on the program's stack that isn't there, or 1 if it needs the lock.
+uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked) {
     const Types *types = n->types;
-    if (__builtin_expect(n->module == past, 0)) return beyond(t, n->slot);
+    if (__builtin_expect(n->module == past, 0)) return locked ? beyond(t, n->slot) : 1;
     uint32_t at = (uint32_t)FIELD(t, RSP) + 4, last = at + 4 * types->slots - 1;
     if (types->slots) {
         if ((page(at) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ) return at;
         if ((page(last) & (PAGE_READ | PAGE_GUARD)) != PAGE_READ) return last;
     }
-    mast_runtime_unlock();
+    if (locked) mast_runtime_unlock();
     bridge_current = t;
+    calls_drawn(n, types->slots ? *(const uint32_t *)(uint64_t)at : 0);
     Room room, *outer = room_now;
     room_begin(&room);
     room_now = &room;
@@ -624,7 +635,7 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
         if (!object) {
             bridge_say("%s of %s was called for something that is no object of the bridge's: 0x%x", n->name, n->module, raw[0]);
             room_now = outer;
-            mast_runtime_lock();
+            if (locked) mast_runtime_lock();
             FIELD(t, RAX) = 0x80070057;
             return 0;
         }
@@ -641,6 +652,12 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
             cells[i] = (uint64_t)copy;
         }
     }
+#ifndef MAST_IOS
+    Crossing crossing;
+    uint64_t given[6];
+    int matters = calls_matter(n->call);
+    if (matters) { for (int i = 0; i < 6; i++) given[i] = i < types->count ? raw[i] : 0; calls_begin(&crossing, n, given); }
+#endif
     uint8_t *out = (uint8_t *)stack;
     for (int i = 0; i < types->count; i++) {
         const Argument *a = &types->a[i];
@@ -678,6 +695,9 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
     }
     mast_native_invoke(function, registers, stack, types->stack);
     uint64_t result = registers[0];
+#ifndef MAST_IOS
+    if (matters) calls_end(&crossing, given);
+#endif
     // An HRESULT that is a failure says that no object was given.
     int failed = types->result == 'i' && (int32_t)result < 0;
     for (int i = 0; i < types->count; i++) {
@@ -723,7 +743,7 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n) {
     }
     room_end(&room);
     room_now = outer;
-    mast_runtime_lock();
+    if (locked) mast_runtime_lock();
     if (types->result == 'f' || types->result == 'd') push_real(t, real);
     else { FIELD(t, RAX) = (uint32_t)result; if (types->result == 'l' || types->result == 'L') FIELD(t, RDX) = result >> 32; }
     return 0;

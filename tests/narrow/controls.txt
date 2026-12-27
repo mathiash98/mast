@@ -128,11 +128,12 @@ range 1
 == SysListView32 made
   list asks: item 0 sub 0 mask 1 data 0 room 520
   list asks: item 0 sub 0 mask 1 data 0 room 520
-  list asks: item 0 sub 0 mask 1 data 0 room 520
   list -102: item 0 sub 0 new 0 old 0 changed 0 at 0 0 data 0
 format 1
   list asks in ANSI: item 0 mask 1
 text 6 narrow
+  list -104: item -1 sub 0 new 0 old 0 changed 0 at 0 0 data 0
+  list -103: item 0 sub 0 new 0 old 0 changed 0 at 0 0 data 0
 == SysTreeView32 made
 made 1 1, count 5
 next: root 1 child 1 next 1 parent 1
@@ -333,8 +334,6 @@ items 0 1 0, count 2
 get 1: ansi data 53 image -2 indent 0
 get 1: one data 51 image 1 indent 2
 get 1: (callback) data 52 image 1 indent 2
-  command 6 of 77
-  command 5 of 77
 parts 1 1, select 1 one, info 1 1 data 51
   combo -802: item 0 data 53
 delete 2

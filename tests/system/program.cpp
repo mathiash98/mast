@@ -1523,6 +1523,18 @@ static void small() {
         CHECK(n >= 2 && items[0] == 0 && items[2 * n] == 5 && items[2 * (n - 1)] == 3);
         IS(items[2 * (n - 1) + 1] >> 10 & 1, 1);
         IS(items[2 * (n - 1) + 1] >> 16 & 31, 1);
+        // A number in it runs from left to right, and so has an item and a level of its own.
+        struct { const WCHAR *text; WORD base; const char *want; } texts[] = {
+            { L"\x05D0\x05D1 12 (x)", 0, "0:1 3:2 5:0" }, { L"\x05D0\x05D1 12 \x05D2", 1, "0:1 3:2 5:1" }, { L"\x0627 1,2", 0, "0:1 2:2" }, { L"\x05D0 $1.50-", 0, "0:1 2:2 7:0" }, { L"a \x05D0, b", 0, "0:0 2:1 3:0" },
+            { L"a 12 \x05D0", 0, "0:0 5:1" }, { L"ab 12", 1, "0:2" }, { L"\x05D0 (\x05D1) \x05D2", 0, "0:1" }, { L"\x05D0\x05B0 \x0661\x0662", 1, "0:1 3:2" }, { L" .", 0, "0:0" }, { L" .", 1, "0:1" },
+        };
+        for (auto &v : texts) {
+            DWORD more[32] = {}; int count = 0, length = wcslen(v.text); std::string got;
+            DWORD control = 0; IS(pScriptItemize(v.text, length, 8, &control, &v.base, more, &count), S_OK);
+            for (int k = 0; k < count; k++) { char one[32]; snprintf(one, sizeof one, "%s%lu:%lu", k ? " " : "", more[2 * k], more[2 * k + 1] >> 16 & 31); got += one; IS(more[2 * k + 1] >> 10 & 1, more[2 * k + 1] >> 16 & 1); }
+            IS(more[2 * count], length);
+            if (got != v.want) { printf("  line %d: the items are %s, not %s\n", __LINE__, got.c_str(), v.want); failures++; }
+        }
         IS(pScriptItemize(w, 5, 1, NULL, NULL, items, &n), E_INVALIDARG);
         IS(pScriptItemize(w, 5, 2, NULL, NULL, items, &n), E_OUTOFMEMORY);
         IS(pScriptItemize(w, 2, 8, NULL, NULL, items, &n), S_OK);
@@ -1973,6 +1985,357 @@ static void settings() {
     set.enableAdvancedColor = color.advancedColorEnabled; IS(DisplayConfigSetDeviceInfo(&set.header), ERROR_SUCCESS);
 }
 
+/// A DIB section, bottom up, or top down for a height below 0; with masks, or 256 greys for 8 bits.
+static HBITMAP section(int w, int h, int depth, void *bits, std::vector<DWORD> masks = {}) {
+    struct { BITMAPINFOHEADER h; DWORD c[256]; } i = {};
+    i.h = { sizeof i.h, w, h, 1, (WORD)depth, (DWORD)(masks.empty() ? BI_RGB : BI_BITFIELDS) };
+    for (size_t k = 0; k < masks.size(); k++) i.c[k] = masks[k];
+    if (depth == 8) for (int k = 0; k < 256; k++) i.c[k] = k * 0x10101;
+    HBITMAP b = CreateDIBSection(NULL, (BITMAPINFO *)&i, DIB_RGB_COLORS, (void **)bits, NULL, 0);
+    CHECK(b);
+    return b;
+}
+static double ms() { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return 1000.0 * n.QuadPart / f.QuadPart; }
+/// The same drawing on any DC of 200 by 100 pixels; `bits` of a section are what its program writes between two calls.
+static void draw_many(HDC dc, bool text) {
+    PatBlt(dc, 0, 0, 200, 100, WHITENESS);
+    HBRUSH red = CreateSolidBrush(RGB(255, 0, 0)); HPEN blue = CreatePen(PS_SOLID, 3, RGB(0, 0, 255));
+    RECT r = { 10, 10, 60, 40 }; FillRect(dc, &r, red);
+    HGDIOBJ old = SelectObject(dc, blue), brush = SelectObject(dc, red);
+    MoveToEx(dc, 0, 99, NULL); LineTo(dc, 150, 0);
+    Ellipse(dc, 100, 20, 180, 90);
+    SetPixel(dc, 199, 99, RGB(0, 255, 0)); SetPixel(dc, -1, 5, RGB(0, 255, 0));
+    HRGN clip = CreateEllipticRgn(20, 20, 120, 80); SelectClipRgn(dc, clip);
+    PatBlt(dc, 0, 0, 200, 100, DSTINVERT);
+    Rectangle(dc, 50, 50, 90, 70);
+    // Onto itself, overlapping, with the source partly outside the clip.
+    BitBlt(dc, 15, 12, 100, 60, dc, 5, 5, SRCCOPY);
+    SelectClipRgn(dc, NULL); DeleteObject(clip);
+    BitBlt(dc, 120, 40, 90, 70, dc, 100, 10, SRCINVERT);
+    StretchBlt(dc, 5, 60, 80, 30, dc, 90, 10, 40, 60, SRCCOPY);
+    StretchBlt(dc, 199, 0, -50, 30, dc, 0, 0, 50, 30, SRCCOPY);
+    if (text) { SetTextColor(dc, RGB(0, 128, 64)); SetBkMode(dc, TRANSPARENT); TextOutA(dc, 30, 30, "Some words", 10); SetBkMode(dc, OPAQUE); TextOutA(dc, -10, 80, "Others", 6); }
+    SelectObject(dc, red); ExtFloodFill(dc, 198, 97, GetPixel(dc, 198, 97), FLOODFILLSURFACE);
+    SelectObject(dc, old); SelectObject(dc, brush); DeleteObject(red); DeleteObject(blue);
+}
+static void sections() {
+    HDC dc = CreateCompatibleDC(NULL);
+    char *guard = (char *)VirtualAlloc(NULL, 0x20000, MEM_RESERVE, PAGE_NOACCESS);
+    VirtualAlloc(guard, 0x10000, MEM_COMMIT, PAGE_READWRITE);
+    char *end = guard + 0x10000;
+    {   // Bands: the memory has their rows only, here at the end of a page.
+        DWORD *px;
+        HBITMAP b = section(4, 4, 32, &px);
+        for (int k = 0; k < 16; k++) px[k] = 0x111111 * (k / 4 + 1);
+        BITMAPINFO i = { { sizeof i.bmiHeader, 4, 4, 1, 32 } };
+        DWORD *line = (DWORD *)end - 4;
+        for (int y = 0; y < 4; y++) { IS(GetDIBits(dc, b, y, 1, line, &i, DIB_RGB_COLORS), 1); IS(line[0] & 0xFFFFFF, 0x111111 * (y + 1)); IS(line[3] & 0xFFFFFF, 0x111111 * (y + 1)); }
+        IS(GetDIBits(dc, b, 3, 5, line, &i, DIB_RGB_COLORS), 1);
+        IS(GetDIBits(dc, b, 4, 1, line, &i, DIB_RGB_COLORS), 0);
+        IS(GetDIBits(dc, b, 1, 2, line - 4, &i, DIB_RGB_COLORS), 2); IS(line[-4] & 0xFFFFFF, 0x222222); IS(line[0] & 0xFFFFFF, 0x333333);
+        // All of it, upside down.
+        i.bmiHeader.biHeight = -4;
+        IS(GetDIBits(dc, b, 0, 4, line - 12, &i, DIB_RGB_COLORS), 4); IS(line[-12] & 0xFFFFFF, 0x444444); IS(line[0] & 0xFFFFFF, 0x111111);
+        i.bmiHeader.biHeight = 4;
+        for (int k = 0; k < 4; k++) line[k] = 0xABCDEF;
+        IS(SetDIBits(dc, b, 2, 1, line, &i, DIB_RGB_COLORS), 1);
+        IS(px[4] & 0xFFFFFF, 0x222222); IS(px[8] & 0xFFFFFF, 0xABCDEF); IS(px[12] & 0xFFFFFF, 0x444444);
+        IS(SetDIBits(dc, b, 4, 1, line, &i, DIB_RGB_COLORS), 0);
+        HGDIOBJ old = SelectObject(dc, b);
+        PatBlt(dc, 0, 0, 4, 4, BLACKNESS);
+        IS(SetDIBitsToDevice(dc, 0, 0, 4, 4, 0, 0, 2, 1, line, &i, DIB_RGB_COLORS), 1);
+        IS(px[0] & 0xFFFFFF, 0); IS(px[4] & 0xFFFFFF, 0); IS(px[8] & 0xFFFFFF, 0xABCDEF); IS(px[12] & 0xFFFFFF, 0);
+        // A picture band by band is the same as at once.
+        DWORD all[64], once[16];
+        i.bmiHeader.biHeight = 16;
+        for (int k = 0; k < 64; k++) all[k] = 0x10203 * k;
+        SetDIBitsToDevice(dc, 0, 0, 4, 4, 0, 5, 0, 16, all, &i, DIB_RGB_COLORS); memcpy(once, px, sizeof once);
+        PatBlt(dc, 0, 0, 4, 4, WHITENESS);
+        for (int y = 0; y < 16; y += 3) IS(SetDIBitsToDevice(dc, 0, 0, 4, 4, 0, 5, y, 3, all + 4 * y, &i, DIB_RGB_COLORS), y == 15 ? 1 : 3);
+        CHECK(!memcmp(once, px, sizeof once));
+        SelectObject(dc, old); DeleteObject(b);
+    }
+    {   // The old header, whose colors are three bytes each.
+        DWORD *px;
+        HBITMAP b = section(4, 4, 32, &px);
+        struct { BITMAPCOREHEADER h; BYTE table[768], after[256]; } i = { { sizeof i.h, 4, 4, 1, 8 } };
+        memset(i.after, 0xEE, sizeof i.after);
+        px[0] = 0xFFFFFF;
+        BYTE out[16];
+        IS(GetDIBits(dc, b, 0, 4, out, (BITMAPINFO *)&i, DIB_RGB_COLORS), 4);
+        IS(i.after[0], 0xEE); IS(i.table[3 * out[0]], 0xFF); IS(i.table[3 * out[1]], 0);
+        DeleteObject(b);
+    }
+    {   // The bytes of a section of 32 bits, and only as many as there are.
+        DWORD *px, *four = (DWORD *)end - 4;
+        HBITMAP b = section(4, 4, 32, &px);
+        for (int k = 0; k < 4; k++) four[k] = 0x55667788;
+        IS(SetBitmapBits(b, 16, four), 16); IS(px[12], 0x55667788); IS(px[8], 0);
+        IS(GetBitmapBits(b, 16, four), 16); IS(four[0], 0x55667788);
+        DeleteObject(b);
+        b = CreateBitmap(4, 4, 1, 32, NULL);
+        IS(SetBitmapBits(b, 16, four), 16);
+        HGDIOBJ old = SelectObject(dc, b); IS(GetPixel(dc, 0, 0), RGB(0x66, 0x77, 0x88)); IS(GetPixel(dc, 0, 1), 0);
+        SelectObject(dc, old); DeleteObject(b);
+    }
+    {   // Pixels that nobody drew on stay, whatever the format's masks are, and have the colors that it says.
+        DWORD *px;
+        HBITMAP b = section(4, 4, 32, &px, { 0xFF, 0xFF00, 0xFF0000 });
+        for (int k = 0; k < 16; k++) px[k] = 0xFF;
+        HGDIOBJ old = SelectObject(dc, b);
+        for (int k = 0; k < 3; k++) { SetPixel(dc, 0, 0, RGB(0, 0, 255)); IS(px[15], 0xFF); IS(px[12] & 0xFFFFFF, 0xFF0000); }
+        IS(GetPixel(dc, 3, 0), RGB(255, 0, 0));
+        SelectObject(dc, old); DeleteObject(b);
+        WORD *w;
+        b = section(4, 4, 16, &w, { 0xF00, 0xF0, 0xF });
+        for (int k = 0; k < 16; k++) w[k] = 0xF00;
+        old = SelectObject(dc, b); SetPixel(dc, 0, 0, RGB(0, 255, 0)); IS(w[15], 0xF00); IS(w[12], 0xF0); IS(GetPixel(dc, 3, 0), RGB(255, 0, 0));
+        // Masks that no format of 16 bits has.
+        struct { BITMAPINFOHEADER h; DWORD c[3]; } i = { { sizeof i.h, 4, 1, 1, 16, BI_BITFIELDS }, { 0xFFFFFFFF, 0, 0x80000000 } };
+        WORD four[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+        StretchDIBits(dc, 0, 0, 4, 1, 0, 0, 4, 1, four, (BITMAPINFO *)&i, DIB_RGB_COLORS, SRCCOPY);
+        SelectObject(dc, old); DeleteObject(b);
+    }
+    {   // HALFTONE: what is made smaller has the averages of the pixels that come together, and stays as it is otherwise.
+        DWORD *px, *to;
+        HBITMAP b = section(8, 8, 32, &px), c = section(8, 8, 32, &to);
+        for (int k = 0; k < 64; k++) px[k] = k & 1 ? 0xFFFFFF : 0;
+        HDC from = CreateCompatibleDC(NULL); HGDIOBJ old = SelectObject(dc, c), was = SelectObject(from, b);
+        IS(SetStretchBltMode(dc, HALFTONE), BLACKONWHITE);
+        CHECK(StretchBlt(dc, 0, 0, 4, 4, from, 0, 0, 8, 8, SRCCOPY)); IS(to[8 * 7] & 0xFFFFFF, 0x808080); IS(to[8 * 4 + 3] & 0xFFFFFF, 0x808080); IS(to[4] & 0xFFFFFF, 0);
+        CHECK(StretchBlt(dc, 7, 7, -4, -4, from, 0, 0, 8, 8, SRCCOPY)); IS(to[12] & 0xFFFFFF, 0x808080);
+        CHECK(StretchBlt(dc, 0, 0, 8, 4, from, 0, 0, 8, 8, SRCCOPY)); IS(to[56] & 0xFFFFFF, 0); IS(to[57] & 0xFFFFFF, 0xFFFFFF);
+        CHECK(BitBlt(dc, 0, 0, 8, 8, from, 0, 0, SRCCOPY)); CHECK(!memcmp(to, px, 256));
+        SetStretchBltMode(dc, COLORONCOLOR); CHECK(StretchBlt(dc, 0, 0, 4, 4, from, 0, 0, 8, 8, SRCCOPY)); IS(to[56] & 0xFFFFFF, 0);
+        SetStretchBltMode(dc, BLACKONWHITE); SelectObject(dc, old); SelectObject(from, was); DeleteDC(from); DeleteObject(b); DeleteObject(c);
+    }
+    {   // Indexes stay too, also where the table has a color twice.
+        BYTE *px;
+        HBITMAP b = section(16, 16, 8, &px);
+        HGDIOBJ old = SelectObject(dc, b);
+        RGBQUAD q[256] = {};
+        SetDIBColorTable(dc, 0, 256, q);
+        for (int k = 0; k < 256; k++) px[k] = k;
+        SetPixel(dc, 0, 0, 0);
+        IS(px[100], 100); IS(px[200], 200);
+        for (int k = 0; k < 256; k++) q[k].rgbRed = k;
+        SetDIBColorTable(dc, 0, 256, q);
+        struct { BITMAPINFOHEADER h; RGBQUAD c[256]; } i = { { sizeof i.h, 16, 16, 1, 8 } };
+        BYTE out[256];
+        IS(GetDIBits(dc, b, 0, 16, out, (BITMAPINFO *)&i, DIB_RGB_COLORS), 16);
+        IS(out[77], 77); IS(i.c[77].rgbRed, 77); IS(i.c[77].rgbBlue, 0);
+        SelectObject(dc, old); DeleteObject(b);
+    }
+    {   // The same drawing gives the same picture on a section of any format as on one of 32 bits.
+        DWORD *want, *px; BYTE *b24; WORD *b16;
+        HBITMAP a = section(200, -100, 32, &want), b = section(200, 100, 24, &b24), c = section(200, -100, 32, &px, { 0xFF, 0xFF00, 0xFF0000 }), d = section(200, 100, 16, &b16, { 0xF800, 0x7E0, 0x1F });
+        HGDIOBJ old = SelectObject(dc, a); draw_many(dc, true);
+        SelectObject(dc, b); draw_many(dc, true);
+        SelectObject(dc, c); draw_many(dc, true);
+        int differ = 0, turned = 0, small = 0;
+        for (int y = 0; y < 100; y++) for (int x = 0; x < 200; x++) {
+            DWORD v = want[200 * (99 - y) + x] & 0xFFFFFF, r = px[200 * (99 - y) + x];
+            BYTE *p = b24 + 600 * y + 3 * x;
+            differ += v != (p[0] | p[1] << 8 | (DWORD)p[2] << 16);
+            turned += v != ((r & 0xFF) << 16 | (r & 0xFF00) | (r >> 16 & 0xFF));
+        }
+        IS(differ, 0); IS(turned, 0);
+        // Without letters, whose edges a format of 16 bits rounds twice.
+        SelectObject(dc, a); draw_many(dc, false);
+        SelectObject(dc, d); draw_many(dc, false);
+        for (int y = 0; y < 100; y++) for (int x = 0; x < 200; x++) { DWORD v = want[200 * (99 - y) + x]; small += (v >> 8 & 0xF800) != (b16[200 * y + x] & 0xF800u) || (v >> 3 & 0x1F) != (b16[200 * y + x] & 0x1Fu); }
+        IS(small, 0);
+        // What the program writes itself is there for the next call.
+        SelectObject(dc, b); memset(b24, 0x40, 600 * 100); SetPixel(dc, 0, 0, 0); IS(GetPixel(dc, 50, 50), RGB(0x40, 0x40, 0x40));
+        SelectObject(dc, old); DeleteObject(a); DeleteObject(b); DeleteObject(c); DeleteObject(d);
+        // And a small drawing on a large one doesn't wait for all of it.
+        b = section(1024, 768, 24, &b24); SelectObject(dc, b);
+        double t = ms(); for (int k = 0; k < 2000; k++) SetPixel(dc, k % 1000, 5, 255); t = ms() - t;
+        if (t > 200) fail("2000 pixels on a section of 24 bits, ms", __LINE__, (long)t);
+        SelectObject(dc, old); DeleteObject(b);
+        b = section(640, 480, 24, &b24); SelectObject(dc, b);
+        HBRUSH red = CreateSolidBrush(255); HGDIOBJ was = SelectObject(dc, red);
+        t = ms(); CHECK(ExtFloodFill(dc, 5, 5, 0, FLOODFILLSURFACE)); t = ms() - t;
+        SelectObject(dc, was); DeleteObject(red);
+        IS(GetPixel(dc, 639, 479), 0xFF);
+        if (t > 1000) fail("a flood fill on a section of 24 bits, ms", __LINE__, (long)t);
+        SelectObject(dc, old); DeleteObject(b);
+    }
+    DeleteDC(dc); VirtualFree(guard, 0, MEM_RELEASE);
+}
+/// What DCs hold, and what goes when they let go of it.
+static void selections() {
+    HDC dc = CreateCompatibleDC(NULL), other = CreateCompatibleDC(NULL);
+    HPEN p = CreatePen(PS_SOLID, 1, 255);
+    HGDIOBJ old = SelectObject(dc, p); DeleteObject(p); IS(GetObjectType(p), OBJ_PEN);
+    SelectObject(dc, old); IS(GetObjectType(p), 0);
+    // Selected between SaveDC and RestoreDC.
+    p = CreatePen(PS_SOLID, 1, 255);
+    IS(SaveDC(dc), 1); SelectObject(dc, p); CHECK(RestoreDC(dc, -1)); CHECK(DeleteObject(p)); IS(GetObjectType(p), 0);
+    // Selected before, and deleted while the saved state alone has it.
+    p = CreatePen(PS_SOLID, 1, 255);
+    SelectObject(dc, p); SaveDC(dc); SelectObject(dc, old); DeleteObject(p); IS(GetObjectType(p), OBJ_PEN);
+    RestoreDC(dc, -1); CHECK(GetCurrentObject(dc, OBJ_PEN) == p); IS(GetObjectType(p), OBJ_PEN);
+    SelectObject(dc, old); IS(GetObjectType(p), 0);
+    // Two states thrown away at once, and a DC that goes with one.
+    p = CreatePen(PS_SOLID, 1, 255);
+    SaveDC(dc); SelectObject(dc, p); SaveDC(dc); SaveDC(dc); RestoreDC(dc, 1); DeleteObject(p); IS(GetObjectType(p), 0);
+    p = CreatePen(PS_SOLID, 1, 255);
+    HDC third = CreateCompatibleDC(NULL); SelectObject(third, p); SaveDC(third); DeleteObject(p); DeleteDC(third); IS(GetObjectType(p), 0);
+    // A bitmap is in one DC at a time.
+    HBITMAP b = CreateBitmap(10, 10, 1, 32, NULL);
+    SaveDC(dc); SelectObject(dc, b); CHECK(!SelectObject(other, b)); RestoreDC(dc, -1);
+    HGDIOBJ was = SelectObject(other, b); CHECK(was); SelectObject(other, was);
+    HGDIOBJ first = SelectObject(dc, b); SaveDC(dc); SelectObject(dc, first); RestoreDC(dc, -1); CHECK(GetCurrentObject(dc, OBJ_BITMAP) == b); CHECK(!SelectObject(other, b));
+    SelectObject(dc, first); CHECK(DeleteObject(b)); IS(GetObjectType(b), 0);
+    // The handle of what is gone isn't the next one's.
+    p = CreatePen(PS_SOLID, 1, 255); DeleteObject(p); HPEN q = CreatePen(PS_SOLID, 1, 255); CHECK(p != q); DeleteObject(p); IS(GetObjectType(q), OBJ_PEN); DeleteObject(q);
+    // Many rounds, none of which leaves anything.
+    PROCESS_MEMORY_COUNTERS before = {}, after = {};
+    for (int round = 0; round < 2; round++) {
+        for (int k = 0; k < 3000; k++) {
+            HBITMAP m = CreateBitmap(100, 100, 1, 32, NULL); HFONT f = CreateFontA(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
+            SaveDC(dc); SelectObject(dc, m); SelectObject(dc, f); PatBlt(dc, 0, 0, 100, 100, WHITENESS); RestoreDC(dc, -1); DeleteObject(m); DeleteObject(f);
+        }
+        GetProcessMemoryInfo(GetCurrentProcess(), round ? &after : &before, sizeof before);
+    }
+    if (after.WorkingSetSize > before.WorkingSetSize + (30 << 20)) fail("bytes that selected objects left", __LINE__, (long)(after.WorkingSetSize - before.WorkingSetSize));
+    DeleteDC(dc); DeleteDC(other);
+}
+/// Icons and cursors: those that programs share, and those that are their own.
+static void icons() {
+    std::string copy = "icons.exe";
+    CHECK(CopyFileA(self.c_str(), copy.c_str(), FALSE));
+    // A picture of 32 by 32 pixels, all of one color, as an icon's resource and a cursor's, whose hot spot comes first.
+    struct { WORD x, y; BITMAPINFOHEADER h; DWORD px[32 * 32], mask[32]; } image = { 3, 4, { sizeof(BITMAPINFOHEADER), 32, 64, 1, 32 } };
+    for (DWORD &p : image.px) p = 0xFF336699;
+#pragma pack(push, 2)
+    struct { WORD zero, kind, n; union { struct { BYTE w, h, colors, zero; } icon; struct { WORD w, h; } cursor; } size; WORD planes, bits; DWORD bytes; WORD id; } group = { 0, 1, 1, { { 32, 32, 0, 0 } }, 1, 32, sizeof image - 4, 1 };
+#pragma pack(pop)
+    HANDLE u = BeginUpdateResourceA(copy.c_str(), FALSE);
+    CHECK(UpdateResourceA(u, RT_ICON, MAKEINTRESOURCEA(1), 0x409, &image.h, sizeof image - 4));
+    CHECK(UpdateResourceA(u, RT_GROUP_ICON, MAKEINTRESOURCEA(6), 0x409, &group, sizeof group));
+    CHECK(UpdateResourceA(u, RT_GROUP_ICON, "NAMED", 0x409, &group, sizeof group));
+    group.kind = 2; group.size.cursor = { 32, 64 }; group.bytes = sizeof image; group.id = 2;
+    CHECK(UpdateResourceA(u, RT_CURSOR, MAKEINTRESOURCEA(2), 0x409, &image, sizeof image));
+    CHECK(UpdateResourceA(u, RT_GROUP_CURSOR, MAKEINTRESOURCEA(5), 0x409, &group, sizeof group));
+    CHECK(EndUpdateResourceA(u, FALSE));
+    HMODULE m = LoadLibraryExA(copy.c_str(), NULL, LOAD_LIBRARY_AS_DATAFILE);
+    CHECK(m);
+    ICONINFO info = {};
+    HCURSOR c = LoadCursorA(m, MAKEINTRESOURCEA(5)); CHECK(c && c == LoadCursorW(m, MAKEINTRESOURCEW(5)));
+    CHECK(DestroyCursor(c)); CHECK(GetIconInfo(c, &info)); IS(info.xHotspot, 3); IS(info.yHotspot, 4); DeleteObject(info.hbmColor); DeleteObject(info.hbmMask);
+    HICON i = LoadIconA(m, MAKEINTRESOURCEA(6)), n = LoadIconA(m, "NAMED");
+    CHECK(i && (HANDLE)i != (HANDLE)c && i == LoadIconA(m, MAKEINTRESOURCEA(6)) && n && n != i && n == LoadIconW(m, L"NAMED"));
+    CHECK(LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 16, 16, LR_SHARED) == LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 16, 16, LR_SHARED));
+    // One of the program's own goes when it says so.
+    HICON own = (HICON)LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 32, 32, 0), second = (HICON)LoadImageA(m, MAKEINTRESOURCEA(6), IMAGE_ICON, 32, 32, 0);
+    CHECK(own && second && own != second && own != i);
+    CHECK(DestroyIcon(own)); FAILS(GetIconInfo(own, &info), ERROR_INVALID_CURSOR_HANDLE); CHECK(GetIconInfo(second, &info)); DeleteObject(info.hbmColor); DeleteObject(info.hbmMask); CHECK(DestroyIcon(second));
+    FreeLibrary(m); DeleteFileA(copy.c_str());
+
+    // Half clear white on black is grey, and GetIconInfo gives the white back.
+    HBITMAP mask = CreateBitmap(4, 4, 1, 1, NULL); DWORD *px, half[16];
+    for (DWORD &p : half) p = 0x80FFFFFF;
+    HBITMAP color = CreateBitmap(4, 4, 1, 32, half), b = section(4, 4, 32, &px);
+    info = { TRUE, 0, 0, mask, color };
+    HICON h = CreateIconIndirect(&info); CHECK(h);
+    HDC dc = CreateCompatibleDC(NULL); HGDIOBJ old = SelectObject(dc, b);
+    CHECK(DrawIconEx(dc, 0, 0, h, 4, 4, 0, NULL, DI_NORMAL)); IS(px[5] & 0xFFFFFF, 0x808080);
+    ICONINFO got = {}; CHECK(GetIconInfo(h, &got)); DWORD back[16] = {}; IS(GetBitmapBits(got.hbmColor, sizeof back, back), 64); IS(back[5], 0x80FFFFFF);
+    DeleteObject(got.hbmColor); DeleteObject(got.hbmMask); DestroyIcon(h); DeleteObject(mask); DeleteObject(color);
+    SelectObject(dc, old); DeleteObject(b); DeleteDC(dc);
+}
+/// What a DC says of its display, its colors and its font.
+static int CALLBACK a_profile(LPWSTR name, LPARAM to) { *(std::wstring *)to = name; return 7; }
+static void capabilities() {
+    HDC dc = CreateCompatibleDC(NULL);
+    DEVMODEW mode = {}; mode.dmSize = sizeof mode;
+    CHECK(EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)); IS(GetDeviceCaps(dc, VREFRESH), mode.dmDisplayFrequency);
+    IS(GetDeviceCaps(dc, COLORMGMTCAPS), CM_GAMMA_RAMP);
+    // The profile: a file that is there.
+    DWORD n = 0; WCHAR path[MAX_PATH] = {}; char narrow[MAX_PATH] = {};
+    CHECK(GetICMProfileW(dc, &n, NULL)); CHECK(n > 10 && n < MAX_PATH);
+    DWORD less = n - 1; FAILS(GetICMProfileW(dc, &less, path), ERROR_INSUFFICIENT_BUFFER); IS(less, n);
+    less = MAX_PATH; CHECK(GetICMProfileW(dc, &less, path)); IS(less, n); IS(wcslen(path), n - 1);
+    less = MAX_PATH; CHECK(GetICMProfileA(dc, &less, narrow)); IS(strlen(narrow), n - 1);
+    FILE *f = _wfopen(path, L"rb"); CHECK(f); BYTE head[128] = {};
+    if (f) { IS(fread(head, 1, 128, f), 128); fseek(f, 0, SEEK_END); IS(ftell(f), head[0] << 24 | head[1] << 16 | head[2] << 8 | head[3]); fclose(f); }
+    CHECK(!memcmp(head + 36, "acsp", 4)); CHECK(!memcmp(head + 16, "RGB ", 4));
+    std::wstring name; IS(EnumICMProfilesW(dc, a_profile, (LPARAM)&name), 7); CHECK(name == path);
+    IS(SetICMMode(dc, ICM_QUERY), ICM_OFF); CHECK(SetICMMode(dc, ICM_ON)); IS(SetICMMode(dc, ICM_QUERY), ICM_ON); CHECK(SetICMMode(dc, ICM_OFF)); IS(SetICMMode(dc, ICM_QUERY), ICM_OFF);
+    // The characters of a font are its own.
+    HFONT arial = CreateFontA(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial"); HGDIOBJ old = SelectObject(dc, arial);
+    DWORD size = GetFontUnicodeRanges(dc, NULL); std::vector<BYTE> room(size + 4, 0xEE); GLYPHSET *g = (GLYPHSET *)room.data();
+    IS(GetFontUnicodeRanges(dc, g), size); IS(g->cbThis, size); IS(room[size], 0xEE); IS(size, 16 + 4 * g->cRanges);
+    DWORD total = 0; bool latin = false, han = false; int missing = 0;
+    for (DWORD k = 0; k < g->cRanges; k++) {
+        WCRANGE r = g->ranges[k]; total += r.cGlyphs; WCHAR ends[2] = { r.wcLow, (WCHAR)(r.wcLow + r.cGlyphs - 1) }; WORD glyphs[2];
+        GetGlyphIndicesW(dc, ends, 2, glyphs, GGI_MARK_NONEXISTING_GLYPHS); missing += glyphs[0] == 0xFFFF || glyphs[1] == 0xFFFF;
+        latin |= r.wcLow <= 'A' && 'A' < r.wcLow + r.cGlyphs; han |= r.wcLow <= 0x4E00 && 0x4E00 < r.wcLow + r.cGlyphs;
+    }
+    IS(total, g->cGlyphsSupported); IS(missing, 0); CHECK(latin && !han);
+    // Arial has Arabic and Hebrew letters.
+    IS(GetFontLanguageInfo(dc) & (GCP_REORDER | GCP_GLYPHSHAPE), GCP_REORDER | GCP_GLYPHSHAPE); IS(GetFontLanguageInfo(NULL), GCP_ERROR);
+    SelectObject(dc, old); DeleteObject(arial); DeleteDC(dc);
+}
+/// Regions against pictures of them.
+static void regions() {
+    enum { W = 40, H = 40 };
+    static BYTE a[H][W], b[H][W];
+    unsigned seed = 12345;
+    auto next = [&](int n) { seed = seed * 1103515245 + 12345; return (int)((seed >> 16) % n); };
+    HRGN x = CreateRectRgn(0, 0, 0, 0), y = CreateRectRgn(0, 0, 0, 0);
+    memset(a, 0, sizeof a);
+    auto rects = [&](HRGN r, std::vector<RECT> &to) {
+        std::vector<char> data(GetRegionData(r, 0, NULL)); RGNDATA *d = (RGNDATA *)data.data();
+        GetRegionData(r, data.size(), d); to.assign((RECT *)d->Buffer, (RECT *)d->Buffer + d->rdh.nCount);
+    };
+    int wrong = 0, bad_order = 0, bad_kind = 0, other = 0;
+    for (int round = 0; round < 3000; round++) {
+        memset(b, 0, sizeof b); SetRectRgn(y, 0, 0, 0, 0);
+        for (int n = next(4) + 1; n; n--) {
+            int l = next(W), t = next(H), r = l + 1 + next(W - l), u = t + 1 + next(H - t);
+            HRGN one = CreateRectRgn(l, t, r, u); CombineRgn(y, y, one, RGN_OR); DeleteObject(one);
+            for (int j = t; j < u; j++) for (int i = l; i < r; i++) b[j][i] = 1;
+        }
+        static const int modes[] = { RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF, RGN_OR, RGN_XOR };
+        int mode = modes[next(6)], got = CombineRgn(x, x, y, mode), pixels = 0;
+        for (int j = 0; j < H; j++) for (int i = 0; i < W; i++) { bool p = a[j][i], q = b[j][i]; a[j][i] = mode == RGN_AND ? p && q : mode == RGN_OR ? p || q : mode == RGN_XOR ? p != q : p && !q; pixels += a[j][i]; }
+        std::vector<RECT> list; rects(x, list);
+        static BYTE c[H][W]; memset(c, 0, sizeof c); int area = 0;
+        for (size_t k = 0; k < list.size(); k++) {
+            RECT r = list[k]; area += (r.right - r.left) * (r.bottom - r.top);
+            for (int j = r.top; j < r.bottom; j++) for (int i = r.left; i < r.right; i++) c[j][i] = 1;
+            // In bands: from the top down, and from left to right with something between.
+            if (k) { RECT s = list[k - 1]; if (!(r.top == s.top ? r.bottom == s.bottom && r.left > s.right : r.top >= s.bottom)) bad_order++; }
+        }
+        wrong += memcmp(a, c, sizeof a) != 0 || area != pixels;
+        bad_kind += got != (list.empty() ? NULLREGION : list.size() == 1 ? SIMPLEREGION : COMPLEXREGION);
+        // The same pixels, row by row and as one list, are an equal region.
+        if (round % 50 == 0) {
+            std::vector<char> data(sizeof(RGNDATAHEADER)); int n = 0;
+            for (int j = H - 1; j >= 0; j--) for (int i = 0; i < W; i++) if (a[j][i]) { RECT r = { i, j, i + 1, j + 1 }; data.insert(data.end(), (char *)&r, (char *)(&r + 1)); n++; }
+            RGNDATAHEADER h = { sizeof h, RDH_RECTANGLES, (DWORD)n, (DWORD)(16 * n), { 0, 0, W, H } }; memcpy(data.data(), &h, sizeof h);
+            if (n) { HRGN z = ExtCreateRegion(NULL, data.size(), (RGNDATA *)data.data()); other += !z || !EqualRgn(x, z); DeleteObject(z); }
+        }
+    }
+    IS(wrong, 0); IS(bad_order, 0); IS(bad_kind, 0); IS(other, 0);
+    // A window's shape made from a picture: thousands of rectangles.
+    int n = 5000;
+    std::vector<char> data(sizeof(RGNDATAHEADER) + 16 * n); RGNDATAHEADER h = { sizeof h, RDH_RECTANGLES, (DWORD)n, (DWORD)(16 * n), { 0, 0, 0, 0 } }; memcpy(data.data(), &h, sizeof h);
+    RECT *r = (RECT *)(data.data() + sizeof h);
+    for (int k = 0; k < n; k++) { int row = k / 4; r[k] = { k % 4 * 50 + row % 7, row, k % 4 * 50 + 30 + row % 5, row + 1 }; }
+    double t = ms(); HRGN z = ExtCreateRegion(NULL, data.size(), (RGNDATA *)data.data()); t = ms() - t;
+    CHECK(z && GetRegionData(z, 0, NULL) == data.size());
+    if (t > 100) fail("a region of 5000 rectangles, ms", __LINE__, (long)t);
+    SetRectRgn(y, 0, 0, 0, 0);
+    t = ms(); for (int k = 0; k < n; k++) { HRGN one = CreateRectRgnIndirect(r + k); CombineRgn(y, y, one, RGN_OR); DeleteObject(one); } t = ms() - t;
+    CHECK(EqualRgn(y, z));
+    if (t > 1500) fail("5000 rectangles one after the other, ms", __LINE__, (long)t);
+    DeleteObject(x); DeleteObject(y); DeleteObject(z);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     char t[MAX_PATH];
@@ -1988,6 +2351,7 @@ int main(int argc, char **argv) {
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
+        { "sections", sections }, { "selections", selections }, { "icons", icons }, { "regions", regions }, { "capabilities", capabilities },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

@@ -350,6 +350,29 @@ static void test_gdi(void) {
     ReleaseDC(NULL, screen);
 }
 
+// Children that are gone once they were told to erase themselves, or to draw their frame: the ones after them still are erased.
+static int erased, gone_at;
+static LRESULT CALLBACK leaving(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_ERASEBKGND) erased++;
+    if (gone_at && m == (UINT)gone_at && GetDlgCtrlID(h) == 1) { DestroyWindow(h); return 1; }
+    return DefWindowProcW(h, m, w, l);
+}
+static void test_leaving(void) {
+    WNDCLASSW wc = { 0, leaving, 0, 0, instance, NULL, NULL, (HBRUSH)(COLOR_WINDOW + 1), NULL, L"leaving" };
+    RegisterClassW(&wc);
+    static const int messages[] = { WM_ERASEBKGND, WM_NCPAINT };
+    for (int k = 0; k < 2; k++) {
+        gone_at = 0;
+        HWND kids[3];
+        for (int i = 0; i < 3; i++) kids[i] = CreateWindowW(L"leaving", L"", WS_CHILD | WS_VISIBLE | WS_BORDER, 10 + 30 * i, 10, 20, 20, main_window, (HMENU)(INT_PTR)i, instance, NULL);
+        gone_at = messages[k]; erased = 0;
+        CHECK(RedrawWindow(main_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ERASENOW | RDW_ALLCHILDREN), "RedrawWindow");
+        CHECK(IsWindow(kids[0]) && !IsWindow(kids[1]) && IsWindow(kids[2]), "only the one is gone");
+        CHECK(erased == (k ? 2 : 3), "erased %d", erased);
+        gone_at = 0; DestroyWindow(kids[0]); DestroyWindow(kids[2]);
+    }
+    pump();
+}
 static void test_controls(void) {
     // Edits.
     CHECK(SetWindowTextW(edit, L"hello") && text_is(edit, L"hello"), "edit text");
@@ -534,6 +557,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     test_dialog();
     test_clipboard();
     snap(main_window, L"after");
+    test_leaving();
     DestroyWindow(main_window);
     MSG m;
     int code = -1;

@@ -4556,6 +4556,8 @@ pub fn gdi_rest_SetColorAdjustment(t: u64, a0: u64, a1: u64) -> u64 { let s = Ma
 pub fn gdi_rest_SetICMMode(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::gdi_rest::SetICMMode(&s, a0, a1); finish(&s, m, r) }
 pub fn gdi_rest_CheckColorsInGamut(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::gdi_rest::CheckColorsInGamut(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn gdi_rest_EnumObjects(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::gdi_rest::EnumObjects(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn gdi_rest_EnumICMProfilesW(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::gdi_rest::EnumICMProfilesW(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn gdi_rest_EnumICMProfilesA(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::gdi_rest::EnumICMProfilesA(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn display_GdiEntry13(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::display::GdiEntry13(&s); finish(&s, m, r) }
 pub fn firewall_DllGetClassObject(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::firewall::DllGetClassObject(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn firewall_DllCanUnloadNow(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::firewall::DllCanUnloadNow(&s); finish(&s, m, r) }

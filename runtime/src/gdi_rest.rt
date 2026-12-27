@@ -110,8 +110,20 @@ pub fn GetColorAdjustment<S: Sys>(s: &S, _dc: u64, to: u64) -> Answer {
 }
 /// SetColorAdjustment. Partial: what is stretched with HALFTONE isn't changed by it.
 pub fn SetColorAdjustment<S: Sys>(s: &S, _dc: u64, from: u64) -> Answer { Ok(if s.r16(from)? == 24 { 1 } else { 0 }) }
-/// SetICMMode: ICM_OFF 1, and ICM_QUERY 3 says that it is. Colors aren't managed, so ICM_ON 2 fails.
-pub fn SetICMMode<S: Sys>(_s: &S, _dc: u64, mode: u64) -> Answer { Ok(match mode & 0xFFFFFFFF { 1 | 3 | 4 => 1, _ => 0 }) }
+/// SetICMMode: ICM_OFF 1, ICM_ON 2, ICM_QUERY 3, which says which of them it is, and ICM_DONE_OUTSIDEDC 4. What a program draws and
+/// what a DC has are both sRGB, so that nothing is another color with it on.
+pub fn SetICMMode<S: Sys>(s: &S, h: u64, mode: u64) -> Answer {
+    let d = gdi::dc_of(s, h);
+    if d == 0 { return Ok(0); }
+    match mode & 0xFFFFFFFF {
+        3 => Ok(peek(d + gdi::D_ICM)),
+        2 => { poke(d + gdi::D_ICM, 2); Ok(1) }
+        1 | 4 => { poke(d + gdi::D_ICM, 1); Ok(1) }
+        _ => Ok(0),
+    }
+}
+pub fn EnumICMProfilesW<S: Sys>(s: &S, h: u64, function: u64, data: u64) -> Answer { crate::glyphs::icm_profiles(s, h, function, data, false) }
+pub fn EnumICMProfilesA<S: Sys>(s: &S, h: u64, function: u64, data: u64) -> Answer { crate::glyphs::icm_profiles(s, h, function, data, true) }
 /// CheckColorsInGamut: 0 for each, which is in it.
 pub fn CheckColorsInGamut<S: Sys>(s: &S, _dc: u64, _colors: u64, to: u64, count: u64) -> Answer { s.clear(to, count & 0xFFFFFFFF)?; Ok(1) }
 /// EnumObjects: OBJ_PEN 1, a LOGPEN of each of the 16 colors, or OBJ_BRUSH 2, a LOGBRUSH of each and the six hatched ones.

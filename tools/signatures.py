@@ -232,6 +232,17 @@ def guest_code(clang, name='guest', target='x86_64'):
     return {name: trimmed(text[at:(found[i + 1][0] if i + 1 < len(found) else len(text))], target) for i, (at, name) in enumerate(found)}
 
 
+def setters(clang):
+    """What stands before the stubs of a Direct3D 11 context's setters and draws, of calls.s and calls32.s, for host/calls.c."""
+    lines = []
+    for name, target in (('calls', 'x86_64'), ('calls32', 'i686')):
+        rows = guest_code(clang, name, target)
+        for method, code in rows.items():
+            lines.append('static const uint8_t %s_%s[] = { %s };\n' % (name, method, ', '.join(map(str, code))))
+        lines.append('static const Setter %s[] = {\n%s};\n' % (name, ''.join('    { "%s", %s_%s, sizeof %s_%s },\n' % (m, name, m, name, m) for m in rows)))
+    return '// Made by tools/signatures.py of signatures/calls.s and calls32.s.\n' + ''.join(lines)
+
+
 def trimmed(code, target):
     """Without the `nop`s that stand before the next function."""
     if target != 'aarch64':
@@ -722,6 +733,7 @@ def build(clang):
     write(os.path.join(BUILD, 'thunks.s'), assembly(functions) + thin.assembly(functions, owned))
     sources(functions, owned, messages)
     write(os.path.join(BUILD, 'prototypes.h'), header(libraries))
+    write(os.path.join(BUILD, 'calls.h'), setters(clang))
     rows = []
     for library in libraries.values():
         for name, row in sorted(library.exports.items()):
