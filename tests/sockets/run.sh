@@ -32,10 +32,10 @@ if [ -z "${1:-}" ] || [ "$1" = news ]; then
   cat "$out/news.txt"
 fi
 if [ -z "${1:-}" ] || [ "$1" = adapters ]; then
-  # What the Mac itself says of its network, whatever it is on. And the messages of 32-bit programs, whose layout is another.
+  # What the Mac itself says of its network, whatever it is on. And what 32-bit programs have another layout for.
   server=$(scutil --dns | awk '$1 ~ /^nameserver/ && $3 ~ /^[0-9.]+$/ { print $3; exit }') gateway=$(route -n get default 2> /dev/null | awk '$1 == "gateway:" && $2 ~ /^[0-9.]+$/ { print $2 }')
   i686-w64-mingw32-gcc -O2 -Wall -static tests/sockets/net.c -o "$out/net32.exe" -lws2_32 -lmswsock -liphlpapi
-  (cd "$out" && "$mast" run net32.exe messages) || failed=$((failed + 1))
+  for part in messages lookups names options; do (cd "$out" && "$mast" run net32.exe $part) || failed=$((failed + 1)); done
   for program in net net32; do (cd "$out" && "$mast" run $program.exe adapters "${server:-none}" "${gateway:-none}") || failed=$((failed + 1)); done
 fi
 [ "$failed" = 0 ] && echo "sockets: passed" || { echo "sockets: $failed runs failed"; exit 1; }

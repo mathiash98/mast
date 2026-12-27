@@ -1152,7 +1152,8 @@ GetAddrInfoW i32(wstr,wstr,in:ADDRINFO,out:ptr)
 GetAddrInfoW = shared
 freeaddrinfo = shared
 FreeAddrInfoW = shared
-GetAddrInfoExW i32(wstr,wstr,u32,ptr,in:ADDRINFOEX,out:ptr,ptr,ptr,ptr,out:handle)
+# The answer and the handle are the places of the program, as a lookup with an OVERLAPPED writes there after the call.
+GetAddrInfoExW i32(wstr,wstr,u32,ptr,in:ADDRINFOEX,ptr,ptr,ptr,ptr,ptr)
 GetAddrInfoExW = shared
 GetAddrInfoExA i32(str,str,u32,ptr,in:ADDRINFOEX,out:ptr,ptr,ptr,ptr,ptr)
 GetAddrInfoExA = shared

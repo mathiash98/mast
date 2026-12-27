@@ -8648,6 +8648,7 @@ mast_winsock_GetHostNameW runtime::api::winsock_GetHostNameW iii>i
 mast_winsock_AcceptEx runtime::api::winsock_AcceptEx iiiiiiiii>i
 mast_winsock_GetAcceptExSockaddrs runtime::api::winsock_GetAcceptExSockaddrs iiiiiiiii>i
 mast_winsock_ConnectEx runtime::api::winsock_ConnectEx iiiiiiii>i
+mast_winsock_WSARecvMsg runtime::api::winsock_WSARecvMsg iiiiii>i
 mast_winsock_DisconnectEx runtime::api::winsock_DisconnectEx iiiii>i
 mast_winsock_TransmitFile runtime::api::winsock_TransmitFile iiiiiiii>i
 mast_net_more_WSAAsyncSelect runtime::api::net_more_WSAAsyncSelect iiiii>i
@@ -8669,6 +8670,7 @@ mast_net_more_WSAEnumNameSpaceProvidersA runtime::api::net_more_WSAEnumNameSpace
 mast_net_more_WSAEnumProtocolsW runtime::api::net_more_WSAEnumProtocolsW iiii>i
 mast_net_more_WSAEnumProtocolsA runtime::api::net_more_WSAEnumProtocolsA iiii>i
 mast_net_more_MastAsyncSelect runtime::api::net_more_MastAsyncSelect ii>i
+mast_net_more_MastAddrInfoEx runtime::api::net_more_MastAddrInfoEx ii>i
 mast_net_more_WSCEnumProtocols runtime::api::net_more_WSCEnumProtocols iiiii>i
 mast_net_more_WSCGetProviderPath runtime::api::net_more_WSCGetProviderPath iiiii>i
 mast_net_more_GetAddrInfoExW runtime::api::net_more_GetAddrInfoExW iiiiiiiiiii>i
