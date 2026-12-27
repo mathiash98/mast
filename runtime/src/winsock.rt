@@ -657,6 +657,7 @@ fn enqueue<S: Sys>(s: &S, o: u64, queue: u64, q: u64) -> bool {
     // A request that waits says so in its OVERLAPPED.
     let ov = peek(q + Q_OVERLAPPED);
     let _ = crate::layout::set_result(s, ov, PENDING, 0);
+    if crate::layout::event(s, ov).unwrap_or(1) & !1 == 0 { object::file_busy(peek(q + Q_FILE)); }
     true
 }
 
@@ -674,10 +675,10 @@ fn finish_request<S: Sys>(s: &S, o: u64, overlapped: u64, routine: u64, thread: 
     let _ = crate::layout::set_flags(s, overlapped, flags);
     let _ = crate::layout::set_result(s, overlapped, status, count);
     let event = crate::layout::event(s, overlapped).unwrap_or(0);
-    let set = if later { crate::port::completed(s, o, overlapped, status, count, event); true }
-        else { crate::port::finished(s, o, overlapped, status, count, event) };
+    if later { crate::port::completed(s, o, overlapped, status, count, event); }
+    else { crate::port::finished(s, o, overlapped, status, count, event); }
     // The event of a request with a routine is the program's own, which Windows leaves alone.
-    if event & !1 != 0 && set && routine == 0 { let _ = crate::nt::set_event(s, event & !1, 1, 0); }
+    if event & !1 != 0 && routine == 0 { let _ = crate::nt::set_event(s, event & !1, 1, 0); }
     if routine != 0 { crate::sync::queue_apc4(s, thread, routine, wsa_of_status(status), count, overlapped, flags); }
 }
 /// A request that waited ends. An AcceptEx's lets go of the socket that it accepted into, and when it waited for
@@ -1717,7 +1718,7 @@ pub fn WSARecvMsg<S: Sys>(s: &S, h: u64, at: u64, got: u64, overlapped: u64, rou
 /// WSAGetOverlappedResult: TRUE with the count and flags of a request that ended well, FALSE with its error.
 pub fn WSAGetOverlappedResult<S: Sys>(s: &S, h: u64, overlapped: u64, count: u64, wait: u64, flags: u64) -> Answer {
     if let Err(e) = socket_of(s, h) { set_last_error(s, e); return Ok(0); }
-    if !crate::named_pipe::wait_for(s, overlapped, wait & 0xFF != 0)? { set_last_error(s, WSA_IO_INCOMPLETE); return Ok(0); }
+    if crate::k_files::wait_for(s, h, overlapped, if wait & 0xFFFFFFFF != 0 { 0xFFFFFFFF } else { 0 }, false)? != 0 { set_last_error(s, WSA_IO_INCOMPLETE); return Ok(0); }
     let status = crate::layout::status(s, overlapped)?;
     s.want32(count, crate::layout::count(s, overlapped)?)?;
     s.want32(flags, crate::layout::flags(s, overlapped)?)?;

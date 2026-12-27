@@ -27,6 +27,22 @@ pub fn named<S: Sys>(s: &S, name: Wide) -> Option<u64> {
     None
 }
 
+/// What a volume can do: names keep their case, 2, and are in Unicode, 4; files have access control lists, 8, and may be sparse, 0x40, and
+/// have several names, 0x400000.
+pub const VOLUME_FLAGS: u64 = 0x40004E;
+/// The serial number of a drive's volume, which Windows gives it when it is formatted: the container's own, and always the same.
+pub fn serial<S: Sys>(s: &S, letter: u64) -> u64 {
+    if s.p(DRIVE_NUMBERS) == 0 {
+        let id = scratch(s, 16);
+        crate::machine::bytes_of_number(s, id);
+        let mut h = 0xCBF29CE484222325u64;
+        for i in 0..16u64 { h = (h ^ peek8(id + i)).wrapping_mul(0x100000001B3); }
+        s.set_p(DRIVE_NUMBERS, h | 1);
+    }
+    let h = (s.p(DRIVE_NUMBERS) ^ letter).wrapping_mul(0x100000001B3);
+    (h ^ (h >> 32)) & 0xFFFFFFFF
+}
+
 /// How large the disk is, in whole cylinders.
 fn whole<S: Sys>(s: &S, letter: u64) -> u64 {
     let root = crate::path::root(s, if letter == 0 { 67 } else { letter });

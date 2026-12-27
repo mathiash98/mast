@@ -56,7 +56,7 @@ pub fn describe<S: Sys>(s: &S, o: u64, b: &mut Buffer<S>) -> Option<u64> {
             if fd >= NO_FD { return None; }
         }
         if device == 0 && !folder { share_place(s, o); }
-        if !folder { w = [device, peek(o + ACCESS), peek(o + STATE) & (SEEKS | file::STANDARD_STREAM | file::OVERLAPPED), 0, 0]; }
+        if !folder { w = [device, peek(o + ACCESS), peek(o + STATE) & (SEEKS | file::STANDARD_STREAM | file::OVERLAPPED), peek(o + file::SHARE), 0]; }
         if device == PIPE_DEVICE { let (how, left) = crate::named_pipe::given(o); w[3] = how; w[4] = left; }
         if device == 0 || device == PIPE_DEVICE { name = Wide { at: peek(o + file::FULL), count: peek(o + file::FULL + 8) }; }
     } else if kind == EVENT || kind == MUTANT || kind == SEMAPHORE {
@@ -126,12 +126,14 @@ pub fn build<S: Sys>(s: &S, d: u64, fd: u64) -> u64 {
         let o = if device == PIPE_DEVICE { crate::named_pipe::taken(s, fd, peek(d + D_B), peek(d + D_D), peek(d + D_E), name) } else {
             let o = object::new(FILE);
             poke(o + ACCESS, peek(d + D_B));
-            poke(o + file::SHARE, 7);
+            poke(o + file::SHARE, peek(d + D_D));
             if device == NULL_DEVICE { poke(o + DEVICE, NULL_DEVICE); return o; }
             poke(o + FD, fd);
             if s.terminal(fd) { poke(o + DEVICE, if peek(d + D_B) & file::WRITE_DATA != 0 { CONSOLE_OUT } else { CONSOLE_IN }); }
             let state = peek(d + D_C);
             poke(o + STATE, state | if state & SEEKS != 0 { file::HOST_POSITION } else { 0 });
+            // Its sharing mode holds for as long as any process has it.
+            if state & (SEEKS | file::STANDARD_STREAM) == SEEKS { crate::opens::enter_given(s, o); }
             o
         };
         if o != 0 && name.count != 0 {

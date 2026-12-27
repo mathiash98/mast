@@ -152,6 +152,8 @@ pub fn locate<S: Sys>(s: &S, path: Wide) -> Result<Spot, u64> {
     let name = if s.arm() && drive == 67 { arm_view(s, name) } else { name };
     if device(last) == NULL_DEVICE { return Ok(Spot { drive: NULL_DEVICE, path: 0, full: rest }); }
     let (drive, name) = crate::grants::below(s, drive, name);
+    // The stream without a name is the file itself.
+    let (name, rest) = if name.count > 7 && name.from(name.count - 7).starts(b"::$DATA") { (name.first(name.count - 7), rest.first(rest.count - 7)) } else { (name, rest) };
     let mut b = Buffer::new(s);
     let mut i = 0u64;
     while i < name.count {

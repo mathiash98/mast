@@ -215,7 +215,7 @@ pub fn shared_place<S: Sys>(s: &S, fd: u64, whole: u64, facts: u64) -> Option<u6
 /// Writes the image at `base`, which is whole and moved, to its file, and makes the file's pages the image's.
 fn give_image<S: Sys>(s: &S, fd: u64, h: &Headers, facts: u64, base: u64) {
     let size = round_up(h.size, 4096);
-    if give(s, fd, size, facts, base, base) { s.map_file(base, size, fd, 0, false); }
+    if give(s, fd, size, facts, base, base) { s.map_file(base, size, fd, 0, vm::VIEW_OWN); }
 }
 /// Writes the `size` bytes at `from` to such a file, and that it is whole. If it can't, that nobody is to wait for it.
 pub fn give<S: Sys>(s: &S, fd: u64, size: u64, facts: u64, from: u64, base: u64) -> bool {
@@ -320,7 +320,7 @@ fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u6
     }
     match shared {
         Shared::No => {}
-        Shared::Has(fd) => if !s.map_file(base, round_up(h.size, 4096), fd, 0, false) { return Err(NO_MEMORY); },
+        Shared::Has(fd) => if !s.map_file(base, round_up(h.size, 4096), fd, 0, vm::VIEW_OWN) { return Err(NO_MEMORY); },
         Shared::Gets(fd, facts) => give_image(s, fd, h, facts, base),
     }
     // The rights come last, since the relocations may be in pages that the program can't write.

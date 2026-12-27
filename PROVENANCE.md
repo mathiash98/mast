@@ -32,12 +32,12 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**D**](docs/provenance/d.md) | 496 | 0 | 273 | 99 | 124 | 5 |
 | [**E**](docs/provenance/e.md) | 246 | 0 | 175 | 45 | 26 | 11 |
 | [**F**](docs/provenance/f.md) | 234 | 0 | 132 | 41 | 61 | 48 |
-| [**G**](docs/provenance/g.md) | 996 | 0 | 724 | 138 | 134 | 77 |
+| [**G**](docs/provenance/g.md) | 997 | 0 | 724 | 139 | 134 | 77 |
 | [**H**](docs/provenance/h.md) | 35 | 2 | 12 | 12 | 9 | 7 |
 | [**I**](docs/provenance/i.md) | 462 | 2 | 328 | 36 | 96 | 29 |
 | [**J**](docs/provenance/j.md) | 12 | 0 | 3 | 4 | 5 | 0 |
 | [**K**](docs/provenance/k.md) | 33 | 0 | 15 | 11 | 7 | 0 |
-| [**L**](docs/provenance/l.md) | 415 | 0 | 104 | 63 | 248 | 27 |
+| [**L**](docs/provenance/l.md) | 415 | 0 | 106 | 61 | 248 | 27 |
 | [**M**](docs/provenance/m.md) | 1,694 | 0 | 1,425 | 228 | 41 | 18 |
 | [**N**](docs/provenance/n.md) | 373 | 2 | 110 | 77 | 184 | 16 |
 | [**O**](docs/provenance/o.md) | 177 | 0 | 86 | 36 | 55 | 3 |
@@ -46,14 +46,14 @@ The functions by their first letter. `Other` has the names that begin with a sig
 | [**R**](docs/provenance/r.md) | 589 | 0 | 428 | 106 | 55 | 54 |
 | [**S**](docs/provenance/s.md) | 1,303 | 0 | 719 | 224 | 360 | 57 |
 | [**T**](docs/provenance/t.md) | 112 | 0 | 75 | 15 | 22 | 15 |
-| [**U**](docs/provenance/u.md) | 125 | 0 | 88 | 19 | 18 | 2 |
+| [**U**](docs/provenance/u.md) | 125 | 0 | 90 | 17 | 18 | 2 |
 | [**V**](docs/provenance/v.md) | 409 | 0 | 370 | 37 | 2 | 6 |
 | [**W**](docs/provenance/w.md) | 453 | 7 | 205 | 58 | 183 | 29 |
 | [**X**](docs/provenance/x.md) | 1 | 0 | 0 | 1 | 0 | 0 |
 | [**Y**](docs/provenance/y.md) | 1 | 0 | 1 | 0 | 0 | 0 |
 | [**Z**](docs/provenance/z.md) | 1 | 0 | 1 | 0 | 0 | 0 |
-| [**Other**](docs/provenance/other.md) | 853 | 1 | 501 | 351 | 0 | 96 |
-| **All** | **10,996** | **14** | **6,894** | **1,953** | **2,135** | **573** |
+| [**Other**](docs/provenance/other.md) | 853 | 1 | 502 | 350 | 0 | 96 |
+| **All** | **10,997** | **14** | **6,899** | **1,949** | **2,135** | **573** |
 
 <!-- rows end -->
 

@@ -505,9 +505,14 @@ pub const PIPES_MADE: u64 = 0x888;
 /// `KUSER_SHARED_DATA` lies above the one that the guest sees.
 pub const PLACES_AT: u64 = 0x890;
 pub const SHARED_MOVED: u64 = 0x898;
+/// The table of open files and locks that the session's processes share, and when this process started: see `opens`.
+pub const OPENS: u64 = 0x8A0;
+pub const OPENS_BORN: u64 = 0x8A8;
+/// What the serial numbers of the drives come from, see `disk`, once it was asked for.
+pub const DRIVE_NUMBERS: u64 = 0x8B0;
 /// What calls that wait for sockets are woken by when one is closed, see `winsock::wake_queue`.
-pub const SOCKET_WAKE: u64 = 0x8A0;
-pub const PROCESS_SIZE: u64 = 0x8A8;
+pub const SOCKET_WAKE: u64 = 0x8B8;
+pub const PROCESS_SIZE: u64 = 0x8C0;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }
