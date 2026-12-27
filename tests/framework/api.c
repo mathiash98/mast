@@ -31,7 +31,7 @@ static void hear(mast_process *p, const mast_event *e, void *ctx) {
     if (p != h->process || e->struct_size != sizeof *e) h->wrong_process = 1;
     char line[512];
     if (e->kind == MAST_EVENT_EXIT) snprintf(line, sizeof line, "exit %08x\n", (unsigned)e->exit_code);
-    else snprintf(line, sizeof line, "%s %s\n", e->kind == MAST_EVENT_CRASH ? "crash" : e->kind == MAST_EVENT_MISSING_EXPORT ? "missing" : "?", e->detail ? e->detail : "");
+    else snprintf(line, sizeof line, "%s %s\n", e->kind == MAST_EVENT_CRASH ? "crash" : e->kind == MAST_EVENT_MISSING_EXPORT ? "missing" : e->kind == MAST_EVENT_MISSING_DLL ? "nodll" : "?", e->detail ? e->detail : "");
     strlcat(h->lines, line, sizeof h->lines);
     if (e->kind == MAST_EVENT_EXIT) dispatch_semaphore_signal(h->ended);
 }
@@ -180,6 +180,12 @@ int main(int argc, char **argv) {
     heard = events_of(exits, "crash");
     CHECK(!strncmp(heard, "crash c0000005 at ", 18) && strstr(heard, " in exits.exe+") && strstr(heard, "\nexit c0000005\n"));
     if (failures) printf("%s", heard);
+    // The DLL that is nowhere, not the one beside the program that needs it.
+    heard = events_of(in(programs, "lacking.exe"), "x");
+    CHECK(!strcmp(heard, "nodll msvcp140.dll x64 middle.dll\nexit c0000135\n"));
+    if (failures) printf("%s", heard);
+    CHECK(!strcmp(mast_addon_name("MSVCP140.dll", 0x14C), "Microsoft Visual C++ 2015-2022 (x86)") && !strcmp(mast_addon_name("d3dx9_43.dll", 0x8664), "Microsoft DirectX End-User Runtime"));
+    CHECK(!strcmp(mast_addon_name("mfc90deu.dll", 0x8664), "Microsoft Visual C++ 2008 (x64)") && !mast_addon_name("msvcp140d.dll", 0x8664) && !mast_addon_name("vcruntime140_1d.dll", 0x8664) && !mast_addon_name("user32.dll", 0x8664));
     heard = events_of(in(programs, "missing.exe"), "missing");
     CHECK(!strcmp(heard, "missing USER32.dll!UserHandleGrantAccess\nexit c0000139\n"));
     if (failures) printf("%s", heard);

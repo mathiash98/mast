@@ -359,6 +359,24 @@ fn container_for(s: &Mac, program: u64, facts: &Facts) -> Result<u64, u64> {
     make_container(s, id, name, size)
 }
 
+/// The folder of a program's container if it has one, and else 0. Nothing is made.
+pub fn place_of(s: &Mac, path: u64) -> u64 {
+    let Ok(program) = real(s, path) else { return 0; };
+    let Ok(facts) = look(s, program) else { return 0; };
+    match identity(s, program, &facts, false) { Ok(Some(id)) => place_by(s, id), _ => 0 }
+}
+/// The folder of the add-ons for every program, or 0.
+pub fn shared_place(s: &Mac) -> u64 { let id = shared_id(s); place_by(s, id) }
+fn place_by(s: &Mac, id: u64) -> u64 {
+    let Ok(c) = container(s, id) else { return 0; };
+    let mut b = Buffer::new(s);
+    add(&mut b, peek(c + C_PATH));
+    free_container(c);
+    b.ended()
+}
+/// Whether a program has 64 bits, or None if it is none.
+pub fn is_wide(s: &Mac, path: u64) -> Option<bool> { match look(s, path) { Ok(f) => Some(f.headers.machine != 0x14C), Err(_) => None } }
+
 pub fn free_container(c: u64) -> u64 {
     if c != 0 { give_back(peek(c + C_ID)); give_back(peek(c + C_NAME)); give_back(peek(c + C_PATH)); give_back(c); }
     0

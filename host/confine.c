@@ -149,6 +149,10 @@ static size_t root_of(const char *program) {
     return size;
 }
 
+// For host/addons.m and runtime/src/launch.rt, in the process that starts a program.
+size_t mast_game_folder(const char *program) { return root_of(program); }
+size_t mast_folder_above(const char *path, size_t size) { return above(path, size); }
+
 // At the process's start: 0, or which of the two can't be kept from the program: 1 the network, 2 the files. Above those eight bits is
 // what `root_of` says.
 int64_t mast_confine(const char *container, const char *resources, const char *program, const char *work) {

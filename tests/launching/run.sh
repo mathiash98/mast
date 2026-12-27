@@ -51,8 +51,10 @@ opens "$game"
 ! grep -q "signed" "$MAST_APP_LOG" || fail "asked again"
 grep -q "Downloads" "$MAST_AGENTS/framework.mast.apps.plist" || fail "the folder isn't watched"
 
-# As the Finder does it: the file comes as an event, ahead of the app's own start.
-if ! plutil -extract CFBundleDocumentTypes raw "${app%/MacOS/*}/Info.plist" > /dev/null 2>&1; then
+# As the Finder does it: the file comes as an event, ahead of the app's own start. MAST_TEST_ALONE leaves it out, as the Mac gets to know the
+# app by it.
+if [ -n "${MAST_TEST_ALONE:-}" ]; then echo "launching: not opened as the Finder does it"
+elif ! plutil -extract CFBundleDocumentTypes raw "${app%/MacOS/*}/Info.plist" > /dev/null 2>&1; then
   echo "launching: this Mast.app leaves programs to another, as the one for tests of the build for Rosetta 2 does: not opened as the Finder does it"
 elif launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
   for f in "$game"; do
@@ -62,6 +64,34 @@ elif launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
     grep -q "^started" "$MAST_APP_LOG" && grep -q "^ended 0" "$MAST_APP_LOG" || fail "opened as the Finder does it: $(cat "$MAST_APP_LOG" 2> /dev/null)"
   done
 fi
+
+# A game that comes from no launcher, with what it needs beside its folder. The installer's signature is none, so it works for this game
+# alone. Without an answer nothing is asked, and nothing runs.
+part() { x86_64-w64-mingw32-gcc -O2 -Wall "$@" || exit 1; }
+own=$out/Games/Folder\ Game; mkdir -p "$own/Release/Binaries" "$own/_Redist/OpenAL"; own=$own/Release/Binaries/game.exe redist=$out/Games/Folder\ Game/_Redist/OpenAL
+part -shared tests/launching/addon.c -o "$redist/payload.bin"
+printf 'LIBRARY OpenAL32.dll\nEXPORTS\nalGetError\n' > "$out/openal.def"; x86_64-w64-mingw32-dlltool -d "$out/openal.def" -l "$out/openal.a"
+part -mwindows -DGAME tests/launching/addon.c "$out/openal.a" -o "$own"
+part -mwindows -DGAME -DLAUNCHER tests/launching/addon.c -o "$out/Games/Folder Game/Release/Binaries/start.exe"
+printf '1 VERSIONINFO\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904b0"\nBEGIN\nVALUE "CompanyName", "Creative Labs Inc."\nVALUE "ProductName", "OpenAL Installer"\nEND\nEND\nEND\n' > "$out/oal.rc"
+x86_64-w64-mingw32-windres "$out/oal.rc" "$out/oal.o" && part -mwindows -DINSTALLER tests/launching/addon.c "$out/oal.o" -o "$redist/setup.exe"
+runs() { [ "$(cat "$redist/runs.txt" 2> /dev/null | wc -l | tr -d ' ')" = "$2" ] || fail "$1: the installer ran $(cat "$redist/runs.txt" 2> /dev/null | wc -l) times, not $2"; }
+heard() { grep -q "$2" "$MAST_APP_LOG" || fail "$1: no $2 in: $(cat "$MAST_APP_LOG")"; }
+opens "$own"; heard "a game without OpenAL" "^missing 0 OpenAL32.dll .*/game.exe$"; heard "a game without OpenAL" "^doubts 1 openal32.dll$"; runs "nobody said yes" 0
+# Asked once for each version of the program.
+opens "$own"; ! grep -q "^doubts" "$MAST_APP_LOG" || fail "asked again: $(cat "$MAST_APP_LOG")"
+touch -t 202601010101 "$own"
+MAST_ADDON_ANSWER=cancel opens "$own"; heard cancelled "^cancelled"; ! grep -q "^started" "$MAST_APP_LOG" || fail "started after Cancel"; runs cancelled 0
+# One that fails is run once, and the person is told.
+touch "$redist/fail"; MAST_ADDON_ANSWER=install opens "$own"
+heard "an installer that fails" "^noaddon 5 "; heard "an installer that fails" "^missing 0 OpenAL32.dll"; runs "one that fails" 1
+opens "$own"; runs "one that failed, by itself" 1
+# A program that another one starts says so too. Its own window may have been there long.
+opens "$out/Games/Folder Game/Release/Binaries/start.exe"; heard "started by another program" "^missing 0 OpenAL32.dll .*/game.exe$"
+rm "$redist/fail"; touch -t 202601010102 "$own"; MAST_ADDON_ANSWER=install opens "$own"
+heard installed "^addon 3010 "; heard installed "^ended 0 "; runs installed 2
+touch -t 202601010103 "$own"; MAST_ADDON_ANSWER=install opens "$own"; heard "there already" "^ended 0 "; runs "there already" 2
+[ ! -e "$MAST_CONTAINERS/shared/Windows/System32/OpenAL32.dll" ] || fail "an installer that nobody signed got to every program"
 
 # The app starts it.
 rm -f "$game.log" "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Test Game.app/Contents/MacOS/mast-stub"

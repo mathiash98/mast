@@ -386,15 +386,17 @@ impl Machine for Mac {
     fn offline(&self) -> bool { host::mast_offline() != 0 }
     fn report(&self, text: u64, size: u64, told: u64) { host::mast_crash_report(text, size, told); }
     fn event(&self, kind: &[u8], text: u64, size: u64) {
-        let to = self.p(EVENTS);
-        if to == 0 { return; }
         let mut b = Buffer::new(self);
         b.text(kind);
         b.byte(32);
         let mut i = 0u64;
         while i < size { let c = peek8(text + i); b.byte(if c == 10 || c == 13 { 32 } else { c }); i += 1; }
         b.byte(10);
-        host::write(to - 1, b.at, b.size);
+        // Why a program doesn't start, also one that another program of the container starts.
+        // Those kinds begin with `no`.
+        if kind.len() > 4 && kind[0] == 110 && kind[1] == 111 { host::mast_cannot_start(b.at, b.size); }
+        let to = self.p(EVENTS);
+        if to != 0 { host::write(to - 1, b.at, b.size); }
     }
     fn id(&self) -> u64 { crate::child::number_of(host::getpid() & 0xFFFFFFFF) }
     fn processors(&self) -> u64 {
