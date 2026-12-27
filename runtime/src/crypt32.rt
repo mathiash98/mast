@@ -165,7 +165,8 @@ pub fn make_block<S: Sys>(s: &S, der: u64, n: u64, store: u64) -> Option<u64> {
     poke(b + B_REFS, 1);
     poke(b + B_STORE, store);
     let x = b + CONTEXT;
-    poke32(x, 0x10001);
+    // X509_ASN_ENCODING alone: Python passes over the certificates of a store that have another number here.
+    poke32(x, 1);
     poke(x + 8, der_at); poke(fixes + 8 * fixed, CONTEXT + 8); fixed += 1;
     poke32(x + 16, n);
     poke(x + 24, INFO); poke(fixes + 8 * fixed, CONTEXT + 24); fixed += 1;

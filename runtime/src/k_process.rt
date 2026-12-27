@@ -21,14 +21,15 @@ const APPMODEL_ERROR_NO_PACKAGE: u64 = 15700;
 const APPMODEL_ERROR_NO_APPLICATION: u64 = 15703;
 
 /// The record of settings that a program makes and may ask for again, and nothing else follows from.
-fn settings<S: Sys>(s: &S) -> u64 { if s.p(SETTINGS) == 0 { s.set_p(SETTINGS, keep(2296)); } s.p(SETTINGS) }
+fn settings<S: Sys>(s: &S) -> u64 { if s.p(SETTINGS) == 0 { s.set_p(SETTINGS, keep(2312)); } s.p(SETTINGS) }
 /// Where a setting of another file's is: the session's services, see `services`, and its credentials, see `credentials`.
 pub fn kept<S: Sys>(s: &S, at: u64) -> u64 { settings(s) + at }
 pub const SERVICES: u64 = 960;
 pub const CREDENTIALS: u64 = 968;
 /// Whether the process is a service: 2, or 1 if not, once that was looked up.
 pub const SERVES: u64 = 2136;
-/// What SystemParametersInfo and SetDoubleClickTime set, 88 bytes, see `look`. After it, at 2272, is what `d3dkmt` keeps, at 2280 what `fci` does, at 2288 the images of ImageLoad, and 2296 is free.
+/// What SystemParametersInfo and SetDoubleClickTime set, 88 bytes, see `look`. After it, at 2272, is what `d3dkmt` keeps, at 2280 what `fci` does, at 2288 the images of ImageLoad, and at 2296
+/// two words of `authz`.
 pub const PARAMETERS: u64 = 2176;
 pub const DDE: u64 = 976;
 pub const MORE: u64 = 984;

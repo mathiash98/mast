@@ -589,10 +589,10 @@ const SE_SACL_PROTECTED: u64 = 0x2000;
 const SE_SELF_RELATIVE: u64 = 0x8000;
 
 /// The parts of a descriptor, each in the runtime's memory or 0: owner, group, SACL, DACL, and the control.
-struct Parts { owner: u64, group: u64, sacl: u64, dacl: u64, control: u64 }
+pub struct Parts { pub owner: u64, group: u64, sacl: u64, pub dacl: u64, pub control: u64 }
 
 /// The parts of a descriptor in the guest's memory, copied.
-fn parts_of<S: Sys>(s: &S, sd: u64) -> Result<Option<Parts>, Fault> {
+pub fn parts_of<S: Sys>(s: &S, sd: u64) -> Result<Option<Parts>, Fault> {
     let head = s.span(sd, 4, READ)?;
     if peek8(head) != 1 { return Ok(None); }
     let control = peek16(head + 2);

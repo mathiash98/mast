@@ -174,12 +174,27 @@ fn part(path: Wide) -> (Wide, Wide) {
     (p.first(n), p.from(n + 1))
 }
 
+/// The key of this name inside another, where `System\ControlSet001` is `CurrentControlSet`: Windows keeps the settings in the first, to
+/// which the second leads, and programs read either. Here it is the other way around, and the list of keys has one of them.
+fn inside(key: u64, name: Wide) -> u64 {
+    let k = child(key, name);
+    if there(k) || name.count != 13 || !name.is(b"ControlSet001") || !name_of(key).is(b"System") || !name_of(parent_of(key)).is(b"Machine") { return k; }
+    let list = peek(key + CHILDREN);
+    let mut i = 0u64;
+    while i < length(list) {
+        let n = node_at(list, i);
+        if there(n) && name_of(n).is(b"CurrentControlSet") { return n; }
+        i += 1;
+    }
+    k
+}
+
 fn walk(key: u64, path: Wide) -> u64 {
     let (mut k, mut rest) = (key, path);
     loop {
         let (name, more) = part(rest);
         if name.count == 0 { return k; }
-        k = child(k, name);
+        k = inside(k, name);
         if !there(k) { return 0; }
         rest = more;
     }
@@ -701,7 +716,7 @@ pub fn create<S: Sys>(s: &S, base: u64, path: Wide, volatile: bool) -> Result<(u
         let (name, more) = part(rest);
         if name.count == 0 { return Ok((k, made)); }
         if name.count > NAME_LIMIT { return Err(INVALID_PARAMETER); }
-        let next = child(k, name);
+        let next = inside(k, name);
         made = !there(next);
         if made {
             if depth(k) >= DEPTH_LIMIT { return Err(INVALID_PARAMETER); }

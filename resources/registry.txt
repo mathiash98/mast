@@ -22,6 +22,12 @@ SystemVersion = sz "1.0"
 BaseBoardManufacturer = sz "MetalSharp"
 BaseBoardProduct = sz "Mast"
 BaseBoardVersion = sz "1.0"
+# ControlSet001 is CurrentControlSet, see `inside` in runtime/src/registry.rt.
+[Registry\Machine\System\Select]
+Current = dword 1
+Default = dword 1
+Failed = dword 0
+LastKnownGood = dword 1
 [Registry\Machine\System\CurrentControlSet\Control\SystemInformation]
 SystemManufacturer = sz "MetalSharp"
 SystemProductName = sz "Mast"

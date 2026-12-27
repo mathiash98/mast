@@ -218,6 +218,14 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `AuditSetPerUserPolicy` | advapi32.dll | stub | `runtime/src/odds.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/nf-ntsecapi-auditsetperuserpolicy) | – | Waits | Waits |
 | `AuditSetSecurity` | advapi32.dll | stub | `runtime/src/odds.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/nf-ntsecapi-auditsetsecurity) | – | Waits | Waits |
 | `AuditSetSystemPolicy` | advapi32.dll | stub | `runtime/src/odds.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/nf-ntsecapi-auditsetsystempolicy) | – | Waits | Waits |
+| `AuthzAccessCheck` | authz.dll | partial | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzaccesscheck) | – | Waits | Waits |
+| `AuthzCachedAccessCheck` | authz.dll | partial | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzcachedaccesscheck) | – | Waits | Waits |
+| `AuthzFreeContext` | authz.dll | implemented | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzfreecontext) | – | Waits | Waits |
+| `AuthzFreeHandle` | authz.dll | implemented | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzfreehandle) | – | Waits | Waits |
+| `AuthzFreeResourceManager` | authz.dll | implemented | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzfreeresourcemanager) | – | Waits | Waits |
+| `AuthzInitializeContextFromSid` | authz.dll | partial | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzinitializecontextfromsid) | – | Waits | Waits |
+| `AuthzInitializeContextFromToken` | authz.dll | partial | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzinitializecontextfromtoken) | – | Waits | Waits |
+| `AuthzInitializeResourceManager` | authz.dll | partial | `runtime/src/authz.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/authz/nf-authz-authzinitializeresourcemanager) | – | Waits | Waits |
 | `AVIFileAddRef` | avifil32.dll | stub | `runtime/src/small.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-avifileaddref) | – | Waits | Waits |
 | `AVIFileCreateStreamA` | avifil32.dll | stub | `runtime/src/small.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-avifilecreatestreama) | – | Waits | Waits |
 | `AVIFileCreateStreamW` | avifil32.dll | stub | `runtime/src/small.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-avifilecreatestreamw) | – | Waits | Waits |

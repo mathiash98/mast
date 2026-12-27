@@ -13,6 +13,18 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `RaiseFailFastException` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raisefailfastexception) | – | Waits | Waits |
 | `rand` | ucrtbase.dll, msvcrt.dll, msvcr100.dll, msvcr110.dll, msvcr120.dll, msvcr80.dll, msvcr90.dll | implemented | `runtime/src/crt_text.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rand) | 2 fields | Waits | Waits |
 | `rand_s` | ucrtbase.dll, msvcrt.dll, msvcr100.dll, msvcr110.dll, msvcr120.dll, msvcr80.dll, msvcr90.dll | implemented | `runtime/src/crt_text.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/rand-s) | 2 fields | Waits | Waits |
+| `RasDialA` | rasapi32.dll | stub | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasdiala) | – | Waits | Waits |
+| `RasDialW` | rasapi32.dll | stub | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasdialw) | – | Waits | Waits |
+| `RasEnumConnectionsA` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumconnectionsa) | – | Waits | Waits |
+| `RasEnumConnectionsW` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumconnectionsw) | – | Waits | Waits |
+| `RasEnumDevicesA` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumdevicesa) | – | Waits | Waits |
+| `RasEnumDevicesW` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumdevicesw) | – | Waits | Waits |
+| `RasEnumEntriesA` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumentriesa) | – | Waits | Waits |
+| `RasEnumEntriesW` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasenumentriesw) | – | Waits | Waits |
+| `RasGetConnectStatusA` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasgetconnectstatusa) | – | Waits | Waits |
+| `RasGetConnectStatusW` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rasgetconnectstatusw) | – | Waits | Waits |
+| `RasHangUpA` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rashangupa) | – | Waits | Waits |
+| `RasHangUpW` | rasapi32.dll | implemented | `runtime/src/ras.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rashangupw) | – | Waits | Waits |
 | `ReadCabinetState` | shell32.dll | stub | `runtime/src/shell_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-readcabinetstate) | – | Waits | Waits |
 | `ReadClassStg` | ole32.dll | implemented | `runtime/src/oleapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-readclassstg) | – | Waits | Waits |
 | `ReadClassStm` | ole32.dll | implemented | `runtime/src/oleapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ole2/nf-ole2-readclassstm) | – | Waits | Waits |
@@ -538,6 +550,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `RtlMoveMemory` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlmovememory) | – | Waits | Waits |
 | `RtlNormalizeProcessParams` | ntdll.dll | implemented | `runtime/src/native_start.rt` | no page of its own | – | Waits | Waits |
 | `RtlNtStatusToDosError` | ntdll.dll | partial | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-rtlntstatustodoserror) | 16 fields | Waits | Waits |
+| `RtlNtStatusToDosErrorNoTeb` | ntdll.dll | partial | `runtime/src/rtl.rt` | no page of its own | – | Waits | Waits |
 | `RtlNumberOfClearBits` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlnumberofclearbits) | – | Waits | Waits |
 | `RtlNumberOfSetBits` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlnumberofsetbits) | – | Waits | Waits |
 | `RtlPcToFileHeader` | ntdll.dll, kernelbase.dll, kernel32.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlpctofileheader) | 2 fields | Waits | Waits |

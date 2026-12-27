@@ -439,6 +439,18 @@ pub fn resume<S: Sys>(s: &S, o: u64) -> u64 {
     }
     before % FROZEN
 }
+/// NtSuspendProcess and NtResumeProcess, in the process that is meant: all of its threads one deeper in suspension, or one less. One that
+/// suspends its own process comes last, or the others would go on.
+pub fn suspend_all<S: Sys>(s: &S, on: bool) {
+    let mut t = s.p(THREADS);
+    let mut own = 0u64;
+    while t != 0 {
+        let next = peek(t + NEXT_THREAD);
+        if t == s.thread() { own = t; } else { let o = peek(t + OWN_OBJECT); if on { suspend(s, o); } else { resume(s, o); } }
+        t = next;
+    }
+    if own != 0 && on { suspend(s, peek(own + OWN_OBJECT)); }
+}
 /// TerminateThread.
 pub fn terminate<S: Sys>(s: &S, o: u64, code: u64) {
     let t = records_of(o);

@@ -1,0 +1,208 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! authz.dll: whether a token or a SID may do something with an object, by its security descriptor. Qt asks so for what a file lets
+//! others do. Partial: the resource manager's callbacks aren't called, so nothing is granted by them, and ACEs for parts of an object
+//! are passed over.
+
+use crate::effects::*;
+use crate::k_base::fail;
+use crate::k_process::kept;
+use crate::object::{self, COUNT};
+use crate::own::{copy, give_back, keep};
+use crate::security::{applies, make_sid, parts_of, same_sid, sid_in, sid_length, user_sid};
+use crate::state::*;
+
+const ERROR_BAD_HANDLE: u64 = 6;
+const ERROR_BAD_PARAMETER: u64 = 87;
+const ERROR_PRIVILEGE_NOT_HELD: u64 = 1314;
+const ERROR_NONE_MAPPED: u64 = 1332;
+const ERROR_INVALID_SID: u64 = 1337;
+const ERROR_ACCESS_DENIED: u64 = 5;
+
+/// Among the settings of `k_process`: the first of the records below, and the last handle's number.
+const FIRST: u64 = 2296;
+const LAST: u64 = 2304;
+
+// What a handle stands for, in memory of the runtime's own. A handle is a number, which says nothing to a program.
+const NEXT: u64 = 0;
+const HANDLE: u64 = 8;
+const KIND: u64 = 16;
+/// The token's object, or 0 and a SID that was kept.
+const WHO: u64 = 24;
+const SID: u64 = 32;
+/// What a check found that is granted.
+const GRANTED: u64 = 40;
+const SIZE: u64 = 48;
+
+const MANAGER: u64 = 1;
+const CONTEXT: u64 = 2;
+const RESULTS: u64 = 3;
+
+const NO_AUDIT: u64 = 1;
+const SKIP_TOKEN_GROUPS: u64 = 2;
+const MAXIMUM_ALLOWED: u64 = 0x2000000;
+const ACCESS_SYSTEM_SECURITY: u64 = 0x1000000;
+/// READ_CONTROL and WRITE_DAC, which an owner has.
+const OWNERS: u64 = 0x60000;
+/// All standard and specific rights.
+const EVERYTHING: u64 = 0x1FFFFF;
+
+fn add<S: Sys>(s: &S, kind: u64) -> u64 {
+    let r = keep(SIZE);
+    let last = kept(s, LAST);
+    poke(last, peek(last) + 16);
+    poke(r + HANDLE, peek(last));
+    poke(r + KIND, kind);
+    poke(r + NEXT, peek(kept(s, FIRST)));
+    poke(kept(s, FIRST), r);
+    r
+}
+fn find<S: Sys>(s: &S, h: u64, kind: u64) -> u64 {
+    let mut r = peek(kept(s, FIRST));
+    while r != 0 && (peek(r + HANDLE) != h || peek(r + KIND) != kind) { r = peek(r + NEXT); }
+    r
+}
+fn close<S: Sys>(s: &S, h: u64, kind: u64) -> Answer {
+    let mut place = kept(s, FIRST);
+    while peek(place) != 0 {
+        let r = peek(place);
+        if peek(r + HANDLE) == h && peek(r + KIND) == kind {
+            poke(place, peek(r + NEXT));
+            if peek(r + WHO) != 0 { object::release(s, peek(r + WHO)); }
+            if peek(r + SID) != 0 { give_back(peek(r + SID)); }
+            give_back(r);
+            return Ok(1);
+        }
+        place = r + NEXT;
+    }
+    fail(s, ERROR_BAD_HANDLE)
+}
+
+pub fn AuthzInitializeResourceManager<S: Sys>(s: &S, flags: u64, _check: u64, _compute: u64, _free: u64, _name: u64, to: u64) -> Answer {
+    if to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    s.wp(to, 0)?;
+    // Audits need SeAuditPrivilege, which no program here has.
+    if flags & NO_AUDIT == 0 { return fail(s, ERROR_PRIVILEGE_NOT_HELD); }
+    let r = add(s, MANAGER);
+    s.wp(to, peek(r + HANDLE))?;
+    Ok(1)
+}
+pub fn AuthzFreeResourceManager<S: Sys>(s: &S, h: u64) -> Answer { close(s, h, MANAGER) }
+
+pub fn AuthzInitializeContextFromToken<S: Sys>(s: &S, _flags: u64, token: u64, manager: u64, _until: u64, _number: u64, _arguments: u64, to: u64) -> Answer {
+    if to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    s.wp(to, 0)?;
+    if find(s, manager, MANAGER) == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let Some(o) = crate::token::of(s, token) else { return fail(s, ERROR_BAD_HANDLE); };
+    of_token(s, o, to)
+}
+fn of_token<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    let r = add(s, CONTEXT);
+    poke(o + COUNT, peek(o + COUNT) + 1);
+    poke(r + WHO, o);
+    s.wp(to, peek(r + HANDLE))?;
+    Ok(1)
+}
+pub fn AuthzInitializeContextFromSid<S: Sys>(s: &S, flags: u64, sid: u64, _manager: u64, _until: u64, _number: u64, _arguments: u64, to: u64) -> Answer {
+    if to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    s.wp(to, 0)?;
+    let Some(at) = sid_in(s, sid)? else { return fail(s, ERROR_INVALID_SID); };
+    if flags & SKIP_TOKEN_GROUPS == 0 {
+        // The user is the only account.
+        if !same_sid(at, user_sid(s)) { return fail(s, ERROR_NONE_MAPPED); }
+        let o = crate::token::own(s);
+        return of_token(s, o, to);
+    }
+    let r = add(s, CONTEXT);
+    let size = sid_length(at);
+    let own = keep(size);
+    copy(own, at, size);
+    poke(r + SID, own);
+    s.wp(to, peek(r + HANDLE))?;
+    Ok(1)
+}
+pub fn AuthzFreeContext<S: Sys>(s: &S, h: u64) -> Answer { close(s, h, CONTEXT) }
+pub fn AuthzFreeHandle<S: Sys>(s: &S, h: u64) -> Answer { close(s, h, RESULTS) }
+
+/// Whether an ACE's SID is one of the context's. `me` is what stands for PRINCIPAL_SELF, or 0.
+fn fits<S: Sys>(s: &S, c: u64, sid: u64, denies: bool, owner: u64, me: u64) -> bool {
+    let sid = if me != 0 && same_sid(sid, make_sid(s, 5, &[10])) { me } else { sid };
+    if peek(c + WHO) != 0 { return applies(s, peek(c + WHO), sid, denies); }
+    same_sid(sid, peek(c + SID)) || same_sid(sid, make_sid(s, 3, &[4])) && owner != 0 && same_sid(owner, peek(c + SID))
+}
+
+/// What the descriptors grant the context, or nothing if the first has no owner or no DACL.
+fn grants<S: Sys>(s: &S, c: u64, sd: u64, more: u64, count: u64, me: u64) -> Result<Option<u64>, Fault> {
+    if sd == 0 { return Ok(None); }
+    let Some(first) = parts_of(s, sd)? else { return Ok(None); };
+    // SE_DACL_PRESENT 4.
+    if first.owner == 0 || first.control & 4 == 0 { return Ok(None); }
+    if first.dacl == 0 { return Ok(Some(EVERYTHING)); }
+    let (mut allowed, mut denied) = (0u64, 0u64);
+    let mut limited = false;
+    let mut n = 0u64;
+    while n <= count {
+        let dacl = if n == 0 { first.dacl } else {
+            let at = s.rp(more + (n - 1) * s.word(more))?;
+            match if at == 0 { None } else { parts_of(s, at)? } { Some(p) => p.dacl, None => 0 }
+        };
+        n += 1;
+        if dacl == 0 { continue; }
+        let (many, size) = (peek16(dacl + 4), peek16(dacl + 2));
+        let (mut i, mut off) = (0u64, 8u64);
+        while i < many && off + 8 <= size {
+            let e = dacl + off;
+            // Not those that are only for what is inside, INHERIT_ONLY_ACE 8.
+            if peek8(e + 1) & 8 == 0 && peek8(e) <= 1 {
+                let denies = peek8(e) == 1;
+                if same_sid(e + 8, make_sid(s, 3, &[4])) { limited = true; }
+                if fits(s, c, e + 8, denies, first.owner, me) { if denies { denied |= peek32(e + 4) & !allowed; } else { allowed |= peek32(e + 4) & !denied; } }
+            }
+            if peek16(e + 2) == 0 { break; }
+            off += peek16(e + 2);
+            i += 1;
+        }
+    }
+    if !limited && fits(s, c, first.owner, false, first.owner, 0) { allowed |= OWNERS; }
+    Ok(Some(allowed))
+}
+
+/// Writes an answer: AUTHZ_ACCESS_REPLY is how many, and where the masks, the audits and the errors go.
+fn reply<S: Sys>(s: &S, request: u64, to: u64, allowed: u64) -> Answer {
+    let want = s.r32(request)?;
+    let result = if want & MAXIMUM_ALLOWED != 0 { let more = want & !MAXIMUM_ALLOWED; if more & !allowed == 0 { allowed } else { 0 } }
+        else if want & !allowed == 0 { want } else { 0 };
+    let error = if result != 0 { 0 } else if want & ACCESS_SYSTEM_SECURITY != 0 { ERROR_PRIVILEGE_NOT_HELD } else { ERROR_ACCESS_DENIED };
+    let (masks, audits, errors) = (s.rp(s.part(to, 8, 4))?, s.rp(s.part(to, 16, 8))?, s.rp(s.part(to, 24, 12))?);
+    let count = s.r32(to)?;
+    if count == 0 || masks == 0 || errors == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let mut i = 0u64;
+    while i < count {
+        s.w32(masks + 4 * i, result)?;
+        if audits != 0 { s.w32(audits + 4 * i, 0)?; }
+        s.w32(errors + 4 * i, error)?;
+        i += 1;
+    }
+    Ok(1)
+}
+pub fn AuthzAccessCheck<S: Sys>(s: &S, _flags: u64, context: u64, request: u64, _audit: u64, sd: u64, more: u64, count: u64, to: u64, results: u64) -> Answer {
+    if results != 0 { s.wp(results, 0)?; }
+    let c = find(s, context, CONTEXT);
+    if c == 0 || request == 0 || to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let at = s.rp(s.part(request, 8, 4))?;
+    let me = if at == 0 { 0 } else { match sid_in(s, at)? { Some(x) => x, None => return fail(s, ERROR_INVALID_SID) } };
+    let Some(allowed) = grants(s, c, sd, more, if more == 0 { 0 } else { count & 0xFFFFFFFF }, me)? else { return fail(s, ERROR_BAD_PARAMETER); };
+    let r = reply(s, request, to, allowed)?;
+    if r != 0 && results != 0 {
+        let k = add(s, RESULTS);
+        poke(k + GRANTED, allowed);
+        s.wp(results, peek(k + HANDLE))?;
+    }
+    Ok(r)
+}
+pub fn AuthzCachedAccessCheck<S: Sys>(s: &S, _flags: u64, results: u64, request: u64, _audit: u64, to: u64) -> Answer {
+    let r = find(s, results, RESULTS);
+    if r == 0 || request == 0 || to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    reply(s, request, to, peek(r + GRANTED))
+}

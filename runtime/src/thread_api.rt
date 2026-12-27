@@ -347,6 +347,21 @@ pub fn NtSuspendThread<S: Sys>(s: &S, h: u64, before: u64) -> Answer {
 pub fn NtResumeThread<S: Sys>(s: &S, h: u64, before: u64) -> Answer {
     match object::get(s, h, THREAD_OBJECT) { Ok(o) => { let n = threads::resume(s, o); s.want32(before, n)?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }
+/// NtSuspendProcess. Partial: one that was started suspended and hasn't begun is suspended once, however often it is asked.
+pub fn NtSuspendProcess<S: Sys>(s: &S, h: u64) -> Answer { stop_process(s, h, true) }
+/// NtResumeProcess: one that was started suspended begins.
+pub fn NtResumeProcess<S: Sys>(s: &S, h: u64) -> Answer { stop_process(s, h, false) }
+fn stop_process<S: Sys>(s: &S, h: u64, on: bool) -> Answer {
+    let p = match crate::door::process(s, h) { Ok(p) => p, Err(e) => return Ok(e) };
+    if p == 0 { threads::suspend_all(s, on); return Ok(SUCCESS); }
+    if crate::peers::over(s, p) { return Ok(PROCESS_IS_TERMINATING); }
+    let first = peek(p + crate::child::MAIN_THREAD);
+    if first != 0 && peek(first + crate::child::GO) != 0 {
+        if !on { crate::child::resume(s, first); }
+        return Ok(SUCCESS);
+    }
+    Ok(match crate::door::stop(s, p, on) { Ok(()) => SUCCESS, Err(e) => e })
+}
 /// NtOpenThread: by the thread's number in a CLIENT_ID, and its process's if that is given.
 pub fn NtOpenThread<S: Sys>(s: &S, out: u64, _access: u64, _attributes: u64, client: u64) -> Answer {
     s.span(out, 8, WRITE)?;

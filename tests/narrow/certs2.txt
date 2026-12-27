@@ -1,5 +1,5 @@
 made: 1 1
-crl: 1 entries, 2 extensions, version 1, encoding 10001, serial 1001, one 1 1, two 1 0, revoked 1 0, time 0 -1 1
+crl: 1 entries, 2 extensions, version 1, encoding 1, serial 1001, one 1 1, two 1 0, revoked 1 0, time 0 -1 1
   added 1, again 0 80092005, by root 1, by one 0, from store 1 0, issuer's flags 1 4, subject's 1 0, hash 1 20, as bytes 1 and back 1 kind 2, now 2, deleted 1
 store: property 1 12, saved 1, opened 1, rooted, crl 1, pkcs7 1 1 1
 system: 1 1, kept 2, listed 2, places 1, removed 1 2, my is Personal

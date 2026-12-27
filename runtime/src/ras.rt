@@ -1,0 +1,32 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! rasapi32.dll: lists of dial-up and VPN connections, entries and devices, all of them empty. Programs that watch the network ask for
+//! them.
+
+use crate::effects::*;
+
+const ERROR_INVALID_HANDLE: u64 = 6;
+const ERROR_INVALID_PARAMETER: u64 = 87;
+/// The structure's size isn't one that there is.
+const ERROR_INVALID_SIZE: u64 = 632;
+
+/// An empty list: nothing is needed for it, and it has nothing.
+fn none<S: Sys>(s: &S, list: u64, size: u64, count: u64) -> Answer {
+    if size == 0 || count == 0 { return Ok(ERROR_INVALID_PARAMETER); }
+    if list != 0 && s.r32(size)? >= 4 && s.r32(list)? == 0 { return Ok(ERROR_INVALID_SIZE); }
+    s.w32(size, 0)?;
+    s.w32(count, 0)?;
+    Ok(0)
+}
+pub fn RasEnumConnectionsA<S: Sys>(s: &S, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+pub fn RasEnumConnectionsW<S: Sys>(s: &S, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+pub fn RasEnumEntriesA<S: Sys>(s: &S, _none: u64, _book: u64, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+pub fn RasEnumEntriesW<S: Sys>(s: &S, _none: u64, _book: u64, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+pub fn RasEnumDevicesA<S: Sys>(s: &S, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+pub fn RasEnumDevicesW<S: Sys>(s: &S, list: u64, size: u64, count: u64) -> Answer { none(s, list, size, count) }
+/// No handle is one of a connection.
+pub fn RasGetConnectStatusA<S: Sys>(_s: &S, _h: u64, _to: u64) -> Answer { Ok(ERROR_INVALID_HANDLE) }
+pub fn RasGetConnectStatusW<S: Sys>(_s: &S, _h: u64, _to: u64) -> Answer { Ok(ERROR_INVALID_HANDLE) }
+pub fn RasHangUpA<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(ERROR_INVALID_HANDLE) }
+pub fn RasHangUpW<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(ERROR_INVALID_HANDLE) }

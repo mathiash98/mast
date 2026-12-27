@@ -238,6 +238,8 @@ pub const BREAK: u64 = 21;
 const FORGET: u64 = 22;
 /// Its modules, or with 1 its threads' numbers, with 2 how many handles it has, or with 3 the handles that a new process inherits.
 const LIST: u64 = 23;
+/// All its threads stop with 1, or go on with 0.
+const STOP: u64 = 24;
 const REQUEST: u64 = 72;
 pub const ANSWER: u64 = 48;
 /// The most that one request or answer has: longer memory goes in parts.
@@ -472,6 +474,7 @@ fn answer<S: Sys>(s: &S, q: u64, extra: u64, fd: u64, b: &mut Buffer<S>) -> Resu
                 i += 1;
             }
         },
+        STOP => crate::threads::suspend_all(s, one != 0),
         FORGET => if one == 0 { s.forget_code(0, vm::HIGHEST); } else if two != 0 { s.forget_code(one, two); },
         _ => return Err(NOT_SUPPORTED),
     }
@@ -557,6 +560,8 @@ pub fn inheritable<S: Sys>(s: &S, p: u64) -> Result<(u64, u64), u64> { let a = a
 /// FlushInstructionCache on another process.
 pub fn forget<S: Sys>(s: &S, p: u64, at: u64, size: u64) { let _ = ask_with(s, p, FORGET, [at, size, 0, 0, 0], 0, 0); }
 
+/// Stops all threads of another process, or lets them go on.
+pub fn stop<S: Sys>(s: &S, p: u64, on: bool) -> Result<(), u64> { ask_with(s, p, STOP, [if on { 1 } else { 0 }, 0, 0, 0, 0], 0, 0).map(|_| ()) }
 /// The object of another process that a handle names, 0 for this one's.
 pub fn process<S: Sys>(s: &S, handle: u64) -> Result<u64, u64> {
     let o = object::get(s, handle, PROCESS_OBJECT)?;

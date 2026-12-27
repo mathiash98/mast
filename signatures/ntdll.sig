@@ -79,6 +79,7 @@ RtlInitString               void(ptr,str) implemented
 RtlFreeUnicodeString        void(ptr) implemented
 RtlFreeAnsiString           void(ptr) implemented
 RtlNtStatusToDosError       u32(u32) partial
+RtlNtStatusToDosErrorNoTeb  u32(u32) partial -
 RtlAnsiStringToUnicodeString status(ptr,ptr,u32) implemented
 RtlUnicodeStringToAnsiString status(ptr,ptr,u32) implemented
 RtlTimeToSecondsSince1970   u32(ptr,ptr) implemented
@@ -217,6 +218,8 @@ NtWaitForAlertByThreadId    status(ptr,ptr) implemented -
 NtCreateThreadEx            status(ptr,u32,ptr,handle,ptr,ptr,u32,u64,u64,u64,ptr) partial -
 NtSuspendThread             status(handle,ptr) implemented -
 NtResumeThread              status(handle,ptr) implemented -
+NtSuspendProcess            status(handle) partial -
+NtResumeProcess             status(handle) implemented -
 NtOpenThread                status(ptr,u32,ptr,ptr) partial -
 RtlCreateUserThread         status(handle,ptr,bool,u32,u64,u64,ptr,ptr,ptr,ptr) implemented -
 RtlExitUserThread           void(u32) implemented -

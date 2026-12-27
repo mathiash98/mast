@@ -57,6 +57,8 @@ pub fn RtlNtStatusToDosError<S: Sys>(s: &S, status: u64) -> Answer {
     poke32(s.t(TEB) + 0x1250, status);
     Ok(win32(status))
 }
+/// The same, and the thread's last status stays as it is.
+pub fn RtlNtStatusToDosErrorNoTeb<S: Sys>(_s: &S, status: u64) -> Answer { Ok(win32(status)) }
 pub fn RtlAnsiStringToUnicodeString<S: Sys>(s: &S, to: u64, from: u64, make: u64) -> Answer {
     let size = s.r16(from)?;
     let (w, _) = text::widen(s, text::ANSI, if size == 0 { 0 } else { s.span(s.r64(from + 8)?, size, READ)? }, size);

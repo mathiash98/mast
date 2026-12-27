@@ -355,6 +355,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `NtRemoveIoCompletion` | ntdll.dll, ntdll.dll | implemented | `runtime/src/port.rt` | no page of its own | – | Waits | Waits |
 | `NtRemoveIoCompletionEx` | ntdll.dll, ntdll.dll | implemented | `runtime/src/port.rt` | no page of its own | – | Waits | Waits |
 | `NtResetEvent` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | no page of its own | – | Waits | Waits |
+| `NtResumeProcess` | ntdll.dll, ntdll.dll | implemented | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
 | `NtResumeThread` | ntdll.dll, ntdll.dll | implemented | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
 | `NtRollbackTransaction` | ntdll.dll, ntdll.dll | partial | `runtime/src/nt_more.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ntrollbacktransaction) | – | Waits | Waits |
 | `NtSetContextThread` | ntdll.dll, ntdll.dll | implemented | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
@@ -369,6 +370,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `NtSetValueKey` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ntsetvaluekey) | – | Waits | Waits |
 | `NtShutdownSystem` | ntdll.dll, ntdll.dll | stub | `runtime/src/loader_lock.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/ntdef/nf-ntdef-ntshutdownsystem) | – | Waits | Waits |
 | `NtSignalAndWaitForSingleObject` | ntdll.dll, ntdll.dll | implemented | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
+| `NtSuspendProcess` | ntdll.dll, ntdll.dll | partial | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
 | `NtSuspendThread` | ntdll.dll, ntdll.dll | implemented | `runtime/src/thread_api.rt` | no page of its own | – | Waits | Waits |
 | `NtTerminateProcess` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-ntterminateprocess) | – | Waits | Waits |
 | `NtTerminateThread` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | no page of its own | – | Waits | Waits |

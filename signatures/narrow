@@ -2314,3 +2314,18 @@ SQLAllocConnect i16(handle,out:handle)
 SQLAllocStmt i16(handle,out:handle)
 SQLAllocHandle i16(i16,handle,out:handle)
 size SQLBindCol SQLFetchScroll SQLGetData SQLBindParameter
+
+# The structures' own layouts are read by the program's width.
+dll authz.dll
+# The LUID is given by value.
+AuthzInitializeContextFromToken bool(u32,handle,ptr,ptr,two,ptr,ptr)
+AuthzInitializeContextFromSid bool(u32,ptr,ptr,ptr,two,ptr,ptr)
+AuthzInitializeResourceManager = shared
+AuthzInitializeContextFromToken = shared
+AuthzInitializeContextFromSid = shared
+AuthzAccessCheck = shared
+AuthzCachedAccessCheck = shared
+
+dll dxva2.dll
+GetPhysicalMonitorsFromHMONITOR = shared
+DestroyPhysicalMonitors = shared

@@ -1,0 +1,50 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! dxva2.dll's functions for a monitor's own settings. Each monitor is one physical one, and none can be asked anything: macOS gives no way
+//! to a display's own controls, as with a display on Windows that has no DDC/CI. ffmpeg's plugin of Qt imports them.
+
+use crate::effects::*;
+use crate::k_base::fail;
+use crate::small::is_monitor;
+
+const ERROR_INVALID_PARAMETER: u64 = 87;
+const ERROR_ARRAY_TOO_SMALL: u64 = 122;
+/// ERROR_GRAPHICS_INVALID_PHYSICAL_MONITOR_HANDLE, and that the monitor doesn't do this, ERROR_GRAPHICS_I2C_NOT_SUPPORTED.
+const NO_MONITOR: u64 = 0xC026258C;
+const NOT_SUPPORTED: u64 = 0xC0262580;
+/// The handle of the one physical monitor that each has: there is nothing to tell them apart for.
+const THE_ONE: u64 = 0x10;
+
+pub fn GetNumberOfPhysicalMonitorsFromHMONITOR<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
+    if to == 0 || !is_monitor(s, h)? { return fail(s, ERROR_INVALID_PARAMETER); }
+    s.w32(to, 1)?;
+    Ok(1)
+}
+/// PHYSICAL_MONITOR: the handle and 128 characters.
+pub fn GetPhysicalMonitorsFromHMONITOR<S: Sys>(s: &S, h: u64, room: u64, to: u64) -> Answer {
+    if to == 0 || !is_monitor(s, h)? { return fail(s, ERROR_INVALID_PARAMETER); }
+    if room & 0xFFFFFFFF == 0 { return fail(s, ERROR_ARRAY_TOO_SMALL); }
+    let word = s.word(to);
+    s.clear(to, word + 256)?;
+    s.wp(to, THE_ONE)?;
+    let name = b"Generic PnP Monitor";
+    let mut i = 0u64;
+    while i < name.len() as u64 { s.w16(to + word + 2 * i, name[i as usize] as u64)?; i += 1; }
+    Ok(1)
+}
+pub fn DestroyPhysicalMonitor<S: Sys>(s: &S, h: u64) -> Answer { if h == THE_ONE { Ok(1) } else { fail(s, NO_MONITOR) } }
+pub fn DestroyPhysicalMonitors<S: Sys>(s: &S, count: u64, list: u64) -> Answer {
+    if count & 0xFFFFFFFF == 0 || list == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
+    let mut i = 0u64;
+    while i < count & 0xFFFFFFFF { if s.rp(list + i * (s.word(list) + 256))? != THE_ONE { return fail(s, NO_MONITOR); } i += 1; }
+    Ok(1)
+}
+fn none<S: Sys>(s: &S, h: u64) -> Answer { fail(s, if h == THE_ONE { NOT_SUPPORTED } else { NO_MONITOR }) }
+pub fn GetTimingReport<S: Sys>(s: &S, h: u64, _to: u64) -> Answer { none(s, h) }
+pub fn GetCapabilitiesStringLength<S: Sys>(s: &S, h: u64, _to: u64) -> Answer { none(s, h) }
+pub fn GetVCPFeatureAndVCPFeatureReply<S: Sys>(s: &S, h: u64, _code: u64, _kind: u64, _now: u64, _most: u64) -> Answer { none(s, h) }
+pub fn SetVCPFeature<S: Sys>(s: &S, h: u64, _code: u64, _value: u64) -> Answer { none(s, h) }
+pub fn GetMonitorCapabilities<S: Sys>(s: &S, h: u64, _capabilities: u64, _colors: u64) -> Answer { none(s, h) }
+pub fn GetMonitorBrightness<S: Sys>(s: &S, h: u64, _least: u64, _now: u64, _most: u64) -> Answer { none(s, h) }
+pub fn SetMonitorBrightness<S: Sys>(s: &S, h: u64, _value: u64) -> Answer { none(s, h) }

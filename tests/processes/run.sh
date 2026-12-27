@@ -61,6 +61,14 @@ if [ $# = 0 ]; then
     # Messages before there is any window.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/first.c -o "$out/first-$c.exe"
     (cd "$out" && "$mast" run "first-$c.exe") || failed=$((failed + 1))
+    # A process that is stopped as a whole, and goes on.
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/still.c -o "$out/still-$c.exe" -lntdll
+    (cd "$out" && "$mast" run "still-$c.exe") || failed=$((failed + 1))
+    # What a token and a SID may do by a descriptor, and small libraries: dial-up, monitors, roots, the control set.
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/system/authz.c -o "$out/authz-$c.exe" -lauthz -ladvapi32
+    (cd "$out" && "$mast" run "authz-$c.exe") || failed=$((failed + 1))
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/system/little.c -o "$out/little-$c.exe" -lcrypt32 -ladvapi32
+    (cd "$out" && "$mast" run "little-$c.exe") || failed=$((failed + 1))
     # Databases, of which there are none.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/odbc.c -o "$out/odbc-$c.exe" -lodbc32
     (cd "$out" && "$mast" run "odbc-$c.exe") || failed=$((failed + 1))

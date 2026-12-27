@@ -222,7 +222,8 @@ pub fn make<S: Sys>(s: &S, kind: u64, from: u64, n: u64, store: u64) -> Option<u
     let w = m.word;
     let x = PLACE;
     m.room(PLACE + if kind == CRL { 5 * w } else { 8 * w });
-    m.number(x, 0x10001);
+    // X509_ASN_ENCODING, and for a list of trust that it is a signed message too.
+    m.number(x, if kind == CRL { 1 } else { 0x10001 });
     let start = m.b.size;
     // What is signed may be followed by something else, which isn't a part of it.
     let (_, _, _, end) = tlv(from, from + n)?;

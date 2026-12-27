@@ -82,6 +82,7 @@ pub fn rtl_RtlInitString(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread
 pub fn rtl_RtlFreeUnicodeString(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlFreeUnicodeString(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlFreeAnsiString(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlFreeAnsiString(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlNtStatusToDosError(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlNtStatusToDosError(&s, a0); finish(&s, m, r) }
+pub fn rtl_RtlNtStatusToDosErrorNoTeb(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlNtStatusToDosErrorNoTeb(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlAnsiStringToUnicodeString(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlAnsiStringToUnicodeString(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn rtl_RtlUnicodeStringToAnsiString(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlUnicodeStringToAnsiString(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn rtl_RtlTimeToSecondsSince1970(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlTimeToSecondsSince1970(&s, a0, a1); finish(&s, m, r) }
@@ -201,6 +202,8 @@ pub fn thread_api_NtWaitForAlertByThreadId(t: u64, a0: u64, a1: u64) -> u64 { le
 pub fn thread_api_NtCreateThreadEx(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtCreateThreadEx(&s, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10); finish(&s, m, r) }
 pub fn thread_api_NtSuspendThread(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtSuspendThread(&s, a0, a1); finish(&s, m, r) }
 pub fn thread_api_NtResumeThread(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtResumeThread(&s, a0, a1); finish(&s, m, r) }
+pub fn thread_api_NtSuspendProcess(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtSuspendProcess(&s, a0); finish(&s, m, r) }
+pub fn thread_api_NtResumeProcess(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtResumeProcess(&s, a0); finish(&s, m, r) }
 pub fn thread_api_NtOpenThread(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::NtOpenThread(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn thread_api_RtlCreateUserThread(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::RtlCreateUserThread(&s, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9); finish(&s, m, r) }
 pub fn thread_api_RtlExitUserThread(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::thread_api::RtlExitUserThread(&s, a0); finish(&s, m, r) }
@@ -3564,6 +3567,14 @@ pub fn advpack_TranslateInfStringExW(t: u64, a0: u64, a1: u64, a2: u64, a3: u64,
 pub fn advpack_RegisterOCX(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::advpack::RegisterOCX(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn advpack_RegisterOCXW(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::advpack::RegisterOCXW(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn filetools_AttribStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::filetools::AttribStart(&s, a0); finish(&s, m, r) }
+pub fn authz_AuthzInitializeResourceManager(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzInitializeResourceManager(&s, a0, a1, a2, a3, a4, a5); finish(&s, m, r) }
+pub fn authz_AuthzFreeResourceManager(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzFreeResourceManager(&s, a0); finish(&s, m, r) }
+pub fn authz_AuthzInitializeContextFromToken(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzInitializeContextFromToken(&s, a0, a1, a2, a3, a4, a5, a6); finish(&s, m, r) }
+pub fn authz_AuthzInitializeContextFromSid(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzInitializeContextFromSid(&s, a0, a1, a2, a3, a4, a5, a6); finish(&s, m, r) }
+pub fn authz_AuthzFreeContext(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzFreeContext(&s, a0); finish(&s, m, r) }
+pub fn authz_AuthzAccessCheck(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzAccessCheck(&s, a0, a1, a2, a3, a4, a5, a6, a7, a8); finish(&s, m, r) }
+pub fn authz_AuthzCachedAccessCheck(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzCachedAccessCheck(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
+pub fn authz_AuthzFreeHandle(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::authz::AuthzFreeHandle(&s, a0); finish(&s, m, r) }
 pub fn avrt_AvSetMmThreadCharacteristicsW(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::avrt::AvSetMmThreadCharacteristicsW(&s, a0, a1); finish(&s, m, r) }
 pub fn avrt_AvSetMmThreadCharacteristicsA(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::avrt::AvSetMmThreadCharacteristicsA(&s, a0, a1); finish(&s, m, r) }
 pub fn avrt_AvSetMmMaxThreadCharacteristicsW(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::avrt::AvSetMmMaxThreadCharacteristicsW(&s, a0, a1, a2); finish(&s, m, r) }
@@ -4167,6 +4178,17 @@ pub fn theme_DwmUpdateThumbnailProperties(t: u64, a0: u64, a1: u64) -> u64 { let
 pub fn tools_DxdiagStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::tools::DxdiagStart(&s, a0); finish(&s, m, r) }
 pub fn mfdevice_DXVA2CreateDirect3DDeviceManager9(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::mfdevice::DXVA2CreateDirect3DDeviceManager9(&s, a0, a1); finish(&s, m, r) }
 pub fn mfdevice_DXVA2CreateVideoService(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::mfdevice::DXVA2CreateVideoService(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn physical_GetNumberOfPhysicalMonitorsFromHMONITOR(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetNumberOfPhysicalMonitorsFromHMONITOR(&s, a0, a1); finish(&s, m, r) }
+pub fn physical_GetPhysicalMonitorsFromHMONITOR(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetPhysicalMonitorsFromHMONITOR(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn physical_DestroyPhysicalMonitor(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::DestroyPhysicalMonitor(&s, a0); finish(&s, m, r) }
+pub fn physical_DestroyPhysicalMonitors(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::DestroyPhysicalMonitors(&s, a0, a1); finish(&s, m, r) }
+pub fn physical_GetTimingReport(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetTimingReport(&s, a0, a1); finish(&s, m, r) }
+pub fn physical_GetCapabilitiesStringLength(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetCapabilitiesStringLength(&s, a0, a1); finish(&s, m, r) }
+pub fn physical_GetVCPFeatureAndVCPFeatureReply(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetVCPFeatureAndVCPFeatureReply(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
+pub fn physical_SetVCPFeature(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::SetVCPFeature(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn physical_GetMonitorCapabilities(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetMonitorCapabilities(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn physical_GetMonitorBrightness(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::GetMonitorBrightness(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn physical_SetMonitorBrightness(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::physical::SetMonitorBrightness(&s, a0, a1); finish(&s, m, r) }
 pub fn mfdevice_MastDxva_ResetDevice(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::mfdevice::MastDxva_ResetDevice(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn mfdevice_MastDxva_OpenDeviceHandle(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::mfdevice::MastDxva_OpenDeviceHandle(&s, a0, a1); finish(&s, m, r) }
 pub fn mfdevice_MastDxva_CloseDeviceHandle(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::mfdevice::MastDxva_CloseDeviceHandle(&s, a0, a1); finish(&s, m, r) }
@@ -6440,6 +6462,16 @@ pub fn propsys_MastStore_GetNameCount(t: u64, a0: u64, a1: u64) -> u64 { let s =
 pub fn propsys_MastStore_GetNameAt(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::propsys::MastStore_GetNameAt(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn propsys_MastStore_Read(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::propsys::MastStore_Read(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn propsys_MastStore_Write(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::propsys::MastStore_Write(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn ras_RasEnumConnectionsA(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumConnectionsA(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn ras_RasEnumConnectionsW(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumConnectionsW(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn ras_RasEnumEntriesA(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumEntriesA(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
+pub fn ras_RasEnumEntriesW(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumEntriesW(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
+pub fn ras_RasEnumDevicesA(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumDevicesA(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn ras_RasEnumDevicesW(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasEnumDevicesW(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn ras_RasGetConnectStatusA(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasGetConnectStatusA(&s, a0, a1); finish(&s, m, r) }
+pub fn ras_RasGetConnectStatusW(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasGetConnectStatusW(&s, a0, a1); finish(&s, m, r) }
+pub fn ras_RasHangUpA(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasHangUpA(&s, a0); finish(&s, m, r) }
+pub fn ras_RasHangUpW(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::ras::RasHangUpW(&s, a0); finish(&s, m, r) }
 pub fn regtools_RegStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::regtools::RegStart(&s, a0); finish(&s, m, r) }
 pub fn regtools_RegeditStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::regtools::RegeditStart(&s, a0); finish(&s, m, r) }
 pub fn tools_RegsvrStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::tools::RegsvrStart(&s, a0); finish(&s, m, r) }

@@ -221,6 +221,9 @@ pub fn usages<'a, S: Sys>(s: &'a S, b: u64, flags: u64) -> Option<Buffer<'a, S>>
 pub fn CertGetEnhancedKeyUsage<S: Sys>(s: &S, c: u64, flags: u64, to: u64, size: u64) -> Answer {
     let Some(b) = block_of(s, c) else { return fail(s, BAD_PARAMETER); };
     let list = usages(s, b, flags);
+    // Who asks for the extension alone (2) or the property alone (4) gets a failure if there is none: Python's ssl module takes a root
+    // certificate for good for all by that, and for good for nothing by an empty list.
+    if list.is_none() && flags & 6 != 0 { return fail(s, NOT_FOUND); }
     let mut m = Image::new(s);
     let w = m.word;
     m.room(2 * w);
