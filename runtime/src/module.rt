@@ -620,8 +620,10 @@ fn ordered<S: Sys>(s: &S, wanted: Wide, from: Wide, asker: u64, order: Order) ->
             let exe = full_path(nth(s, 0));
             let mut at: Option<Wide> = None;
             if !of_system { let whole = path::full(s, wanted); if fits(s, whole, &mut wrong) { at = Some(whole); } } else {
+                // A mod's DLL beside the program loads the one that it stands before by its whole path, and mustn't get itself.
+                let near = last == 0 || order == Order::Native;
                 for folder in [from, exe.first(exe.after_last(92))].iter() {
-                    if at == None && folder.count != 0 && fits(s, join(s, *folder, name), &mut wrong) { at = Some(join(s, *folder, name)); }
+                    if near && at == None && folder.count != 0 && fits(s, join(s, *folder, name), &mut wrong) { at = Some(join(s, *folder, name)); }
                 }
                 // What a setup put into System32 is in the container, over Mast's own.
                 let place = join(s, system, name);

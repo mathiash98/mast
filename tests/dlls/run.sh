@@ -27,7 +27,7 @@ for bits in 64 32; do
   $gcc $flags -shared "$here/near.c" "$here/near.def" -o "$at/near.dll"
   sed 's/near/apart/g; s/far\./behind./' "$here/near.def" > "$at/lib/apart.def"
   $gcc $flags -shared "$here/near.c" "$at/lib/apart.def" -o "$at/plug/apart.dll"
-  cp "$at/far.dll" "$at/plug/behind.dll"
+  cp "$at/far.dll" "$at/plug/behind.dll"; cp "$at/far.dll" "$at/version.dll"; cp "$at/far.dll" "$at/winhttp.dll"
   $gcc $flags -shared "$here/base.c" -o "$at/base.dll"
   mkdir -p "$at/current/inner"; cp "$at/base.dll" "$at/current/inner"
   $gcc $flags -shared "$here/user.c" -o "$at/user.dll" -L"$at/lib" -lbase
@@ -45,6 +45,7 @@ for bits in 64 32; do
 failing: 5 checks, 0 failed" "$(start dlls.exe failing)"
   said "a path from the program's folder" "  base goes
 beside: 5 checks, 0 failed" "$(start dlls.exe beside)"
+  said "a mod's DLL" "proxy: 2 checks, 0 failed" "$(MAST_GAME_OVERRIDE=version.dll=n,b start dlls.exe proxy)"
   said "a header that is gone" "wiped: $([ $bits = 64 ] && echo 3 || echo 2) checks, 0 failed" "$(start dlls.exe wiped)"
   said "the end of the process" "  user starts, base 1
 ending: 1 checks, 0 failed

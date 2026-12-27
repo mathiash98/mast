@@ -45,6 +45,15 @@ static void beside(void) {
     // And from the current one, if the program has none.
     CHECK(SetCurrentDirectoryA(home) && SetCurrentDirectoryA("current") && (m = LoadLibraryA("inner\\base.dll")) && FreeLibrary(m));
 }
+// A mod's version.dll beside the program, with the override that such mods ask for: it finds the system's by its whole path.
+static void proxy(void) {
+    char at[MAX_PATH];
+    HMODULE m = LoadLibraryA("version.dll");
+    CHECK(m && GetProcAddress(m, "far_f"));
+    GetSystemDirectoryA(at, MAX_PATH); strcat(at, "\\version.dll");
+    HMODULE system = LoadLibraryA(at);
+    CHECK(system && system != m && GetProcAddress(system, "GetFileVersionInfoA") && !GetProcAddress(system, "far_f"));
+}
 // A program that wipes its own header, so that nobody copies it from memory: threads still get their variables, and unwinding its tables.
 static DWORD WINAPI reads(void *p) { return *mine(); }
 static void wiped(void) {
@@ -61,7 +70,7 @@ static void wiped(void) {
 }
 // The process ends with one that needs another, which goes last.
 static void ending(void) { CHECK(LoadLibraryA("user.dll")); }
-static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "beside", beside }, { "wiped", wiped }, { "ending", ending } };
+static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "beside", beside }, { "proxy", proxy }, { "wiped", wiped }, { "ending", ending } };
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IONBF, 0);
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; i++) if (n > 1 && !strcmp(a[1], parts[i].name)) parts[i].run();
