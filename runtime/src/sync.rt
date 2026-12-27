@@ -35,9 +35,10 @@ const AWAIT_KEY: u64 = 6 << 56;
 
 /// What `wait_or_change` gives when its word changed.
 pub const CHANGED: u64 = 0xFFFF;
-/// An APC's record: its function, three arguments, and the next.
-const APC_SIZE: u64 = 48;
+/// An APC's record: its function, three arguments, the next, a fourth argument, and the timer that queued it or 0.
+const APC_SIZE: u64 = 56;
 pub const APC_NEXT: u64 = 32;
+const APC_TIMER: u64 = 48;
 
 /// How many objects one wait may have: MAXIMUM_WAIT_OBJECTS.
 pub const MOST_OBJECTS: u64 = 64;
@@ -305,9 +306,26 @@ pub fn run_apcs<S: Sys>(s: &S) -> Result<(), Fault> {
 /// Queues an APC for a thread, and wakes it if it waits.
 pub fn queue_apc<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64) { queue_apc4(s, thread, function, one, two, three, 0); }
 /// The same with a fourth argument, as the completion routines of Windows Sockets take.
-pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64) {
+pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64) { queue(s, thread, function, one, two, three, four, 0); }
+/// A timer's APC, unless the thread has one of this timer that didn't run yet: Microsoft's page on SetWaitableTimer has it so.
+pub fn queue_timer<S: Sys>(s: &S, thread: u64, timer: u64, function: u64, one: u64, two: u64, three: u64) {
+    let mut a = peek(thread + APCS);
+    while a != 0 { if peek(a + APC_TIMER) == timer { return; } a = peek(a + APC_NEXT); }
+    queue(s, thread, function, one, two, three, 0, timer);
+}
+/// Takes the APC of a timer back, if it didn't run yet.
+pub fn drop_timer<S: Sys>(_s: &S, thread: u64, timer: u64) {
+    let mut at = thread + APCS;
+    while peek(at) != 0 {
+        let a = peek(at);
+        if peek(a + APC_TIMER) == timer { poke(at, peek(a + APC_NEXT)); crate::own::give_back(a); return; }
+        at = a + APC_NEXT;
+    }
+}
+fn queue<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64, three: u64, four: u64, timer: u64) {
     let a = keep(APC_SIZE);
     poke(a + 40, four);
+    poke(a + APC_TIMER, timer);
     poke(a, function);
     poke(a + 8, one);
     poke(a + 16, two);

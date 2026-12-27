@@ -25,7 +25,8 @@ use crate::sync;
 const DUE: u64 = 96;
 /// How long after each time it is due again, or 0.
 const PERIOD: u64 = 104;
-/// The object of the thread whose APC it queues, which it holds a reference to, the function and its argument.
+/// The object of the thread whose APC it queues, which it holds a reference to until it is set again, cancelled or closed, as the APC
+/// may not have run before that; the function and its argument.
 const APC_THREAD: u64 = 112;
 const APC_FUNCTION: u64 = 120;
 const APC_ARGUMENT: u64 = 128;
@@ -43,11 +44,19 @@ pub fn create<S: Sys>(s: &S, name: Wide, manual: bool) -> Result<(u64, bool), u6
     Ok((h, old))
 }
 
-fn drop_apc<S: Sys>(s: &S, o: u64) {
-    if peek(o + APC_THREAD) != 0 {
-        s.set_p(TIMERS_APCS, s.p(TIMERS_APCS) - 1);
-        object::release(s, peek(o + APC_THREAD));
-    }
+/// The timer isn't due any more. TIMERS_APCS counts those that are and have an APC.
+fn stop<S: Sys>(s: &S, o: u64) {
+    if peek(o + DUE) != 0 && peek(o + APC_THREAD) != 0 { s.set_p(TIMERS_APCS, s.p(TIMERS_APCS) - 1); }
+    poke(o + DUE, 0);
+}
+/// Stops a timer; its state stays. `TIMERS_DUE` may then be too soon, which costs one look at them all. An APC of it that didn't run
+/// yet never does, as Microsoft's page on CancelWaitableTimer has it: what it points to may be gone.
+pub fn cancel<S: Sys>(s: &S, o: u64) {
+    stop(s, o);
+    let thread = peek(o + APC_THREAD);
+    if thread == 0 { return; }
+    if crate::threads::records_of(thread) != 0 { sync::drop_timer(s, crate::threads::records_of(thread), o); }
+    object::release(s, thread);
     poke(o + APC_THREAD, 0);
     poke(o + APC_FUNCTION, 0);
 }
@@ -55,7 +64,7 @@ fn drop_apc<S: Sys>(s: &S, o: u64) {
 /// Sets a timer due in `units`, and again each `period` after if that isn't 0. The timer isn't signalled until then.
 /// With a function, it queues an APC for the calling thread each time it is due.
 pub fn set<S: Sys>(s: &S, o: u64, units: u64, period: u64, function: u64, argument: u64) {
-    drop_apc(s, o);
+    cancel(s, o);
     poke(o + SIGNAL, 0);
     poke(o + DUE, s.ticks().wrapping_add(units) | 1);
     poke(o + PERIOD, period);
@@ -70,12 +79,6 @@ pub fn set<S: Sys>(s: &S, o: u64, units: u64, period: u64, function: u64, argume
     }
     // Threads that wait for it look again, and sleep no longer than until it is due.
     sync::look_again(s, o);
-}
-
-/// Stops a timer; its state stays. `TIMERS_DUE` may then be too soon, which costs one look at them all.
-pub fn cancel<S: Sys>(s: &S, o: u64) {
-    poke(o + DUE, 0);
-    drop_apc(s, o);
 }
 
 /// Fires the timers that are due: each is signalled, queues its APC, and is set again if it has a period.
@@ -94,11 +97,11 @@ pub fn fire<S: Sys>(s: &S) {
             if thread != 0 && crate::threads::records_of(thread) != 0 {
                 // The arguments of the function: its own, and when the timer fired, as a FILETIME.
                 let time = s.now();
-                sync::queue_apc(s, crate::threads::records_of(thread), peek(o + APC_FUNCTION), peek(o + APC_ARGUMENT), time & 0xFFFFFFFF, time >> 32);
+                sync::queue_timer(s, crate::threads::records_of(thread), o, peek(o + APC_FUNCTION), peek(o + APC_ARGUMENT), time & 0xFFFFFFFF, time >> 32);
             }
             let period = peek(o + PERIOD);
             if period == 0 {
-                cancel(s, o);
+                stop(s, o);
             } else {
                 let next = due + period;
                 poke(o + DUE, if next > now { next } else { now + period } | 1);
@@ -135,7 +138,7 @@ pub fn soonest<S: Sys>(s: &S, list: u64, count: u64, alertable: bool) -> u64 {
 
 /// The last reference to a timer went.
 pub fn closed<S: Sys>(s: &S, o: u64) {
-    drop_apc(s, o);
+    cancel(s, o);
     let mut at = s.t(PROCESS) + TIMERS;
     while peek(at) != 0 && peek(at) != o { at = peek(at) + NEXT; }
     if peek(at) == o { poke(at, peek(o + NEXT)); }
