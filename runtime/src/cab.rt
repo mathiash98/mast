@@ -126,7 +126,8 @@ pub fn name<S: Sys>(s: &S, c: u64, i: u64) -> Wide {
 /// Whether a name out of an archive or a package leads out of the folder that it is unpacked to: one from the root, with a
 /// drive, or with a part of dots and spaces alone, such as `..`. Windows takes `/` for a separator too, so it is one here.
 pub fn leads_out(name: Wide) -> bool {
-    let (mut dots, mut other) = (0u64, name.count == 0);
+    if name.count == 0 { return false; }
+    let (mut dots, mut other) = (0u64, false);
     let mut i = 0u64;
     while i <= name.count {
         let c = if i < name.count { name.get(i) } else { 47 };
