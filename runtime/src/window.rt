@@ -61,6 +61,8 @@ pub const UI_RAW: u64 = 34;
 pub const UI_WINDOW_STYLE: u64 = 35;
 pub const UI_LOOK: u64 = 39;
 const UI_LIMITS: u64 = 64;
+/// How many milliseconds ago somebody last used the Mac's keyboard or mouse.
+const UI_IDLE: u64 = 65;
 // AppKit's events.
 const EV_MOUSE: u64 = 1;
 const EV_KEY: u64 = 2;
@@ -482,7 +484,9 @@ const I_TRACK_TIME: u64 = 1368;
 const I_TRACK_X: u64 = 1376;
 const I_TRACK_Y: u64 = 1384;
 const I_OUTSIDE: u64 = 1392;
-const I_SIZE: u64 = 1400;
+/// When the program last sent input itself, in milliseconds.
+const I_SENT: u64 = 1400;
+const I_SIZE: u64 = 1408;
 
 pub fn gen_bump<S: Sys>(s: &S) { let sc = screen(s); poke(sc + S_GENERATION, peek(sc + S_GENERATION) + 1); }
 
@@ -3882,6 +3886,7 @@ fn key_window<S: Sys>(s: &S) -> u64 {
 /// One keyboard input: a virtual key, or with KEYEVENTF_UNICODE 4 a character as VK_PACKET; KEYEVENTF_KEYUP 2,
 /// KEYEVENTF_SCANCODE 8, KEYEVENTF_EXTENDEDKEY 1.
 fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
+    poke(input(s) + I_SENT, s.ticks() / 10000);
     let w = key_window(s);
     let i = input(s);
     let up = flags & 2 != 0;
@@ -3921,6 +3926,7 @@ fn send_key<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64) {
 /// MIDDLEUP 0x40, XDOWN 0x80, XUP 0x100, WHEEL 0x800, HWHEEL 0x1000, VIRTUALDESK 0x4000, ABSOLUTE 0x8000: 65536ths of the
 /// primary display, or of the place around all of them.
 fn send_mouse<S: Sys>(s: &S, dx: u64, dy: u64, data: u64, flags: u64) {
+    poke(input(s) + I_SENT, s.ticks() / 10000);
     let i = input(s);
     let (mut x, mut y) = (peek(i + I_CURSOR_X) as i64, peek(i + I_CURSOR_Y) as i64);
     if flags & 1 != 0 {
@@ -3997,8 +4003,16 @@ pub fn keybd_event<S: Sys>(s: &S, vk: u64, scan: u64, flags: u64, _extra: u64) -
 pub fn mouse_event<S: Sys>(s: &S, flags: u64, dx: u64, dy: u64, data: u64, _extra: u64) -> Answer { send_mouse(s, dx, dy, data, flags & 0xFFFFFFFF); Ok(0) }
 /// BlockInput: Mast can't hold back the Mac's input; it says so.
 pub fn BlockInput<S: Sys>(s: &S, _block: u64) -> Answer { crate::k_base::fail(s, 5) }
-/// GetLastInputInfo: LASTINPUTINFO's cbSize 0, dwTime 4: the tick of the last input, which Mast keeps as now.
-pub fn GetLastInputInfo<S: Sys>(s: &S, at: u64) -> Answer { s.w32(at + 4, (s.ticks() / 10000) & 0xFFFFFFFF)?; Ok(1) }
+/// GetLastInputInfo: LASTINPUTINFO's cbSize 0, dwTime 4: the tick of the last input to any program, SendInput's of this one too.
+pub fn GetLastInputInfo<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 || s.r32(at)? != 8 { return crate::k_base::fail(s, 87); }
+    let now = s.ticks() / 10000;
+    let idle = s.ui(UI_IDLE, 0, 0, 0, 0, 0, 0);
+    let last = if idle > now { 0 } else { now - idle };
+    let own = peek(input(s) + I_SENT);
+    s.w32(at + 4, if own > last { own } else { last } & 0xFFFFFFFF)?;
+    Ok(1)
+}
 
 /// PrintWindow: the window as it shows, its frame too unless PW_CLIENTONLY 1, copied into a DC once what it has
 /// to paint is painted.
