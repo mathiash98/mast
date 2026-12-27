@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // Files between processes and between handles: sharing modes, locks of ranges, and that both go with a process that is killed; what views
-// show, operations that end later, and messages of several threads.
+// show, operations that end later, and messages of several threads. With `links`, what the Mac's symbolic links are to a program.
 // What is expected is from the pages of CreateFileW, LockFile, LockFileEx, UnlockFile and _locking, and from MS-FSA.
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -712,10 +712,255 @@ static void told(const char *temp) {
     check(RemoveDirectoryA(folder), "all of it goes");
 }
 
+// The Mac's symbolic links, of which run.sh makes some in new folders A to L: `dir` leads to ..\safe, `file` to ..\safe\one.txt, `lost`
+// to nothing, `out` and `outfile` out of the drive, and `sub\again` to ..\..\safe. What is behind one must be there after all that
+// takes the folders away. What is expected is from the pages "Symbolic Link Effects on File Systems Functions", RemoveDirectory,
+// WIN32_FIND_DATA and FILE_ATTRIBUTE_TAG_INFO, and from MS-FSCC 2.1.2.4 and 2.4.
+enum { ITSELF = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, FOLDER_LINK = 0x410, FILE_LINK = 0x420 };
+static HANDLE by(const char *name, DWORD access, DWORD flags) { return CreateFileA(name, access, 7, NULL, OPEN_EXISTING, flags, NULL); }
+static int has(const char *name, const char *text) {
+    char c[64] = "";
+    DWORD n = 0;
+    HANDLE h = by(name, GENERIC_READ, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    ReadFile(h, c, 63, &n, NULL);
+    CloseHandle(h);
+    return n == strlen(text) && !memcmp(c, text, n);
+}
+static void safe(const char *after) {
+    char what[200];
+    snprintf(what, sizeof what, "what links lead to is there after %s", after);
+    check(has("safe\\one.txt", "canary") && has("safe\\deep\\two.txt", "canary") && GetFileAttributesA("safe\\one.txt") == 0x20 && GetFileAttributesA("safe") == 0x10, what);
+}
+static DWORD found(const char *name, WIN32_FIND_DATAA *d) {
+    memset(d, 0, sizeof *d);
+    HANDLE f = FindFirstFileA(name, d);
+    if (f == INVALID_HANDLE_VALUE) return INVALID_FILE_ATTRIBUTES;
+    FindClose(f);
+    return d->dwFileAttributes;
+}
+// How many entries a listing by a handle has, and whether each is told as a link exactly if `links` names it.
+static int listed(const char *folder, DWORD flags, int class, int restart, int name_at, int tag_at, const char *links, int *right) {
+    static ULONGLONG room[1024];
+    int n = 0, first = 1;
+    HANDLE h = by(folder, GENERIC_READ, FILE_FLAG_BACKUP_SEMANTICS | flags);
+    *right = h != INVALID_HANDLE_VALUE;
+    while (GetFileInformationByHandleEx(h, first ? restart : class, room, sizeof room)) {
+        first = 0;
+        for (char *e = (char *)room;; e += *(DWORD *)e) {
+            char name[64] = " ";
+            int k = *(DWORD *)(e + 60) / 2;
+            for (int i = 0; i < k && i < 60; i++) { name[i + 1] = (char)((WCHAR *)(e + name_at))[i]; name[i + 2] = ' '; name[i + 3] = 0; }
+            int link = strstr(links, name) != NULL;
+            if (((*(DWORD *)(e + 56) & 0x400) != 0) != link || (link && *(DWORD *)(e + tag_at) != IO_REPARSE_TAG_SYMLINK)) *right = 0;
+            n++;
+            if (!*(DWORD *)e) break;
+        }
+    }
+    CloseHandle(h);
+    return n;
+}
+// As remove_all of a C++ library and rmtree of Python do it: a link is taken away, and nothing goes on into it.
+static int all_gone(const char *folder) {
+    char name[MAX_PATH];
+    WIN32_FIND_DATAA d;
+    snprintf(name, sizeof name, "%s\\*", folder);
+    HANDLE f = FindFirstFileA(name, &d);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(d.cFileName, ".") || !strcmp(d.cFileName, "..")) continue;
+            snprintf(name, sizeof name, "%s\\%s", folder, d.cFileName);
+            int is_folder = d.dwFileAttributes & 0x10, link = d.dwFileAttributes & 0x400 && d.dwReserved0 == IO_REPARSE_TAG_SYMLINK;
+            if (is_folder && !link) all_gone(name); else if (is_folder) RemoveDirectoryA(name); else DeleteFileA(name);
+        } while (FindNextFileA(f, &d));
+        FindClose(f);
+    }
+    return RemoveDirectoryA(folder);
+}
+static int shell(UINT what, const char *from, const char *to) {
+    int WINAPI (*operation)(LPSHFILEOPSTRUCTA) = (void *)GetProcAddress(LoadLibraryA("shell32.dll"), "SHFileOperationA");
+    char a[MAX_PATH] = "", b[MAX_PATH] = "";
+    GetFullPathNameA(from, sizeof a - 1, a, NULL);
+    if (to) GetFullPathNameA(to, sizeof b - 1, b, NULL);
+    SHFILEOPSTRUCTA o = {.wFunc = what, .pFrom = a, .pTo = b, .fFlags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR};
+    return operation(&o);
+}
+static int reparse(const char *name, DWORD room, BYTE *to, DWORD *n) {
+    HANDLE h = by(name, 0, ITSELF);
+    SetLastError(0);
+    int r = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, to, room, n, NULL);
+    DWORD e = GetLastError();
+    CloseHandle(h);
+    SetLastError(e);
+    return r;
+}
+static const char *ends(const char *text, const char *end) { size_t a = strlen(text), b = strlen(end); return a >= b && !_stricmp(text + a - b, end) ? text : NULL; }
+
+static void links(void) {
+    WIN32_FIND_DATAA d;
+    WIN32_FILE_ATTRIBUTE_DATA x;
+    BY_HANDLE_FILE_INFORMATION i;
+    FILE_ATTRIBUTE_TAG_INFO t;
+    char path[MAX_PATH], line[2 * MAX_PATH];
+    BYTE b[512];
+    DWORD n;
+    int right;
+    HANDLE h;
+    safe("nothing");
+    // What a name is told to be: the link.
+    check(GetFileAttributesA("A\\dir") == FOLDER_LINK && GetFileAttributesA("A\\dir\\") == FOLDER_LINK, "a link to a folder has its attributes");
+    check(GetFileAttributesA("A\\file") == FILE_LINK && GetFileAttributesA("A\\lost") == FILE_LINK, "and one to a file, or to nothing");
+    check(GetFileAttributesA("A\\out") == FOLDER_LINK && GetFileAttributesA("A\\outfile") == FILE_LINK, "and those that lead out of the drive");
+    check(GetFileAttributesA("A\\sub") == 0x10 && GetFileAttributesA("A\\plain.txt") == 0x20 && GetFileAttributesA("A\\dir\\one.txt") == 0x20, "what isn't a link isn't told as one");
+    check(GetFileAttributesExA("A\\file", GetFileExInfoStandard, &x) && x.dwFileAttributes == FILE_LINK && !x.nFileSizeLow, "GetFileAttributesEx tells of the link");
+    check(found("A\\dir", &d) == FOLDER_LINK && d.dwReserved0 == IO_REPARSE_TAG_SYMLINK, "FindFirstFile has the tag");
+    check(found("A\\plain.txt", &d) == 0x20 && !d.dwReserved0 && d.nFileSizeLow == 5, "and none for a plain file");
+    check(found("A\\dir\\one.t*", &d) == 0x20 && d.nFileSizeLow == 6, "a search goes through a link in its folder");
+    int all = 0, marked = 0;
+    h = FindFirstFileA("A\\*", &d);
+    do { all++; if (d.dwFileAttributes & 0x400 && d.dwReserved0 == IO_REPARSE_TAG_SYMLINK && !d.nFileSizeLow) marked++; } while (FindNextFileA(h, &d));
+    FindClose(h);
+    check(all == 9 && marked == 5, "a listing has all links, also those that lead nowhere");
+    static const char *const names = " dir file lost out outfile ";
+    static const struct { int class, restart, name, tag; const char *what; } lists[] = {
+        {FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, 104, 64, "FileIdBothDirectoryInfo"}, {FileFullDirectoryInfo, FileFullDirectoryRestartInfo, 68, 64, "FileFullDirectoryInfo"},
+        {FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, 88, 68, "FileIdExtdDirectoryInfo"}};
+    for (int k = 0; k < 3; k++) check(listed("A", 0, lists[k].class, lists[k].restart, lists[k].name, lists[k].tag, names, &right) == 9 && right, lists[k].what);
+    check(listed("A\\dir", 0, lists[0].class, lists[0].restart, 104, 64, "", &right) > 3 && right, "a folder that was opened through a link has its files");
+    check(listed("A\\dir", FILE_FLAG_OPEN_REPARSE_POINT, lists[0].class, lists[0].restart, 104, 64, "", &right) == 0 && right, "a link itself has none");
+    // What opening goes to: the target, or the link if it is asked for.
+    check(has("A\\file", "canary") && has("A\\dir\\deep\\two.txt", "canary"), "files are read through links");
+    h = by("A\\dir", 0, FILE_FLAG_BACKUP_SEMANTICS);
+    check(GetFileInformationByHandle(h, &i) && i.dwFileAttributes == 0x10 && GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t) && t.FileAttributes == 0x10 && !t.ReparseTag, "a handle through a link is the folder's");
+    check(!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, b, sizeof b, &n, NULL) && GetLastError() == ERROR_NOT_A_REPARSE_POINT, "which is no reparse point");
+    CloseHandle(h);
+    for (int k = 0; k < 4; k++) {
+        static const char *const which[] = {"A\\dir", "A\\file", "A\\lost", "A\\out"};
+        DWORD bits = k == 0 || k == 3 ? FOLDER_LINK : FILE_LINK;
+        h = by(which[k], 0, ITSELF);
+        check(h != INVALID_HANDLE_VALUE && GetFileInformationByHandle(h, &i) && i.dwFileAttributes == bits && !i.nFileSizeLow && GetFileInformationByHandleEx(h, FileAttributeTagInfo, &t, sizeof t)
+            && t.FileAttributes == bits && t.ReparseTag == IO_REPARSE_TAG_SYMLINK && GetFileType(h) == FILE_TYPE_DISK, which[k]);
+        CloseHandle(h);
+    }
+    h = by("A\\file", GENERIC_READ | GENERIC_WRITE, ITSELF);
+    check(ReadFile(h, b, 4, &n, NULL) ? n == 0 : GetLastError() == ERROR_HANDLE_EOF, "a link itself has nothing to read");
+    check(!WriteFile(h, b, 4, &n, NULL), "and isn't written to");
+    CloseHandle(h);
+    check(by("A\\out", 0, FILE_FLAG_BACKUP_SEMANTICS) == INVALID_HANDLE_VALUE && by("A\\outfile", GENERIC_READ, 0) == INVALID_HANDLE_VALUE && by("A\\out\\far.txt", GENERIC_READ, 0) == INVALID_HANDLE_VALUE, "nothing goes out of the drive");
+    check(by("A\\lost", GENERIC_READ, 0) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "what a link leads to may be missing");
+    // Where one leads.
+    h = by("A\\dir\\one.txt", 0, 0);
+    check(GetFinalPathNameByHandleA(h, path, sizeof path, 0) && ends(path, "\\safe\\one.txt") && !strstr(path, "\\A\\"), "the final path is the target's");
+    check(GetFinalPathNameByHandleA(h, path, sizeof path, FILE_NAME_OPENED) && ends(path, "\\A\\dir\\one.txt"), "the opened one is the one that was given");
+    CloseHandle(h);
+    h = by("A\\file", 0, ITSELF);
+    check(GetFinalPathNameByHandleA(h, path, sizeof path, 0) && ends(path, "\\A\\file"), "a link itself has its own path");
+    CloseHandle(h);
+    WCHAR *text = (WCHAR *)(b + 20);
+    check(reparse("A\\dir", sizeof b, b, &n) && *(DWORD *)b == IO_REPARSE_TAG_SYMLINK && *(WORD *)(b + 4) == n - 8 && *(DWORD *)(b + 16) == 1 && *(WORD *)(b + 10) == 14
+        && !memcmp(text + *(WORD *)(b + 8) / 2, L"..\\safe", 14) && !memcmp(text + *(WORD *)(b + 12) / 2, L"..\\safe", 14), "FSCTL_GET_REPARSE_POINT tells where a link leads");
+    check(!reparse("A\\dir", 4, b, &n) && GetLastError() == ERROR_INSUFFICIENT_BUFFER, "and wants room for its head");
+    check(!reparse("A\\dir", 16, b, &n) && GetLastError() == ERROR_MORE_DATA && n == 16, "and gives what there is room for");
+    check(!reparse("A\\out", sizeof b, b, &n) && GetLastError() == ERROR_ACCESS_DENIED, "but not where the person's own files are");
+    check(!reparse("A\\sub", sizeof b, b, &n) && GetLastError() == ERROR_NOT_A_REPARSE_POINT, "a folder is no reparse point");
+    // Attributes are the link's own.
+    check(SetFileAttributesA("A\\dir", FILE_ATTRIBUTE_HIDDEN) && GetFileAttributesA("A\\dir") == (FOLDER_LINK | 2) && SetFileAttributesA("A\\file", FILE_ATTRIBUTE_READONLY), "a link is hidden by itself");
+    safe("its attributes");
+    // A linked folder is used as any other, as a library of games on another place is.
+    SetFileAttributesA("A\\dir", FILE_ATTRIBUTE_NORMAL);
+    check(CreateDirectoryA("A\\dir\\game", NULL) && CopyFileA(self, "A\\dir\\game\\run.exe", FALSE) && GetFileAttributesA("safe\\game\\run.exe") == 0x20, "a program is installed through a link");
+    PROCESS_INFORMATION p;
+    STARTUPINFOA s = {sizeof s};
+    n = 1000;
+    if (CreateProcessA("A\\dir\\game\\run.exe", (char[]){"run child attributes safe"}, NULL, NULL, FALSE, 0, NULL, "A\\dir\\game", &s, &p)) { WaitForSingleObject(p.hProcess, 20000); GetExitCodeProcess(p.hProcess, &n); CloseHandle(p.hProcess); CloseHandle(p.hThread); }
+    check(n == ERROR_FILE_NOT_FOUND, "and runs from there, in its own folder");
+    check(CopyFileA("A\\plain.txt", "A\\dir\\game\\run.exe", FALSE) && has("safe\\game\\run.exe", "plain") && MoveFileA("A\\dir\\game\\run.exe", "A\\dir\\game\\old.exe") && DeleteFileA("A\\dir\\game\\old.exe")
+        && RemoveDirectoryA("A\\dir\\game") && GetFileAttributesA("safe\\game") == INVALID_FILE_ATTRIBUTES, "and is updated and removed");
+    safe("a program behind it");
+    check(CopyFileA("A\\file", "A\\copy.txt", TRUE) && GetFileAttributesA("A\\copy.txt") == 0x20 && has("A\\copy.txt", "canary"), "a copy of a link is one of its target");
+    check(CreateHardLinkA("A\\hard.txt", "A\\file", NULL) && GetFileAttributesA("A\\hard.txt") == 0x20 && DeleteFileA("A\\hard.txt"), "and so is a hard link");
+    // Taking links away.
+    FAILS(DeleteFileA("A\\dir"), ERROR_ACCESS_DENIED, "DeleteFile doesn't take a link to a folder");
+    FAILS(RemoveDirectoryA("A\\file"), ERROR_DIRECTORY, "nor RemoveDirectory one to a file");
+    check(RemoveDirectoryA("A\\dir\\") && GetFileAttributesA("A\\dir") == INVALID_FILE_ATTRIBUTES, "RemoveDirectory takes a link away, also with a separator at its end");
+    check(DeleteFileA("A\\file") && DeleteFileA("A\\lost") && DeleteFileA("A\\outfile") && RemoveDirectoryA("A\\out") && RemoveDirectoryA("A\\sub\\again"), "and DeleteFile the others");
+    check(found("A\\*", &d) != INVALID_FILE_ATTRIBUTES && RemoveDirectoryA("A\\sub"), "the folders that they were in are empty then");
+    safe("RemoveDirectory and DeleteFile");
+    // Moving.
+    check(MoveFileA("B\\dir", "B\\moved") && GetFileAttributesA("B\\moved") == FOLDER_LINK && GetFileAttributesA("B\\dir") == INVALID_FILE_ATTRIBUTES, "a link moves itself");
+    FAILS(MoveFileA("B\\file", "safe\\one.txt"), ERROR_ALREADY_EXISTS, "and isn't the same file as its target");
+    check(CopyFileA("B\\plain.txt", "B\\new.txt", FALSE) && MoveFileExA("B\\new.txt", "B\\file", MOVEFILE_REPLACE_EXISTING) && GetFileAttributesA("B\\file") == 0x20, "a file that replaces a link leaves the target");
+    safe("moving");
+    // Handles: `own` leads to own.txt beside it.
+    FILE_DISPOSITION_INFO gone = {TRUE};
+    h = by("B\\moved", DELETE, ITSELF);
+    check(SetFileInformationByHandle(h, FileDispositionInfo, &gone, sizeof gone) && CloseHandle(h) && GetFileAttributesA("B\\moved") == INVALID_FILE_ATTRIBUTES, "a link that was opened itself goes with its handle");
+    CloseHandle(by("B\\sub\\again", DELETE, ITSELF | FILE_FLAG_DELETE_ON_CLOSE));
+    check(GetFileAttributesA("B\\sub\\again") == INVALID_FILE_ATTRIBUTES, "and with FILE_FLAG_DELETE_ON_CLOSE");
+    safe("handles of links");
+    CloseHandle(by("B\\own", DELETE, FILE_FLAG_DELETE_ON_CLOSE));
+    check(GetFileAttributesA("B\\own.txt") == INVALID_FILE_ATTRIBUTES && GetFileAttributesA("B\\own") == FILE_LINK, "without the flag for links it is the target that goes");
+    // Whole folders.
+    check(all_gone("B") && all_gone("C") && GetFileAttributesA("C") == INVALID_FILE_ATTRIBUTES, "a program takes a folder with links away");
+    safe("a program's own way");
+    check(!shell(FO_DELETE, "D", NULL) && GetFileAttributesA("D") == INVALID_FILE_ATTRIBUTES, "SHFileOperation deletes a folder with links");
+    check(!shell(FO_DELETE, "E\\dir", NULL) && GetFileAttributesA("E\\dir") == INVALID_FILE_ATTRIBUTES && GetFileAttributesA("E\\sub") == 0x10, "and a link alone");
+    safe("SHFileOperation");
+    check(!shell(FO_MOVE, "E", "E2") && GetFileAttributesA("E2\\sub\\again") == FOLDER_LINK && GetFileAttributesA("E") == INVALID_FILE_ATTRIBUTES, "links move with their folder");
+    shell(FO_COPY, "E2\\sub", "E3");
+    check(GetFileAttributesA("E3\\again") == 0x10 && has("E3\\again\\deep\\two.txt", "canary"), "a copy has the files that a link leads to");
+    check(shell(FO_COPY, "round", "E4") != 0 && has("E4\\r.txt", "round") && GetFileAttributesA("E4\\self") == INVALID_FILE_ATTRIBUTES, "and ends where a link leads back");
+    safe("copying");
+    check(!system("rd /s /q F") && GetFileAttributesA("F") == INVALID_FILE_ATTRIBUTES, "rd /s");
+    check(!system("rd /s /q G\\dir") && GetFileAttributesA("G\\dir") == INVALID_FILE_ATTRIBUTES && !system("rd G\\out"), "rd of a link");
+    safe("rd");
+    check(!system("del /s /q G\\*.txt >nul") && GetFileAttributesA("G\\plain.txt") == INVALID_FILE_ATTRIBUTES && GetFileAttributesA("G\\sub\\again") == FOLDER_LINK, "del /s");
+    safe("del /s");
+    HRESULT WINAPI (*node)(LPCSTR, DWORD) = (void *)GetProcAddress(LoadLibraryA("advpack.dll"), "DelNode");
+    GetFullPathNameA("H", sizeof path, path, NULL);
+    snprintf(line, sizeof line, "%s\\dir", path);
+    check(node(line, 0) == S_OK && GetFileAttributesA("H\\dir") == INVALID_FILE_ATTRIBUTES && node(path, 0) == S_OK && GetFileAttributesA("H") == INVALID_FILE_ATTRIBUTES, "DelNode");
+    safe("DelNode");
+    check(!system("xcopy /s /e /i /q /y round I2 >nul") && has("I2\\r.txt", "round") && GetFileAttributesA("I2\\self\\self") == INVALID_FILE_ATTRIBUTES, "xcopy ends too");
+}
+
+// On C:, whose files are the container's before the system's: links that run.sh puts there after `make`. Mast's own, of which its Mono
+// has some, are no links to a program.
+static void links_of_c(int make) {
+    WIN32_FIND_DATAA d;
+    BYTE b[512];
+    DWORD n;
+    WCHAR *text = (WCHAR *)(b + 20);
+    if (make) {
+        CreateDirectoryA("C:\\linked", NULL);
+        check(CreateDirectoryA("C:\\linked\\safe", NULL) && CopyFileA("safe\\one.txt", "C:\\linked\\safe\\one.txt", FALSE) && GetFileAttributesA("C:\\Windows\\win.ini") == 0x20, "a folder on C:");
+        return;
+    }
+    check(GetFileAttributesA("C:\\linked\\dir") == FOLDER_LINK && has("C:\\linked\\dir\\one.txt", "canary"), "a link on C:");
+    check(reparse("C:\\linked\\whole", sizeof b, b, &n) && !*(DWORD *)(b + 16) && *(WORD *)(b + 10) == 36 && !memcmp(text + *(WORD *)(b + 8) / 2, L"\\??\\C:\\linked\\safe", 36)
+        && *(WORD *)(b + 14) == 28 && !memcmp(text + *(WORD *)(b + 12) / 2, L"C:\\linked\\safe", 28), "one with a whole path in the drive says so");
+    check(GetFileAttributesA("C:\\Windows\\win.ini") == FILE_LINK && has("C:\\Windows\\win.ini", "canary"), "a link in place of a file of the system's");
+    check(DeleteFileA("C:\\Windows\\win.ini") && GetFileAttributesA("C:\\Windows\\win.ini") == INVALID_FILE_ATTRIBUTES, "and the system's doesn't show when it goes");
+    HANDLE f = FindFirstFileA("C:\\Windows\\Mono\\lib\\mono\\4.5\\*.dll", &d);
+    if (f != INVALID_HANDLE_VALUE) {
+        int plain = 1;
+        do { if (d.dwFileAttributes & 0x400 || !d.nFileSizeLow) plain = 0; } while (FindNextFileA(f, &d));
+        FindClose(f);
+        check(plain, "the links of Mast's own system files look like files");
+    }
+    check(!shell(FO_DELETE, "C:\\linked\\dir", NULL) && !system("rd /s /q C:\\linked\\whole") && has("C:\\linked\\safe\\one.txt", "canary") && all_gone("C:\\linked"), "links on C: go themselves");
+}
+
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "child")) return child(argv[2], argv[3]);
     char folder[MAX_PATH], name[MAX_PATH];
     GetModuleFileNameA(NULL, self, sizeof self);
+    if (argc > 1 && !strcmp(argv[1], "links")) {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        if (argc > 2) links_of_c(!strcmp(argv[2], "make")); else links();
+        printf("links and %d-bit processes: %d checks, %d wrong\n", (int)(8 * sizeof(void *)), checks, wrong);
+        return wrong != 0;
+    }
     GetTempPathA(sizeof folder, folder);
     snprintf(name, sizeof name, "%sfiles%lu.dat", folder, GetCurrentProcessId());
     setvbuf(stdout, NULL, _IONBF, 0);

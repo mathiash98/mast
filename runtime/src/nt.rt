@@ -167,7 +167,7 @@ pub fn file_information<S: Sys>(s: &S, o: u64, class: u64) -> Result<(u64, u64, 
     let mut b = Buffer::new(s);
     let device = peek(o + file::DEVICE) != 0;
     if device && class != 14 && class != 16 && class != 8 && (class != 9 || peek(o + file::FULL) == 0) { return Err(INVALID_PARAMETER); }
-    let stat = if device { empty_stat() } else { s.stat_open(peek(o + file::FD)).map_err(from_host)? };
+    let stat = if device { empty_stat() } else { file::facts(s, o)? };
     let attributes = file::attributes(s, peek(o + file::ROOT), &stat);
     let folder = stat.kind == FOLDER;
     let size = if folder { 0 } else { stat.size };
@@ -188,7 +188,7 @@ pub fn file_information<S: Sys>(s: &S, o: u64, class: u64) -> Result<(u64, u64, 
         16 => b.u32(mode(o)),
         17 => b.u32(0),
         34 => { b.u64(stat.created); b.u64(stat.accessed); b.u64(stat.written); b.u64(stat.changed); b.u64(allocated); b.u64(size); b.u32(attributes); b.u32(0); }
-        35 => { b.u32(attributes); b.u32(0); }
+        35 => { b.u32(attributes); b.u32(file::tag(&stat)); }
         // The one stream that every file has. A folder has none.
         22 => {
             if folder { return Err(END_OF_FILE); }
@@ -276,7 +276,8 @@ pub fn set_file_information<S: Sys>(s: &S, o: u64, class: u64, at: u64, size: u6
             needs(1)?;
             if peek(o + file::ACCESS) & file::DELETE == 0 { return Err(ACCESS_DENIED); }
             let wanted = peek8(at) & 1 != 0;
-            if wanted {
+            // A link itself goes whatever it leads to.
+            if wanted && peek(o + file::STATE) & file::IS_LINK == 0 {
                 let found = file::find(s, peek(o + file::DRIVE), peek(o + file::PATH))?;
                 if crate::module::holds(s, found.stat.id, found.stat.volume) { return Err(CANNOT_DELETE); }
                 if !found.stat.writable && !crate::file::lower_layer(s, found.root) && !(class == 64 && peek32(at) & 0x10 != 0) { return Err(CANNOT_DELETE); }
@@ -357,6 +358,8 @@ pub fn list_names<S: Sys>(s: &S, o: u64, p: u64, size: u64, class: u64, one: boo
             poke(e + 48, if stat.kind == FOLDER { 0 } else { stat.allocated });
             poke32(e + 56, file::attributes(s, found.root, &stat));
             poke32(e + 60, 2 * text.count);
+            // EaSize, which is the tag for a link; FILE_ID_EXTD_DIR_INFORMATION has that beside it.
+            if class == 2 || class == 3 || class == 37 || class == 38 { poke32(e + 64, file::tag(&stat)); } else if class == 60 { poke32(e + 68, file::tag(&stat)); }
             if class == 37 { poke(e + 96, stat.id); }
             if class == 38 || class == 60 { poke(e + 72, stat.id); }
         }
@@ -390,7 +393,7 @@ pub fn NtFlushBuffersFile<S: Sys>(s: &S, handle: u64, io: u64) -> Answer {
 pub fn NtQueryAttributesFile<S: Sys>(s: &S, attributes: u64, to: u64) -> Answer {
     let spot = match file_spot(s, attributes)? { Ok(spot) => spot, Err(e) => return Ok(e) };
     if spot.drive <= path::DISK_DEVICE { return Ok(INVALID_DEVICE_REQUEST); }
-    match file::find(s, spot.drive, spot.path) {
+    match file::find_itself(s, spot.drive, spot.path) {
         Ok(f) => {
             let p = s.span(to, 40, WRITE)?;
             poke(p, f.stat.created);
@@ -408,7 +411,7 @@ pub fn NtQueryAttributesFile<S: Sys>(s: &S, attributes: u64, to: u64) -> Answer 
 pub fn NtQueryFullAttributesFile<S: Sys>(s: &S, attributes: u64, to: u64) -> Answer {
     let spot = match file_spot(s, attributes)? { Ok(spot) => spot, Err(e) => return Ok(e) };
     if spot.drive <= path::DISK_DEVICE { return Ok(INVALID_DEVICE_REQUEST); }
-    let f = match file::find(s, spot.drive, spot.path) { Ok(f) => f, Err(e) => return Ok(e) };
+    let f = match file::find_itself(s, spot.drive, spot.path) { Ok(f) => f, Err(e) => return Ok(e) };
     let p = s.span(to, 56, WRITE)?;
     let folder = f.stat.kind == FOLDER;
     let all = [f.stat.created, f.stat.accessed, f.stat.written, f.stat.changed, if folder { 0 } else { f.stat.allocated }, if folder { 0 } else { f.stat.size },
@@ -1181,8 +1184,55 @@ pub fn NtQueryVolumeInformationFile<S: Sys>(s: &S, handle: u64, io: u64, to: u64
     s.give(to, b.at, n)?;
     io_status(s, io, if size < b.size { BUFFER_OVERFLOW } else { SUCCESS }, n)
 }
-/// The control codes of files and devices that Mast answers: FSCTL_GET_REPARSE_POINT finds none, since the
-/// Mac's links aren't reparse points to programs yet; those of sparse files; and FSCTL_GET_COMPRESSION and _SET_, for a volume
+/// A link's Symbolic Link Reparse Data Buffer, see MS-FSCC 2.1.2.4: where it leads by its own folder, or as a path of a drive. One that
+/// leads out of the program's drives is refused: where the person's own files are is nothing that a program is told.
+fn reparse_data<S: Sys>(s: &S, o: u64) -> Result<(u64, u64), u64> {
+    let text = s.link_text(s.path_of(peek(o + file::FD)).map_err(from_host)?).map_err(from_host)?;
+    let mut print = Buffer::new(s);
+    let relative = peek8(text) != 47;
+    let mut from = text;
+    if !relative {
+        let mut letter = 65u64;
+        while letter <= 90 && from == text {
+            let root = path::root(s, letter);
+            if root != 0 {
+                if let Ok(top) = s.path_of(root) {
+                    let n = file::size(top);
+                    if file::size(text) >= n && crate::own::same(top, text, n) && (peek8(text + n) == 47 || peek8(text + n) == 0) && n > 1 {
+                        print.unit(letter);
+                        print.unit(58);
+                        if peek8(text + n) == 0 { print.unit(92); }
+                        from = text + n;
+                    }
+                }
+            }
+            letter += 1;
+        }
+        if from == text { return Err(ACCESS_DENIED); }
+    }
+    let (rest, _) = crate::text::widen(s, crate::text::UTF8, from, file::size(from));
+    for i in 0..rest.count { let c = rest.get(i); print.unit(if c == 47 { 92 } else { c }); }
+    let print = print.done();
+    let mut real = Buffer::new(s);
+    if !relative { real.ascii(b"\\??\\"); }
+    real.wide(print);
+    let real = real.done();
+    let mut b = Buffer::new(s);
+    b.u32(file::LINK_TAG);
+    b.unit(12 + 2 * (real.count + print.count));
+    b.unit(0);
+    b.unit(0);
+    b.unit(2 * real.count);
+    b.unit(2 * real.count);
+    b.unit(2 * print.count);
+    // SYMLINK_FLAG_RELATIVE.
+    b.u32(if relative { 1 } else { 0 });
+    b.wide(real);
+    b.wide(print);
+    Ok((b.at, b.size))
+}
+/// The control codes of files and devices that Mast answers: FSCTL_GET_REPARSE_POINT, for a link that
+/// was opened itself; those of sparse files; and FSCTL_GET_COMPRESSION and _SET_, for a volume
 /// that compresses nothing. Others are refused as a device that doesn't know them refuses them. The status and the bytes given.
 pub fn control<S: Sys>(s: &S, handle: u64, code: u64, input: u64, input_size: u64, output: u64, output_size: u64) -> Result<(u64, u64), Fault> {
     let o = match object::any(s, handle) { Ok(o) => o, Err(e) => return Ok((e, 0)) };
@@ -1190,7 +1240,16 @@ pub fn control<S: Sys>(s: &S, handle: u64, code: u64, input: u64, input_size: u6
     let device = peek(o + file::DEVICE);
     if device == path::DISK_DEVICE { return crate::disk::control(s, peek(o + file::DRIVE), peek(o + file::ACCESS), code, input, input_size, output, output_size); }
     Ok(match code & 0xFFFFFFFF {
-        0x900A8 => if device == 0 { (NOT_A_REPARSE_POINT, 0) } else { (INVALID_DEVICE_REQUEST, 0) },
+        0x900A8 => {
+            if device != 0 { return Ok((INVALID_DEVICE_REQUEST, 0)); }
+            if peek(o + file::STATE) & file::IS_LINK == 0 { return Ok((NOT_A_REPARSE_POINT, 0)); }
+            let (at, size) = match reparse_data(s, o) { Ok(x) => x, Err(e) => return Ok((e, 0)) };
+            // The head of a REPARSE_DATA_BUFFER at least.
+            if output_size < 8 { return Ok((BUFFER_TOO_SMALL, 0)); }
+            let n = least(size, output_size);
+            s.give(output, at, n)?;
+            (if n < size { BUFFER_OVERFLOW } else { SUCCESS }, n)
+        }
         _ if device != 0 => (INVALID_DEVICE_REQUEST, 0),
         // FILE_SET_SPARSE_BUFFER has whether it is to be one; without it, it is.
         0x900C4 => {

@@ -751,16 +751,19 @@ pub fn names<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Result<(u64, u64), F
     guest_free(s, find);
     Ok((list.at, n))
 }
-fn remove_all<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
+/// Deletes a file, or a folder with all in it. A link goes itself, and nothing of what it leads to.
+pub fn remove_all<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
     let a = attributes_of(s, path)?;
     if a == 0xFFFFFFFF { return Ok(false); }
     let g = guest_text(s, path);
     if a & 0x10 != 0 {
-        let (list, n) = names(s, path, ascii(s, b"*"))?;
+        let (list, n) = if a & 0x400 != 0 { (0, 0) } else { names(s, path, ascii(s, b"*"))? };
         let mut i = 0u64;
         while i < n {
             let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
+            let mark = s.t(crate::own::SCRATCH);
             let _ = remove_all(s, join(s, path, name))?;
+            s.set_t(crate::own::SCRATCH, mark);
             give_back(name.at);
             i += 1;
         }
@@ -787,9 +790,10 @@ pub fn empty_folder<S: Sys>(s: &S, path: Wide, only_files: bool) -> Result<bool,
     }
     Ok(all)
 }
+/// Copies a file, or a folder with all in it. What a link leads to is copied, unless the copy would never end.
 fn copy_all<S: Sys>(s: &S, from: Wide, to: Wide) -> Result<bool, Fault> {
     let a = attributes_of(s, from)?;
-    if a == 0xFFFFFFFF { return Ok(false); }
+    if a == 0xFFFFFFFF || (a & 0x410 == 0x410 && crate::k_files::turns_back(s, from)) { return Ok(false); }
     let (gf, gt) = (guest_text(s, from), guest_text(s, to));
     if a & 0x10 != 0 {
         let _ = crate::k_files::CreateDirectoryW(s, gt, 0)?;
@@ -860,7 +864,7 @@ fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
             if attrs == 0xFFFFFFFF { failed = 2; j += 1; continue; }
             if flags & FOF_FILESONLY != 0 && attrs & 0x10 != 0 && k > 1 { j += 1; continue; }
             let ok = if what == FO_DELETE {
-                let trashed = if flags & FOF_ALLOWUNDO != 0 { trash(s, item) } else { false };
+                let trashed = if flags & FOF_ALLOWUNDO != 0 && attrs & 0x400 == 0 { trash(s, item) } else { false };
                 if trashed { true } else { remove_all(s, item)? }
             } else {
                 let target_raw = if m == 0 { Wide { at: 0, count: 0 } } else if flags & FOF_MULTIDESTFILES != 0 && i < m {
@@ -889,7 +893,7 @@ fn file_operation<S: Sys>(s: &S, op: u64, narrow: bool) -> Answer {
     }
     Ok(failed)
 }
-/// Into the Mac's Trash, as the Recycle Bin.
+/// Into the Mac's Trash, as the Recycle Bin. Never a link, which is deleted: there is nothing in it.
 fn trash<S: Sys>(s: &S, item: Wide) -> bool {
     match crate::grants::mac_of(s, item) { Some(mac) => s.ui(window::UI_TRASH, mac, 0, 0, 0, 0, 0) != 0, None => false }
 }

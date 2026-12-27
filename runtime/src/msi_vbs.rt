@@ -709,7 +709,7 @@ fn get<S: Sys>(s: &S, v: u64, o: Value, member: Wide, list: &[Value]) -> Result<
             else if is(b"getfile") { if search::exists(s, p) && !search::is_folder(s, p) { of_object(FILE, p) } else { fail(s, v, 53, b"File not found") } }
             else if is(b"getfolder") { if search::is_folder(s, p) { of_object(FOLDER, p) } else { fail(s, v, 76, b"Path not found") } }
             else if is(b"deletefile") { done(files::delete_file(s, p)? != 0) }
-            else if is(b"deletefolder") { let ok = remove_tree(s, p, 0)?; done(ok) }
+            else if is(b"deletefolder") { let ok = remove_folder(s, p)?; done(ok) }
             else if is(b"createfolder") { let ok = files::create_folder(s, p)? != 0; if ok { of_object(FOLDER, p) } else { file_error(s, v) } }
             else if is(b"copyfile") || is(b"movefile") {
                 let mut to = path_in(s, list, 1);
@@ -737,7 +737,7 @@ fn get<S: Sys>(s: &S, v: u64, o: Value, member: Wide, list: &[Value]) -> Result<
             else if is(b"attributes") { let a = files::get_attributes(s, o.w)?; if a == 0xFFFFFFFF { file_error(s, v) } else { of_number(a & 0x3F) } }
             else if is(b"size") { match files::found(s, o.w) { Ok(f) => of_number(f.stat.size), Err(_) => file_error(s, v) } }
             else if is(b"parentfolder") { let k = o.w.after_last(92); of_object(FOLDER, o.w.first(if k == 0 { 0 } else { k - 1 })) }
-            else if is(b"delete") { let ok = if o.n == FILE { files::delete_file(s, o.w)? != 0 } else { remove_tree(s, o.w, 0)? }; done(ok) }
+            else if is(b"delete") { let ok = if o.n == FILE { files::delete_file(s, o.w)? != 0 } else { remove_folder(s, o.w)? }; done(ok) }
             else { fail(s, v, 438, b"Object doesn't support this property or method") }
         }
         STREAM => {
@@ -758,17 +758,8 @@ fn get<S: Sys>(s: &S, v: u64, o: Value, member: Wide, list: &[Value]) -> Result<
         _ => fail(s, v, 438, b"Object doesn't support this property or method"),
     })
 }
-fn remove_tree<S: Sys>(s: &S, path: Wide, depth: u64) -> Result<bool, Fault> {
-    if depth > 64 || !search::is_folder(s, path) { return Ok(false); }
-    let (list, n) = crate::shellapi::names(s, path, ascii(s, b"*"))?;
-    for i in 0..n {
-        let name = Wide { at: peek(list + 24 * i), count: peek(list + 24 * i + 8) };
-        let one = crate::shellapi::join(s, path, name);
-        if peek(list + 24 * i + 16) & 0x10 != 0 { remove_tree(s, one, depth + 1)?; } else { files::set_attributes(s, one, 0x80)?; files::delete_file(s, one)?; }
-        give_back(name.at);
-    }
-    Ok(files::remove_folder(s, path)? != 0)
-}
+/// Deletes a folder with all in it, as the shell does.
+fn remove_folder<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> { Ok(files::get_attributes(s, path)? & 0x80000010 == 0x10 && crate::shellapi::remove_all(s, path)?) }
 /// A path of the registry as WScript.Shell has it: the root, the key and the value's name.
 fn registry_path(w: Wide) -> (u64, Wide, Wide) {
     let k = w.find(92);

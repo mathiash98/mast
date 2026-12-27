@@ -289,6 +289,9 @@ fn del_node<S: Sys>(s: &S, path: Wide, flags: u64) -> Answer {
     let w = crate::path::full(s, path);
     // Never a whole drive, nor what isn't a full path.
     if path.get(1) != 58 && path.get(0) != 92 || w.count < 4 { return Ok(E_INVALIDARG); }
+    let a = files::get_attributes(s, w)?;
+    // A link goes itself, and nothing of what it leads to.
+    if a != 0xFFFFFFFF && a & 0x410 == 0x410 { return Ok(if flags & 2 == 0 && files::remove_folder(s, w)? != 0 { 0 } else { E_FAIL }); }
     if !files::folder_exists(s, w) {
         let _ = files::set_attributes(s, w, 0x80);
         return Ok(if files::delete_file(s, w)? != 0 { 0 } else { E_FAIL });

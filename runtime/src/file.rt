@@ -7,6 +7,11 @@
 //! layer is never written: a file of it is copied up before its first change, and one that the program deletes
 //! gets a mark in the container, an empty file `.wh.NAME` beside where it would be. A mark stays when the name
 //! comes back, so that a new folder doesn't show what the old one had in the system layer.
+//!
+//! A symbolic link of the Mac's is told as one that mklink made: a reparse point with IO_REPARSE_TAG_SYMLINK. Opening and listing
+//! go through it, as far as it stays in its drive, and what tells of a name or takes one away means the link itself, so that a program
+//! that deletes a folder with all in it leaves what a link in it leads to. That is for links that a person or an app of the Mac's put
+//! into the container or another drive. Those of the layers below it are Mast's own, and look like the files that they lead to.
 
 use crate::effects::*;
 use crate::object::{self, COUNT, FILE};
@@ -45,6 +50,8 @@ pub const STANDARD_STREAM: u64 = 8;
 pub const HOST_POSITION: u64 = 16;
 /// Opened with FILE_FLAG_OVERLAPPED, see `later`.
 pub const OVERLAPPED: u64 = 32;
+/// A link that was opened itself, with FILE_FLAG_OPEN_REPARSE_POINT. IS_FOLDER says that it leads to a folder.
+pub const IS_LINK: u64 = 128;
 /// SetNamedPipeHandleState asked a pipe of the host's not to wait for something to read.
 pub const NOWAIT: u64 = 64;
 
@@ -64,6 +71,8 @@ pub const OVERWRITE_IF: u64 = 5;
 pub const ONLY_FOLDER: u64 = 1;
 pub const ONLY_FILE: u64 = 0x40;
 pub const DELETE_ON_CLOSE: u64 = 0x1000;
+/// FILE_OPEN_REPARSE_POINT, which has the value of FILE_FLAG_OPEN_REPARSE_POINT and of the Mac's O_SYMLINK.
+pub const ITSELF: u64 = 0x200000;
 
 /// The GENERIC_ rights in a mask as a file's own.
 pub fn rights(mask: u64) -> u64 {
@@ -104,13 +113,15 @@ fn mark<S: Sys>(s: &S, path: u64, until: u64) -> u64 {
 }
 
 /// What a path below one root is, in whatever case its names are.
-fn look<S: Sys>(s: &S, root: u64, path: u64) -> Result<Found, u64> {
-    match s.stat(root, path) {
+fn look<S: Sys>(s: &S, root: u64, path: u64) -> Result<Found, u64> { look_at(s, root, path, false) }
+fn look_at<S: Sys>(s: &S, root: u64, path: u64, itself: bool) -> Result<Found, u64> {
+    let stat = |path: u64| -> Result<Stat, u64> { if itself { s.stat_itself(root, path) } else { s.stat(root, path) } };
+    match stat(path) {
         Ok(stat) => return Ok(Found { root, path, stat }),
         Err(e) => if e != 2 || !s.minds_case(root) { return Err(e); },
     }
     let path = spelled(s, root, path)?;
-    let stat = s.stat(root, path)?;
+    let stat = stat(path)?;
     Ok(Found { root, path, stat })
 }
 
@@ -257,11 +268,15 @@ fn hidden<S: Sys>(s: &S, path: u64) -> Result<bool, u64> {
     }
 }
 
-/// What a path names, in the layers' order.
-pub fn find<S: Sys>(s: &S, drive: u64, path: u64) -> Result<Found, u64> {
+/// What a path names, in the layers' order. A link is what it leads to.
+pub fn find<S: Sys>(s: &S, drive: u64, path: u64) -> Result<Found, u64> { find_at(s, drive, path, false) }
+/// The same, but a link is itself, and is found wherever it leads.
+pub fn find_itself<S: Sys>(s: &S, drive: u64, path: u64) -> Result<Found, u64> { find_at(s, drive, path, true) }
+pub fn is_link(f: &Found) -> bool { f.stat.flags & LINK != 0 }
+fn find_at<S: Sys>(s: &S, drive: u64, path: u64, itself: bool) -> Result<Found, u64> {
     let root = path::root(s, drive);
     let below = if drive == 67 { s.p(ROOT_SYSTEM) } else { 0 };
-    match look(s, root, path) { Ok(f) => return Ok(f), Err(e) => if e != 2 && e != 20 { return Err(from_host(e)); } }
+    match look_at(s, root, path, itself) { Ok(f) => return Ok(f), Err(e) => if e != 2 && e != 20 { return Err(from_host(e)); } }
     if below != 0 {
         // Marks are looked for, in each folder of the path, only if there is something to hide: most of what isn't there is nowhere.
         let f = match lower(s, path)? { Some(f) => Some(f), None => beneath(s, drive, path) };
@@ -406,7 +421,7 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
     let mut needs = access;
     // The file that was made stays open.
     let mut made = None;
-    let mut found = match find(s, spot.drive, spot.path) {
+    let mut found = match find_at(s, spot.drive, spot.path, options & ITSELF != 0) {
         Ok(f) => {
             if how == CREATE { return Err(OBJECT_NAME_COLLISION); }
             let folder = f.stat.kind == FOLDER;
@@ -415,6 +430,8 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
             if ended && !folder { return Err(OBJECT_NAME_INVALID); }
             let replaces = how == SUPERSEDE || how == OVERWRITE || how == OVERWRITE_IF;
             if replaces && folder { return Err(OBJECT_NAME_COLLISION); }
+            // A link itself has nothing to write to.
+            if replaces && is_link(&f) { return Err(ACCESS_DENIED); }
             if !folder && !lower_layer(s, f.root) && !f.stat.writable && (writes || replaces || options & DELETE_ON_CLOSE != 0) {
                 return Err(ACCESS_DENIED);
             }
@@ -443,7 +460,8 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
         Err(e) => return Err(e),
     };
     let folder = found.stat.kind == FOLDER;
-    let mode = if folder { O_READ | O_FOLDER } else if writes || did != 1 { O_BOTH } else { O_READ };
+    let link = is_link(&found);
+    let mode = if link { O_READ | ITSELF } else if folder { O_READ | O_FOLDER } else if writes || did != 1 { O_BOTH } else { O_READ };
     let file = match made { Some(file) => Ok(file), None => s.open(found.root, found.path, mode) };
     let file = match file { Ok(f) => f, Err(e) => { if did == 2 { s.remove(found.root, found.path, folder); } return Err(from_host(e)); } };
     let o = object::new(FILE);
@@ -459,7 +477,7 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
         if attributes & 2 != 0 { s.set_flags(file, 0x8000); }
         if attributes & 0x2104 != 0 { let _ = set_attributes(s, o, attributes); } else if attributes & 1 != 0 { s.set_mode(file, false); }
     }
-    poke(o + STATE, (if folder { IS_FOLDER } else if found.stat.kind == PLAIN { SEEKS } else { 0 })
+    poke(o + STATE, (if folder { IS_FOLDER } else if found.stat.kind == PLAIN && !link { SEEKS } else { 0 }) | if link { IS_LINK } else { 0 }
         | if options & DELETE_ON_CLOSE != 0 { DELETE_LATER } else { 0 });
     poke(o + ROOT, found.root);
     let kept = keep(size(spot.path) + 1);
@@ -567,10 +585,12 @@ fn has<S: Sys>(s: &S, at: u64, length: u64, name: u64, count: u64) -> bool {
     false
 }
 
-/// Deletes a file or an empty folder: from the container, and with a mark if the system layer has it too.
+/// Deletes a file or an empty folder: from the container, and with a mark if the system layer has it too. A link goes itself, and
+/// what it leads to stays.
 pub fn remove<S: Sys>(s: &S, drive: u64, path: u64, folder: bool) -> Result<(), u64> {
     if crate::grants::read_only(s, drive) { return Err(ACCESS_DENIED); }
-    let found = find(s, drive, path)?;
+    let found = find_itself(s, drive, path)?;
+    let folder = folder && !is_link(&found);
     if folder {
         let (_, count) = names(s, drive, path)?;
         if count != 0 { return Err(DIRECTORY_NOT_EMPTY); }
@@ -597,8 +617,14 @@ fn remove_open<S: Sys>(s: &S, o: u64) {
     let folder = peek(o + STATE) & IS_FOLDER != 0;
     let same = |f: &Found| -> bool { f.stat.id == peek(o + ID) && f.stat.volume == peek(o + VOLUME) };
     let (drive, path) = (peek(o + DRIVE), peek(o + PATH));
-    match find(s, drive, path) { Ok(f) => if same(&f) { let _ = remove(s, drive, path, folder); return; }, Err(_) => {} }
-    let Ok(real) = s.path_of(peek(o + FD)) else { return; };
+    match find_itself(s, drive, path) { Ok(f) => if same(&f) { let _ = remove(s, drive, path, folder); return; }, Err(_) => {} }
+    // By another name: also a file that was opened by a link to it, which goes and leaves the link.
+    if let Some((drive, path)) = real_place(s, o) { let _ = remove(s, drive, path, folder); }
+}
+/// The drive and the path that an open file has in fact.
+fn real_place<S: Sys>(s: &S, o: u64) -> Option<(u64, u64)> {
+    let same = |f: &Found| -> bool { f.stat.id == peek(o + ID) && f.stat.volume == peek(o + VOLUME) };
+    let Ok(real) = s.path_of(peek(o + FD)) else { return None; };
     let real = bytes(s, &[(real, size(real))]);
     let mut letter = 65u64;
     while letter <= 90 {
@@ -607,24 +633,33 @@ fn remove_open<S: Sys>(s: &S, o: u64) {
             if let Ok(top) = s.path_of(root) {
                 let n = size(top);
                 if size(real) > n + 1 && crate::own::same(top, real, n) && peek8(real + n) == 47 {
-                    if let Ok(f) = find(s, letter, real + n + 1) { if same(&f) { let _ = remove(s, letter, real + n + 1, folder); return; } }
+                    if let Ok(f) = find_itself(s, letter, real + n + 1) { if same(&f) { return Some((letter, real + n + 1)); } }
                 }
             }
         }
         letter += 1;
     }
+    None
 }
 fn slash<S: Sys>(s: &S) -> u64 { let b = scratch(s, 16); poke8(b, 47); b }
 
 /// Renames what an open file is. `over` lets it replace a file.
 pub fn rename<S: Sys>(s: &S, o: u64, to: Spot, over: bool) -> Result<(), u64> {
-    let (drive, path) = (peek(o + DRIVE), peek(o + PATH));
+    let (mut drive, mut path) = (peek(o + DRIVE), peek(o + PATH));
+    let link = peek(o + STATE) & IS_LINK != 0;
     let folder = peek(o + STATE) & IS_FOLDER != 0;
     if to.drive <= DISK_DEVICE { return Err(OBJECT_NAME_INVALID); }
     if crate::grants::read_only(s, drive) || crate::grants::read_only(s, to.drive) { return Err(ACCESS_DENIED); }
-    let mut from = find(s, drive, path)?;
+    let mut from = find_itself(s, drive, path)?;
+    if is_link(&from) && !link {
+        // It was opened by a link to it: it moves, and not the link.
+        let Some((d, p)) = real_place(s, o) else { return Err(ACCESS_DENIED); };
+        drive = d;
+        path = p;
+        from = find_itself(s, drive, path)?;
+    }
     let mut replaced = None;
-    match find(s, to.drive, to.path) {
+    match find_itself(s, to.drive, to.path) {
         Ok(f) => if f.stat.id != from.stat.id || f.stat.volume != from.stat.volume {
             if !over { return Err(OBJECT_NAME_COLLISION); }
             if f.stat.kind == FOLDER || folder || crate::module::holds(s, f.stat.id, f.stat.volume) { return Err(ACCESS_DENIED); }
@@ -635,8 +670,8 @@ pub fn rename<S: Sys>(s: &S, o: u64, to: Spot, over: bool) -> Result<(), u64> {
         Err(e) => return Err(e),
     }
     let below = below(s, drive, path)?;
-    // A folder with a part in the system layer would have to be copied whole.
-    if below && folder { return Err(ACCESS_DENIED); }
+    // A folder with a part in the system layer would have to be copied whole. A link itself has none.
+    if below && folder && !link { return Err(ACCESS_DENIED); }
     let (root, target) = place(s, to.drive, to.path);
     if lower_layer(s, from.root) { from = copy_up(s, from, path)?; }
     // The mark comes before the change, as in `remove`. The host puts the file where another was in one step.
@@ -690,16 +725,30 @@ pub fn link<S: Sys>(s: &S, of: Spot, to: Spot) -> Result<(), u64> {
 pub const HAS_MORE: u64 = 1;
 pub const MORE: &[u8] = b"mast.attributes";
 pub const SPARSE: u64 = 0x200;
+/// FILE_ATTRIBUTE_REPARSE_POINT, where a Stat has these: what it tells of is a link itself.
+pub const LINK: u64 = 0x400 << 32;
+pub const LINK_TAG: u64 = 0xA000000C;
 /// The FILE_ATTRIBUTE_ bits.
 pub fn attributes<S: Sys>(s: &S, root: u64, stat: &Stat) -> u64 {
     let more = stat.flags >> 32;
-    let hidden = if stat.flags & 0x8000 != 0 { 2 } else { 0 } | more & 0x2304;
+    let hidden = if stat.flags & 0x8000 != 0 { 2 } else { 0 } | more & 0x2704;
     if stat.kind == FOLDER { return 0x10 | hidden | more & 1; }
     0x20 | hidden | if stat.writable || lower_layer(s, root) { 0 } else { 1 }
 }
 
+/// What an open file is.
+pub fn facts<S: Sys>(s: &S, o: u64) -> Result<Stat, u64> {
+    let mut stat = s.stat_open(peek(o + FD)).map_err(from_host)?;
+    if peek(o + STATE) & (IS_LINK | IS_FOLDER) == IS_LINK | IS_FOLDER { stat.kind = FOLDER; }
+    Ok(stat)
+}
+/// The tag of what a Stat tells of, 0 for all but links.
+pub fn tag(stat: &Stat) -> u64 { if stat.flags & LINK != 0 { LINK_TAG } else { 0 } }
+
 pub fn set_attributes<S: Sys>(s: &S, o: u64, bits: u64) -> Result<(), u64> {
     let stat = s.stat_open(peek(o + FD)).map_err(from_host)?;
+    // A link itself has no more than whether it is hidden.
+    if stat.flags & LINK != 0 { return s.set_flags(peek(o + FD), stat.flags & 0xFFFF7FFF | if bits & 2 != 0 { 0x8000 } else { 0 }).map(|_| ()).map_err(from_host); }
     // That a file is sparse stays.
     set_all(s, o, &stat, bits & !SPARSE | (stat.flags >> 32) & SPARSE)
 }
@@ -754,7 +803,7 @@ const WRITE_APART: u64 = 65536;
 /// Reads into memory that was checked. END_OF_FILE is an error, as NtReadFile has it.
 pub fn read<S: Sys>(s: &S, o: u64, to: u64, count: u64, offset: Option<u64>) -> Result<u64, u64> {
     if peek(o + ACCESS) & (READ_DATA | 0x20) == 0 { return Err(ACCESS_DENIED); }
-    if peek(o + STATE) & IS_FOLDER != 0 { return Err(INVALID_DEVICE_REQUEST); }
+    if peek(o + STATE) & (IS_FOLDER | IS_LINK) != 0 { return Err(if peek(o + STATE) & IS_FOLDER != 0 { INVALID_DEVICE_REQUEST } else { END_OF_FILE }); }
     match peek(o + DEVICE) {
         NULL_DEVICE => return Err(END_OF_FILE),
         CONSOLE_IN => return crate::console::read_bytes(s, to, count),
@@ -797,7 +846,7 @@ pub fn read<S: Sys>(s: &S, o: u64, to: u64, count: u64, offset: Option<u64>) -> 
 
 pub fn write<S: Sys>(s: &S, o: u64, from: u64, count: u64, offset: Option<u64>) -> Result<u64, u64> {
     let access = peek(o + ACCESS);
-    if access & (WRITE_DATA | APPEND_DATA) == 0 { return Err(ACCESS_DENIED); }
+    if access & (WRITE_DATA | APPEND_DATA) == 0 || peek(o + STATE) & IS_LINK != 0 { return Err(ACCESS_DENIED); }
     match peek(o + DEVICE) {
         NULL_DEVICE => return Ok(count),
         CONSOLE_OUT => return crate::console::write_bytes(s, peek(o + FD), from, count),
@@ -931,7 +980,7 @@ fn only<S: Sys>(s: &S, drive: u64, folder: u64, wanted: Wide, b: &mut Buffer<S>)
     let last = wanted.get(wanted.count - 1);
     if dots(name) || marked(name) || last == 46 || last == 32 { return Ok(false); }
     let path = if peek8(folder) == 46 && peek8(folder + 1) == 0 { name } else { bytes(s, &[(folder, size(folder)), (slash(s), 1), (name, wanted.count)]) };
-    let f = match find(s, drive, path) { Ok(f) => f, Err(OBJECT_NAME_NOT_FOUND) => return Ok(true), Err(_) => return Ok(false) };
+    let f = match find_itself(s, drive, path) { Ok(f) => f, Err(OBJECT_NAME_NOT_FOUND) => return Ok(true), Err(_) => return Ok(false) };
     // The Mac's fonts and the bridges' DLLs have names of their own there.
     if f.root == s.p(ROOT_FONTS) { return Ok(false); }
     let Some(real) = s.name_in_folder(f.root, f.path) else { return Ok(false); };
@@ -943,6 +992,8 @@ fn only<S: Sys>(s: &S, drive: u64, folder: u64, wanted: Wide, b: &mut Buffer<S>)
 
 /// The next name in an open folder that fits its pattern: its kind, name and what it is.
 pub fn next<S: Sys>(s: &S, o: u64) -> Result<(Wide, Found), u64> {
+    // A link that was opened itself has no files in it: a program that empties what it opened so stays out of what it leads to.
+    if peek(o + STATE) & IS_LINK != 0 { return Err(NO_MORE_FILES); }
     if peek(o + LIST) == 0 {
         let mut b = Buffer::new(s);
         let wanted = Wide { at: peek(o + PATTERN), count: peek(o + PATTERN + 8) };
@@ -970,7 +1021,7 @@ pub fn next<S: Sys>(s: &S, o: u64) -> Result<(Wide, Found), u64> {
         let folder = peek(o + PATH);
         let path = if dots(name) { folder } else if peek8(folder) == 46 && peek8(folder + 1) == 0 { name }
             else { bytes(s, &[(folder, size(folder)), (slash(s), 1), (name, n)]) };
-        match find(s, peek(o + DRIVE), path) { Ok(f) => return Ok((wide, f)), Err(_) => {} }
+        match find_at(s, peek(o + DRIVE), path, !dots(name)) { Ok(f) => return Ok((wide, f)), Err(_) => {} }
     }
 }
 

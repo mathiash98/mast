@@ -228,7 +228,7 @@ pub fn descriptor<S: Sys>(s: &S, h: u64) -> Option<(u64, u64, u64)> {
     // A socket goes as one, and the child asks the host what it is.
     if device == crate::path::SOCKET_DEVICE { return if peek(o + FD) != 0xFFFFFFFFFFFFFFFF { Some((peek(o + FD), device, o)) } else { None }; }
     if device != 0 && device != CONSOLE_IN && device != CONSOLE_OUT { return None; }
-    if peek(o + STATE) & file::IS_FOLDER != 0 { return None; }
+    if peek(o + STATE) & (file::IS_FOLDER | file::IS_LINK) != 0 { return None; }
     Some((peek(o + FD), device, o))
 }
 

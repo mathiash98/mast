@@ -150,7 +150,7 @@ fn facts<S: Sys>(s: &S, o: u64, name: u64, size: u64, p: u64) {
     if file::size(folder) != 0 { b.bytes(folder, file::size(folder)); b.byte(47); }
     b.bytes(name, size);
     let path = b.ended();
-    if let Ok(f) = file::find(s, drive, path) {
+    if let Ok(f) = file::find_itself(s, drive, path) {
         let x = f.stat;
         let own_folder = x.kind == FOLDER;
         poke(p + 8, x.created);
