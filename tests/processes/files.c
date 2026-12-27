@@ -911,6 +911,9 @@ static void links(void) {
     check(GetFileAttributesA("E3\\again") == 0x10 && has("E3\\again\\deep\\two.txt", "canary"), "a copy has the files that a link leads to");
     check(shell(FO_COPY, "round", "E4") != 0 && has("E4\\r.txt", "round") && GetFileAttributesA("E4\\self") == INVALID_FILE_ATTRIBUTES, "and ends where a link leads back");
     safe("copying");
+    check(CreateDirectoryA("J", NULL) && CreateDirectoryA("J\\again", NULL) && !shell(FO_MOVE, "E2\\sub\\again", "J") && has("J\\again\\deep\\two.txt", "canary") && GetFileAttributesA("E2\\sub\\again") == INVALID_FILE_ATTRIBUTES,
+        "a link that moves onto a folder leaves copies there");
+    safe("moving onto a folder");
     check(!system("rd /s /q F") && GetFileAttributesA("F") == INVALID_FILE_ATTRIBUTES, "rd /s");
     check(!system("rd /s /q G\\dir") && GetFileAttributesA("G\\dir") == INVALID_FILE_ATTRIBUTES && !system("rd G\\out"), "rd of a link");
     safe("rd");
