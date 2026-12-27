@@ -1314,11 +1314,14 @@ pub fn serve_sent<S: Sys>(s: &S, q: u64) -> Result<(), Fault> {
         let w = peek(m + SM_WINDOW);
         let before = peek(q + crate::user::Q_SERVING);
         poke(q + crate::user::Q_SERVING, m);
-        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); poke(q + crate::user::Q_SERVING, before); less_busy(w); r?; continue; }
+        // A thread may stay in one GetMessage and serve thousands: what each takes for a while goes with it.
+        let mark = s.t(crate::own::SCRATCH);
+        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); s.set_t(crate::own::SCRATCH, mark); poke(q + crate::user::Q_SERVING, before); less_busy(w); r?; continue; }
         let voice = peek(m + SM_MESSAGE) == crate::voice::VOICE_MESSAGE;
         let r = if voice { crate::voice::serve(s, m, w); Ok(1) } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { Ok(0) } else {
             hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)
         };
+        s.set_t(crate::own::SCRATCH, mark);
         let answered = replied(q, m);
         poke(q + crate::user::Q_SERVING, before);
         less_busy(w);
@@ -3102,7 +3105,10 @@ pub fn next<S: Sys>(s: &S, to: u64, h: u64, low: u64, high: u64, remove: bool, w
     let q = queue_of(s.thread());
     let filter = if h == 0 || h & 0xFFFFFFFF == 0xFFFFFFFF { 0 } else { record(s, h) };
     let window_filter = if h & 0xFFFFFFFF == 0xFFFFFFFF { 0xFFFFFFFFFFFFFFFF } else { h };
+    let mark = s.t(crate::own::SCRATCH);
     loop {
+        // What a round took for a while goes with it: a thread may be in here for as long as the program runs.
+        s.set_t(crate::own::SCRATCH, mark);
         serve_sent(s, q)?;
         crate::winevents::serve(s)?;
         pending(s)?;
