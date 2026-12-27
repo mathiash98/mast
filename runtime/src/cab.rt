@@ -165,9 +165,12 @@ pub fn needs_before(c: u64, i: u64) -> bool { peek(c + C_BEGUN) != 0 && peek(c +
 pub fn begins_before(c: u64) -> bool { peek(c + C_BEGUN) != 0 }
 /// Whether that is also the last one, which goes on in the next cabinet.
 pub fn goes_through(c: u64) -> bool { peek(c + C_BEGUN) != 0 && peek(c + C_FOLDERS) == 1 }
+/// Whether a cabinet is the next one of a set by their numbers. Names alone may go round in a ring, and a search along them never end.
+pub fn follows(c: u64, next: u64) -> bool { peek(c + C_SET) == peek(next + C_SET) && peek(c + C_NUMBER) + 1 == peek(next + C_NUMBER) }
 /// Joins two open cabinets of a set, of which the second goes on with the last folder of the first. From then on `part` finds
 /// everything in it. The caller keeps them open for as long as it reads. False if the two don't fit.
 pub fn join(c: u64, next: u64) -> bool {
+    if !follows(c, next) { return false; }
     let j = peek(next + C_BEGUN);
     if j == 0 { return false; }
     let (home, shift) = if goes_through(c) { (peek(c + C_HOME), peek(c + C_SHIFT)) } else { (c, 0) };

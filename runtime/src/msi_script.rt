@@ -563,7 +563,7 @@ fn those_before<S: Sys>(s: &S, x: u64, c: u64) -> Answer {
         if !(first == c || crate::cab::goes_through(first)) { break; }
         let w = of_media(s, x, crate::cab::previous_name(s, first));
         if w.count == 0 { return Ok(FAILURE); }
-        if let Err(e) = one_more(s, x, w, true)? { return Ok(e); }
+        match one_more(s, x, w, true)? { Ok(before) => if !crate::cab::follows(before, first) { return Ok(FAILURE); }, Err(e) => return Ok(e) }
     }
     let mut n = peek(x + X_CABINETS);
     while peek(n + N_CABINET) != c { let next = peek(n); if next == 0 || !crate::cab::join(peek(n + N_CABINET), peek(next + N_CABINET)) { return Ok(FAILURE); } n = next; }

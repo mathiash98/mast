@@ -111,6 +111,10 @@ removed: 0
 a file in three cabinets: 0
   c9db2e2c ef4856de 12a02b10 05c79410
 removed: 0
+  told: The cabinet file 'ring.cab' required for this installation is corrupt and cannot be used.
+a cabinet that goes on in itself: 1603
+  told: The cabinet file 'back.cab' required for this installation is corrupt and cannot be used.
+one that began in itself: 1603
 a restart in the middle: 3010
   state 5, version 1.0.0, package 1, uninstall key 1, its values 1, shortcuts 1 0
 removed: 3010

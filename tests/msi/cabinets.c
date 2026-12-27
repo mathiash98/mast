@@ -112,6 +112,8 @@ int main(void) {
   printf("a set: %d, error %d %d\n", ok, e.erfOper, e.fError);
   ok = FDICopy(h, "d3.cab", path, 0, told, 0, "mine");
   printf("its last: %d, error %d %d\n", ok, e.erfOper, e.fError);
+  ok = FDICopy(h, "back.cab", path, 0, told, 0, "mine");
+  printf("one that began in itself: %d, error %d %d\n", ok, e.erfOper, e.fError);
   printf("destroyed: %d\n", FDIDestroy(h));
 
   DWORD session = 99, reasons = 99;

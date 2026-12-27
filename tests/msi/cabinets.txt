@@ -45,6 +45,10 @@ a set: 1, error 0 0
   extra: 5 bytes, date 5d94 time 6440 attributes 20 folder 0
   extra is done: 5 bytes, 05c79410
 its last: 1, error 0 0
+  cabinet: next '' disk '' set 119 number 2
+  long began in 'back.cab' on ''
+  extra: 5 bytes, date 5d94 time 6440 attributes 20 folder 0
+one that began in itself: 0, error 10 1
 destroyed: 1
 session: 0, key of 32
 register: 0

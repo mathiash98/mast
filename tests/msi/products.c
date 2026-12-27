@@ -192,6 +192,8 @@ static void cabinets(void) {
         printf("  %08x %08x %08x %08x\n", sum_of(FOLDER "\\hello.txt"), sum_of(FOLDER "\\A longer name.txt"), sum_of(FOLDER "\\sub\\odd.bin"), sum_of(FOLDER "\\extra.txt"));
         printf("removed: %u\n", away(codes[i]));
     }
+    printf("a cabinet that goes on in itself: %u\n", install("ring.msi", "ADDLOCAL=ALL"));
+    printf("one that began in itself: %u\n", install("back.msi", "ADDLOCAL=ALL"));
 }
 static void others(void) {
     printf("a restart in the middle: %u\n", install("force.msi", ""));

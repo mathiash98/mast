@@ -321,7 +321,11 @@ size = len(long_one)
 sets = {'d1.cab': one_of_set(0, None, 'd2.cab', [(0, [record(z, n) for z, n in stored(odd)]), (1, whole(0, 2) + [a1])], [(len(odd), 0, 0, 'odd'), (len(hello), 0, 1, 'hello'), (size, len(hello), 0xFFFE, 'long')]),
     'd2.cab': one_of_set(1, 'd1.cab', 'd3.cab', [(1, [a2] + whole(3, 5) + [b1])], [(size, len(hello), 0xFFFF, 'long')]),
     'd3.cab': one_of_set(2, 'd2.cab', None, [(1, [b2] + whole(6, len(parts)))], [(size, len(hello), 0xFFFD, 'long'), (5, len(hello) + size, 0, 'extra')])}
-for name, b in sets.items(): open(os.path.join(folder, name), 'wb').write(b)
+# Two that name themselves as the next one and as the one before.
+rings = {'ring.cab': one_of_set(0, None, 'on.cab', [(1, whole(0, 2) + [a1])], [(size, len(hello), 0xFFFE, 'long')]),
+    'on.cab': one_of_set(1, 'ring.cab', 'on.cab', [(1, [a2] + whole(3, 5) + [b1])], [(size, len(hello), 0xFFFF, 'long')]),
+    'back.cab': one_of_set(2, 'back.cab', None, [(1, [b2] + whole(6, len(parts)))], [(size, len(hello), 0xFFFD, 'long'), (5, len(hello) + size, 0, 'extra')])}
+for name, b in [*sets.items(), *rings.items()]: open(os.path.join(folder, name), 'wb').write(b)
 def split(n, media, inside=False):
     def change(rows, streams):
         alone(rows, n)
@@ -334,6 +338,8 @@ package(folder, 'split1', 0x68, '1.0.0', dlls, change=split(0x68, [(3, 'd1.cab')
 # The file is said to be in the last cabinet, and the middle one isn't in the table.
 package(folder, 'split2', 0x69, '1.0.0', dlls, change=split(0x69, [(2, 'd1.cab'), (4, 'd3.cab')]))
 package(folder, 'split3', 0x6C, '1.0.0', dlls, change=split(0x6C, [(3, 'd1.cab'), (3, 'd2.cab'), (4, 'd3.cab')], True))
+package(folder, 'ring', 0x7A, '1.0.0', dlls, change=split(0x7A, [(4, 'ring.cab')]))
+package(folder, 'back', 0x7A, '1.0.0', dlls, change=split(0x7A, [(4, 'back.cab')]))
 def force(rows, streams):
     alone(rows, 0x6A)
     step(rows, 'InstallExecute', 5200)

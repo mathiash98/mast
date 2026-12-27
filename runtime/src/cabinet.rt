@@ -231,20 +231,20 @@ fn split<S: Sys>(s: &S, h: u64, n: &Notice, c: u64, others: u64, i: u64, folder:
                     // It is among the first there, by the same name.
                     let mut k = 0u64;
                     while k < peek(next + cab::C_FILES) && !same_bytes(cab::raw_name(next, k), cab::raw_name(c, i)) { k += 1; }
-                    if peek(next + cab::C_SET) != peek(c + cab::C_SET) || peek(next + cab::C_NUMBER) != peek(last + cab::C_NUMBER) + 1 || k == peek(next + cab::C_FILES) || !cab::begun_before(next, k) {
+                    if !cab::follows(last, next) || k == peek(next + cab::C_FILES) || !cab::begun_before(next, k) {
                         cab::close(s, next);
                         give_back(bytes);
                         wrong = WRONG_CABINET;
                     } else {
                         own(others, next, bytes);
                         count += 1;
-                        if !cab::join(last, next) { code = CORRUPT; break; }
+                        let fits = cab::join(last, next);
                         last = next;
                         at = k;
                         wrong = 0;
                         tries = 0;
                         s.w32(s.part(n.at, 60, 36), 0)?;
-                        code = tell_cabinet(s, n, next, place)?;
+                        code = if fits { tell_cabinet(s, n, next, place)? } else { CORRUPT };
                     }
                 }
                 Err(e) => { wrong = e; }
@@ -260,20 +260,19 @@ fn own(others: u64, c: u64, bytes: u64) { let o = keep(24); poke(o, peek(others)
 /// The cabinets before one, as far as the one where its first folder begins: a file behind one that is split comes out only with
 /// what is before it. The program isn't asked for them, as they are where this one is.
 fn behind<S: Sys>(s: &S, h: u64, c: u64, others: u64, folder: u64) -> Answer {
-    let (mut first, mut steps) = (c, 0u64);
+    let mut first = c;
     // They are joined from the first one on: this list has them that way round, as `own` puts each before the last.
     let list = keep(8);
     let mut code = 0u64;
     while (first == c || cab::goes_through(first)) && code == 0 {
         let p = peek(first + cab::C_PREVIOUS);
-        if p == 0 || steps == 0xFFFF { code = CORRUPT; break; }
+        if p == 0 { code = CORRUPT; break; }
         let name = guest_bytes(s, p)?;
         match open_cabinet(s, h, name, folder)? {
-            Ok((before, bytes)) => { own(list, before, bytes); first = before; if peek(before + cab::C_SET) != peek(c + cab::C_SET) { code = WRONG_CABINET; } }
+            Ok((before, bytes)) => { own(list, before, bytes); if !cab::follows(before, first) { code = WRONG_CABINET; } first = before; }
             Err(e) => { code = e; }
         }
         guest_free(s, name);
-        steps += 1;
     }
     let mut o = peek(list);
     while o != 0 {
