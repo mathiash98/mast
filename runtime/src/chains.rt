@@ -53,6 +53,64 @@ fn add_store<S: Sys>(s: &S, b: &mut Buffer<S>, h: u64) -> u64 {
     count
 }
 
+/// The issuer and the subject of a certificate's DER, each with its head.
+fn names(at: u64, n: u64) -> Option<((u64, u64), (u64, u64))> {
+    let (_, c, l, _) = tlv(at, at + n)?;
+    let (_, body, m, _) = tlv(c, c + l)?;
+    let end = body + m;
+    let (tag, _, _, mut p) = tlv(body, end)?;
+    // The version may be left out; then the number, the algorithm, the issuer, the dates and the subject.
+    if tag == 0xA0 { p = tlv(p, end)?.3; }
+    p = tlv(p, end)?.3;
+    let issuer = (p, tlv(p, end)?.3 - p);
+    p = tlv(p + issuer.1, end)?.3;
+    Some((issuer, (p, tlv(p, end)?.3 - p)))
+}
+fn alike(a: (u64, u64), b: (u64, u64)) -> bool { a.1 == b.1 && same(a.0, b.0, a.1) }
+/// Adds from the stores CA and MY what issued a certificate of the list, and so on upwards; how many the list has then. They
+/// only help to build the chain: that one is there is no reason to trust it.
+fn add_issuers<S: Sys>(s: &S, list: &mut Buffer<S>, count: u64) -> u64 {
+    let mut all = Buffer::new(s);
+    crate::certs_stores::ders(s, b"CA", &mut all);
+    crate::certs_stores::ders(s, b"MY", &mut all);
+    let (mut at, mut i, mut count) = (0u64, 0u64, count);
+    while all.size != 0 && i < count && count < 250 {
+        let n = peek(list.at + at);
+        let mut found = Buffer::new(s);
+        if let Some((by, of)) = names(list.at + at + 8, n) {
+            let mut k = 0u64;
+            while k < all.size && !alike(by, of) {
+                let (d, m) = (peek(all.at + k), peek(all.at + k + 8));
+                if let Some((_, its)) = names(d, m) { if alike(its, by) { found.u64(d); found.u64(m); poke(all.at + k + 8, 0); } }
+                k += 16;
+            }
+        }
+        let mut k = 0u64;
+        while k < found.size { add_der(list, peek(found.at + k), peek(found.at + k + 8)); count += 1; k += 16; }
+        at += 8 + ((n + 7) & !7);
+        i += 1;
+    }
+    count
+}
+/// Keeps an issuer that came along or was fetched in the user's store CA, where Windows keeps those that it fetched. Programs with a
+/// TLS of their own read the store, and can't check a server without it that forgets to send the certificate. As some of them trust all that
+/// is there, only one gets there that the Mac itself trusts now, by its own roots: `sure` if that was just found.
+fn learn<S: Sys>(s: &S, chain: u64, i: u64, sure: bool) {
+    let b = block_at(chain, i);
+    if own_issuer(b) || crate::certs_stores::has_issuer(s, b) { return; }
+    if !sure {
+        let mut list = Buffer::new(s);
+        let (mut k, n) = (i, length(chain));
+        while k < n { let (d, m) = der_of(block_at(chain, k)); add_der(&mut list, d, m); k += 1; }
+        let v = s.secure(secure::JUDGE, list.at, n - i, 0, 0, 0, 0);
+        if v == 0 { return; }
+        let error = s.secure(secure::JUDGED, v, 0, 0, 0, 0, 0);
+        s.secure(secure::UNJUDGE, v, 0, 0, 0, 0, 0);
+        if error != 0 { return; }
+    }
+    crate::certs_stores::keep_issuer(s, b);
+}
+
 // A chain's block in the guest's memory: a mark and its references, then CERT_CHAIN_CONTEXT of 72 bytes, the one place of
 // a CERT_SIMPLE_CHAIN, that, 40 bytes, the places of the elements, and the CERT_CHAIN_ELEMENTs, 56 bytes each. As with a
 // certificate, a 32-bit program gets a twin of it in its own layout: a mark and the block's place, 56 bytes, one place of 4,
@@ -175,19 +233,21 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
     add_der(&mut list, der, size);
     let mut count = 1 + add_store(s, &mut list, more);
     if peek(block + B_STORE) != more { count += add_store(s, &mut list, peek(block + B_STORE)); }
+    count = add_issuers(s, &mut list, count);
     let mut roots = Buffer::new(s);
     let only = engine > 0xFFFF && engine & 7 == 0 && peek(engine) == ENGINE_MAGIC && peek(engine + 8) != 0;
     let root_count = if only { add_store(s, &mut roots, peek(engine + 8)) } else { 0 };
     let now = if time == 0 { s.now() } else { time };
     let seconds = now / 10000000;
     let when = if time != 0 && seconds > 11644473600 { (seconds - 11644473600) << 32 } else { 0 };
-    // CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL 4
-    let how = if flags & 4 == 0 { secure::ASK_NETWORK } else { 0 } | if only { secure::THESE_ROOTS } else { 0 } | when;
+    // CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL 4 and CERT_CHAIN_DISABLE_AIA 0x2000
+    let how = if flags & 4 == 0 { secure::ASK_NETWORK } else { 0 } | if flags & 0x2000 != 0 { secure::NO_ISSUERS } else { 0 } | if only { secure::THESE_ROOTS } else { 0 } | when;
     // The lists are kept while the lock is let go.
     let mut v = s.secure(secure::JUDGE, list.at, count, 0, how, roots.at, root_count);
     if v == 0 { return Ok(None); }
     let mut error = s.secure(secure::JUDGED, v, 0, 0, 0, 0, 0);
     let mut n = lengths(s, v);
+    let sure = error == 0 && !only && when == 0;
     // Windows trusts Microsoft's own roots, which the Mac doesn't know: one of those is told to it as the only one, and so is
     // the certificate of the engines' NGX cores.
     if error != 0 && n != 0 && !only {
@@ -250,11 +310,12 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
         all |= bad;
         i += 1;
     }
+    // What the Mac found that isn't an element's: errSecInvalidSignature, or else a root that isn't trusted, also of a chain that
+    // has ended besides. Without a root at the end the chain is a part of one.
+    let wrong = error != 0 && (all & (NOT_TIME_VALID | IS_REVOKED) == 0 || s.secure(secure::UNTRUSTED, v, 0, 0, 0, 0, 0) & 1 != 0);
     s.secure(secure::UNJUDGE, v, 0, 0, 0, 0, 0);
-    // What the Mac found that isn't an element's: errSecInvalidSignature, or else a root that isn't trusted. Without a root
-    // at the end the chain is a part of one.
     let e = b + first + 56 * (n - 1);
-    if error != 0 && all & (NOT_TIME_VALID | IS_REVOKED) == 0 {
+    if wrong {
         if error == 0xFFFEF798 { all |= NOT_SIGNATURE_VALID; poke32(b + first + 16, peek32(b + first + 16) | NOT_SIGNATURE_VALID); }
         else if own_issuer(last) { all |= UNTRUSTED_ROOT; poke32(e + 16, peek32(e + 16) | UNTRUSTED_ROOT); }
         else { all |= PARTIAL_CHAIN; }
@@ -268,8 +329,10 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
     let p = b + K_SIMPLE;
     poke32(p, 40); poke32(p + 4, all); poke32(p + 8, 0x100); poke32(p + 12, n);
     poke(p + 16, g + K_PLACES);
-    if s.narrow() { copy(g, b, whole); return twin(s, g); }
-    s.give(g, b, whole)?;
+    if s.narrow() { copy(g, b, whole); } else { s.give(g, b, whole)?; }
+    let mut i = 1u64;
+    while i < n { learn(s, g, i, sure); i += 1; }
+    if s.narrow() { return twin(s, g); }
     Ok(Some(g + K_CONTEXT))
 }
 /// Gives a 32-bit program its CERT_CHAIN_CONTEXT of a chain.

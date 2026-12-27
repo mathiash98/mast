@@ -30,15 +30,17 @@ pub const TLS_1_2: u64 = 8;
 pub const TLS_1_3: u64 = 10;
 
 // A judgement of a chain: made; its error, 0 for trust; a certificate of the chain; let go of; and whether one was revoked,
-// 0 no, 1 yes, 2 unknown, 3 none above it.
+// 0 no, 1 yes, 2 unknown, 3 none above it; and whether more is wrong than dates and what was revoked.
 pub const JUDGE: u64 = 20;
 pub const JUDGED: u64 = 21;
 pub const CHAIN: u64 = 22;
 pub const UNJUDGE: u64 = 23;
 pub const REVOKED: u64 = 24;
-/// JUDGE's ways: it may ask the network, and only the roots that are given count.
+pub const UNTRUSTED: u64 = 25;
+/// JUDGE's ways: it may ask the network, but not for issuers that are missing, and only the roots that are given count.
 pub const ASK_NETWORK: u64 = 16;
 pub const THESE_ROOTS: u64 = 32;
+pub const NO_ISSUERS: u64 = 64;
 
 // A key: from its bytes; a new one; its public half; its bytes; a signature made, and checked; a text encrypted, and
 // decrypted; the secret that two share; let go of; the one of a certificate.

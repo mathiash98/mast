@@ -578,10 +578,125 @@ static void signers() {
     IS(chain_errors(its_root, sizeof its_root), CERT_TRUST_IS_UNTRUSTED_ROOT);
 }
 
+// Chains of the certificates that security.sh made: `errors` is what is wrong with one of a file, `policy` what the policy for a server says of
+// it with `checks` let pass.
+static PCCERT_CONTEXT certificate_in(const char *name) {
+    Bytes b(8192);
+    FILE *f = fopen(name, "rb");
+    CHECK(f);
+    if (!f) return NULL;
+    b.resize(fread(b.data(), 1, b.size(), f));
+    fclose(f);
+    PCCERT_CONTEXT c = CertCreateCertificateContext(X509_ASN_ENCODING, b.data(), (DWORD)b.size());
+    CHECK(c);
+    return c;
+}
+struct Judged { DWORD errors, elements, policy; };
+static Judged judged(PCCERT_CONTEXT c, HCERTCHAINENGINE engine, HCERTSTORE more, DWORD flags, DWORD checks) {
+    CERT_CHAIN_PARA para = { sizeof para };
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    CHECK(CertGetCertificateChain(engine, c, NULL, more, &para, flags, NULL, &chain));
+    HTTPSPolicyCallbackData https = {};
+    https.cbStruct = sizeof https; https.dwAuthType = AUTHTYPE_SERVER; https.fdwChecks = checks;
+    CERT_CHAIN_POLICY_PARA pp = { sizeof pp, 0, &https };
+    CERT_CHAIN_POLICY_STATUS ps = { sizeof ps };
+    CHECK(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &pp, &ps));
+    Judged j = { chain->TrustStatus.dwErrorStatus, chain->rgpChain[0]->cElement, ps.dwError };
+    CertFreeCertificateChain(chain);
+    CertFreeCertificateContext(c);
+    return j;
+}
+static Judged judged(const char *name, HCERTCHAINENGINE engine, HCERTSTORE more, DWORD flags, DWORD checks) { return judged(certificate_in(name), engine, more, flags, checks); }
+// The certificate in the store CA with this name, or NULL.
+static PCCERT_CONTEXT in_ca(const wchar_t *name) {
+    HCERTSTORE s = CertOpenSystemStoreW(0, L"CA");
+    PCCERT_CONTEXT c = CertFindCertificateInStore(s, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, name, NULL);
+    CertCloseStore(s, 0);
+    return c;
+}
+#define STAMPER CertCreateCertificateContext(X509_ASN_ENCODING, stamper, sizeof stamper)
+static const wchar_t STAMPS[] = L"DigiCert Trusted G4 RSA4096 SHA256 TimeStamping CA";
+// What the program before this one learned: one is found without anybody's help.
+static void learned() {
+    Judged j = judged(STAMPER, NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    PCCERT_CONTEXT c = in_ca(STAMPS);
+    CHECK(c && c->cbCertEncoded == sizeof its_issuer && !memcmp(c->pbCertEncoded, its_issuer, sizeof its_issuer));
+    CHECK(!in_ca(L"Mast inter"));
+}
+static HCERTCHAINENGINE only(const char *root) {
+    HCERTSTORE roots = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    PCCERT_CONTEXT c = certificate_in(root);
+    CHECK(CertAddCertificateContextToStore(roots, c, CERT_STORE_ADD_ALWAYS, NULL));
+    CertFreeCertificateContext(c);
+    CERT_CHAIN_ENGINE_CONFIG ec = { sizeof ec };
+    ec.hExclusiveRoot = roots;
+    HCERTCHAINENGINE engine = NULL;
+    CHECK(CertCreateCertificateChainEngine(&ec, &engine));
+    CertCloseStore(roots, 0);
+    return engine;
+}
+static void chains() {
+    // One that has ended and that nobody trusts is both, so a program that lets old ones pass doesn't let it.
+    Judged j = judged("ended.der", NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0x2000);
+    IS(j.errors, CERT_TRUST_IS_NOT_TIME_VALID | CERT_TRUST_IS_UNTRUSTED_ROOT);
+    IS(j.policy, (DWORD)CERT_E_UNTRUSTEDROOT);
+    HCERTCHAINENGINE its = only("ended.der");
+    j = judged("ended.der", its, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0x2000);
+    IS(j.errors, CERT_TRUST_IS_NOT_TIME_VALID);
+    IS(j.policy, 0);
+    IS(judged("ended.der", its, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0).policy, (DWORD)CERT_E_EXPIRED);
+    CertFreeCertificateChainEngine(its);
+
+    // An issuer that nobody gave is fetched from where the certificate says that it is, as a certificate or in a message, unless the program forbids it.
+    HCERTCHAINENGINE below = only("root.der");
+    j = judged("alone.der", below, NULL, 0x2000 /* CERT_CHAIN_DISABLE_AIA */, 0);
+    IS(j.errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    IS(j.elements, 1);
+    IS(judged("alone.der", below, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0).errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    for (const char *name : { "alone.der", "bundled.der" }) {
+        j = judged(name, below, NULL, 0, 0);
+        IS(j.errors, 0);
+        IS(j.elements, 3);
+    }
+    // The store CA helps to build a chain. It isn't a reason for trust, and what the Mac doesn't trust doesn't get there by itself.
+    CHECK(!in_ca(L"Mast inter"));
+    HCERTSTORE ca = CertOpenSystemStoreW(0, L"CA");
+    PCCERT_CONTEXT inter = certificate_in("inter.der"), kept = NULL;
+    CHECK(CertAddCertificateContextToStore(ca, inter, CERT_STORE_ADD_ALWAYS, &kept));
+    j = judged("alone.der", below, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    j = judged("alone.der", NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    IS(j.elements, 2);
+    CHECK(CertDeleteCertificateFromStore(kept));
+    CertFreeCertificateContext(inter);
+    CertCloseStore(ca, 0);
+    CertFreeCertificateChainEngine(below);
+    // One that the Mac trusts is kept there for whoever reads the store later, also after a chain that wasn't good.
+    CHECK(!in_ca(STAMPS));
+    HCERTSTORE given = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    CHECK(CertAddEncodedCertificateToStore(given, X509_ASN_ENCODING, its_issuer, sizeof its_issuer, CERT_STORE_ADD_ALWAYS, NULL));
+    PCCERT_CONTEXT c = STAMPER;
+    CERT_CHAIN_PARA para = { sizeof para };
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    SYSTEMTIME late = { 2040, 1, 0, 1 };
+    FILETIME then;
+    SystemTimeToFileTime(&late, &then);
+    CHECK(CertGetCertificateChain(NULL, c, &then, given, &para, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &chain));
+    CHECK(chain && chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_TIME_VALID);
+    CertFreeCertificateChain(chain);
+    CertFreeCertificateContext(c);
+    CertCloseStore(given, 0);
+    CHECK(in_ca(STAMPS));
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     std::string what = argc > 1 ? argv[1] : "";
-    if (what == "keys") { keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
+    if (what == "keys") { keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "chains") chains(); else if (what == "learned") learned(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
     printf("%s: done, %d failed\n", what.c_str(), failures);
     return failures != 0;
 }
