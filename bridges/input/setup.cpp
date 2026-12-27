@@ -24,7 +24,7 @@ namespace {
 constexpr GUID HID_INTERFACE = mbi::guid_of("4D1E55B2-F16F-11CF-88CB-001111000030"), HID_CLASS = mbi::guid_of("745A17A0-74D3-11D0-B6FE-00A0C90F57DA"), DISPLAY_CLASS = mbi::guid_of("4D36E968-E325-11CE-BFC1-08002BE10318"),
     MONITOR_CLASS = mbi::guid_of("4D36E96E-E325-11CE-BFC1-08002BE10318"), MONITOR_INTERFACE = mbi::guid_of("E6F07B5F-EE97-4A90-B076-33F57BF4EAA7"),
     DISPLAY_INTERFACE = mbi::guid_of("5B45201D-F2F2-4F3B-85BB-30FF1F953599"), PCI_BUS = mbi::guid_of("C8EBDFB0-B510-11D0-80E5-00A0C92542E3"), USB_BUS = mbi::guid_of("9D7DEBBC-C85D-11D1-9EB4-006008C3A19A");
-constexpr DWORD BAD_HANDLE = 6, BAD_DATA = 13, BAD_PARAMETER = 87, SMALL = 122, NO_MORE = 259, NO_SUCH = 1168, NO_SUCH_DEVINST = 0xE000020B, NO_SUCH_INTERFACE = 0xE0000225, INVALID_CLASS = 0xE0000206;
+constexpr DWORD BAD_HANDLE = 6, BAD_DATA = 13, BAD_PARAMETER = 87, SMALL = 122, NO_MORE = 259, NO_SUCH = 1168, NO_SUCH_DEVINST = 0xE000020B, NO_SUCH_INTERFACE = 0xE0000225, INVALID_CLASS = 0xE0000206, NO_CLASS = 0xE0000200;
 
 // A device node, by its number, which stays: 1 is the root, and what goes away keeps its number.
 struct Node {
@@ -125,6 +125,24 @@ HANDLE SetupDiGetClassDevsW(const GUID *k, const WCHAR *e, HWND, DWORD f) { retu
 HANDLE SetupDiGetClassDevsExA(const GUID *k, const char *e, HWND, DWORD f, HANDLE, const char *, void *) { return class_devices(k, e ? e : "", f); }
 HANDLE SetupDiGetClassDevsExW(const GUID *k, const WCHAR *e, HWND, DWORD f, HANDLE, const WCHAR *, void *) { return class_devices(k, e ? narrow(e) : "", f); }
 HANDLE SetupDiCreateDeviceInfoList(const GUID *k, HWND) { std::lock_guard g(lock); sets[++next_set] = { {}, k ? *k : GUID_NULL, false }; return next_set; }
+// Of another computer Windows gives no devices since version 8, and here neither. The page names no error: this one is RPC's, that the
+// computer isn't there.
+bool this_computer(const std::string &name) {
+    if (name.empty()) return true;
+    WCHAR own[64] = {};
+    DWORD room = std::size(own);
+    mbi_addr f = program_function("kernel32.dll", "GetComputerNameW");
+    uint64_t a[] = { reinterpret_cast<uint64_t>(own), reinterpret_cast<uint64_t>(&room) };
+    if (!f || !(host->call_program(f, "i{out:u16*=64}{io:u32}", a) & 0xFFFFFFFF)) return false;
+    return !strcasecmp(name.c_str() + (name.compare(0, 2, "\\\\") ? 0 : 2), narrow(own).c_str());
+}
+HANDLE new_list(const GUID *k, HWND w, const std::string &machine, const void *reserved) {
+    if (!reserved && this_computer(machine)) return SetupDiCreateDeviceInfoList(k, w);
+    host->set_last_error(reserved ? BAD_PARAMETER : 1722);
+    return NO_HANDLE;
+}
+HANDLE SetupDiCreateDeviceInfoListExA(const GUID *k, HWND w, const char *machine, void *reserved) { return new_list(k, w, machine ? machine : "", reserved); }
+HANDLE SetupDiCreateDeviceInfoListExW(const GUID *k, HWND w, const WCHAR *machine, void *reserved) { return new_list(k, w, machine ? narrow(machine) : "", reserved); }
 BOOL SetupDiDestroyDeviceInfoList(HANDLE h) { std::lock_guard g(lock); return sets.erase(h) ? 1 : no(BAD_HANDLE); }
 BOOL SetupDiDeleteDeviceInfo(HANDLE h, const DEVINFO *of) {
     std::lock_guard g(lock);
@@ -141,6 +159,30 @@ BOOL SetupDiDeleteDeviceInfo(HANDLE h, const DEVINFO *of) {
 BOOL SetupGetInfDriverStoreLocationW(const WCHAR *, const void *, const WCHAR *, WCHAR *, DWORD, DWORD *) { return no(2); }
 BOOL SetupGetInfDriverStoreLocationA(const char *, const void *, const char *, char *, DWORD, DWORD *) { return no(2); }
 bool set_of(HANDLE h, Set &out) { std::lock_guard g(lock); auto i = sets.find(h); if (i == sets.end()) return false; out = i->second; return true; }
+// The setup class that a list was made for. One of interfaces has none, though it was made with the interfaces' GUID.
+GUID class_of(const Set &s) { return s.interfaces ? GUID_NULL : s.kind; }
+BOOL SetupDiGetDeviceInfoListClass(HANDLE h, GUID *out) {
+    Set s;
+    if (!set_of(h, s)) return no(BAD_HANDLE);
+    if (!out) return no(BAD_PARAMETER);
+    if (class_of(s) == GUID_NULL) return no(NO_CLASS);
+    *out = class_of(s);
+    return 1;
+}
+// SP_DEVINFO_LIST_DETAIL_DATA: its size, the class, a handle to another computer and that one's name of 263 characters. The size,
+// which the program sets, is that of its own kind; Mast's lists are of this computer, so the last two stay empty.
+template <class T> BOOL list_detail(HANDLE h, void *out) {
+    const size_t name = host->narrow ? 24 : 32, align = host->narrow ? sizeof(T) : 8, size = (name + 263 * sizeof(T) + align - 1) / align * align;
+    Set s;
+    if (!set_of(h, s)) return no(BAD_HANDLE);
+    if (!out || *static_cast<DWORD *>(out) != size) return no(1784);
+    auto kind = class_of(s);
+    memset(static_cast<char *>(out) + 4, 0, size - 4);
+    memcpy(static_cast<char *>(out) + 4, &kind, sizeof kind);
+    return 1;
+}
+BOOL SetupDiGetDeviceInfoListDetailA(HANDLE h, void *out) { return list_detail<char>(h, out); }
+BOOL SetupDiGetDeviceInfoListDetailW(HANDLE h, void *out) { return list_detail<WCHAR>(h, out); }
 void describe(const Node &n, mbi::io<DEVINFO> out) { out->kind = n.kind; out->instance = n.number; out->reserved = 0; }
 BOOL SetupDiEnumDeviceInfo(HANDLE h, DWORD index, mbi::io<DEVINFO> out) {
     Set s;
@@ -484,14 +526,20 @@ template <class T> BOOL copy_inf(const std::string &source, DWORD style, T *out,
 }
 BOOL SetupCopyOEMInfA(const char *from, const char *, DWORD, DWORD style, char *o, DWORD n, DWORD *need, mbi::out<char *> part) { return from ? copy_inf<char>(from, style, o, n, need, part) : no(BAD_PARAMETER); }
 BOOL SetupCopyOEMInfW(const WCHAR *from, const WCHAR *, DWORD, DWORD style, WCHAR *o, DWORD n, DWORD *need, mbi::out<WCHAR *> part) { return from ? copy_inf<WCHAR>(narrow(from), style, o, n, need, part) : no(BAD_PARAMETER); }
-struct Kind { const char *name; GUID guid; };
-constexpr Kind KINDS[] = { { "HIDClass", HID_CLASS }, { "Display", DISPLAY_CLASS }, { "Monitor", MONITOR_CLASS } };
-template <class T> BOOL class_name(const GUID *g, T *out, DWORD room, DWORD *need) {
-    for (auto &k : KINDS) if (g && k.guid == *g) { auto t = text_as<T>(k.name); if (need) *need = static_cast<DWORD>(t.size() + 1); if (!out || room < t.size() + 1) return no(SMALL); memcpy(out, t.c_str(), (t.size() + 1) * sizeof(T)); return 1; }
+// The classes, with the names that Microsoft's list of the classes has for people.
+struct Kind { const char *name, *shown; GUID guid; };
+constexpr Kind KINDS[] = { { "HIDClass", "Human Interface Devices (HID)", HID_CLASS }, { "Display", "Display Adapters", DISPLAY_CLASS }, { "Monitor", "Monitor", MONITOR_CLASS } };
+template <class T> BOOL class_name(const GUID *g, T *out, DWORD room, DWORD *need, const char *Kind::*which = &Kind::name) {
+    for (auto &k : KINDS) if (g && k.guid == *g) { auto t = text_as<T>(k.*which); if (need) *need = static_cast<DWORD>(t.size() + 1); if (!out || room < t.size() + 1) return no(SMALL); memcpy(out, t.c_str(), (t.size() + 1) * sizeof(T)); return 1; }
     return no(INVALID_CLASS);
 }
 BOOL SetupDiClassNameFromGuidA(const GUID *g, char *o, DWORD n, DWORD *need) { return class_name(g, o, n, need); }
 BOOL SetupDiClassNameFromGuidW(const GUID *g, WCHAR *o, DWORD n, DWORD *need) { return class_name(g, o, n, need); }
+template <class T> BOOL class_description(const GUID *g, T *out, DWORD room, DWORD *need, const std::string &machine = "") { return this_computer(machine) ? class_name(g, out, room, need, &Kind::shown) : no(1722); }
+BOOL SetupDiGetClassDescriptionA(const GUID *g, char *o, DWORD n, DWORD *need) { return class_description(g, o, n, need); }
+BOOL SetupDiGetClassDescriptionW(const GUID *g, WCHAR *o, DWORD n, DWORD *need) { return class_description(g, o, n, need); }
+BOOL SetupDiGetClassDescriptionExA(const GUID *g, char *o, DWORD n, DWORD *need, const char *machine, void *) { return class_description(g, o, n, need, machine ? machine : ""); }
+BOOL SetupDiGetClassDescriptionExW(const GUID *g, WCHAR *o, DWORD n, DWORD *need, const WCHAR *machine, void *) { return class_description(g, o, n, need, machine ? narrow(machine) : ""); }
 BOOL class_guids(const std::string &name, GUID *out, DWORD room, DWORD *need) {
     if (!need) return no(BAD_PARAMETER);
     *need = 0;
@@ -768,9 +816,9 @@ DWORD CM_MapCrToWin32Err(DWORD r, DWORD other) {
 #define CONFIG E(CM_Get_Device_ID_Size), E(CM_Get_Device_IDA), E(CM_Get_Device_IDW), E(CM_Get_Parent), E(CM_Get_Child), E(CM_Get_Sibling), E(CM_Locate_DevNodeA), E(CM_Locate_DevNodeW), E(CM_Get_DevNode_Status), \
     E(CM_Get_DevNode_Registry_PropertyA), E(CM_Get_DevNode_Registry_PropertyW), E(CM_Get_Device_Interface_List_SizeA), E(CM_Get_Device_Interface_List_SizeW), E(CM_Get_Device_Interface_ListA), E(CM_Get_Device_Interface_ListW), \
     E(CM_Get_Device_ID_List_SizeA), E(CM_Get_Device_ID_List_SizeW), E(CM_Get_Device_ID_ListA), E(CM_Get_Device_ID_ListW), E(CM_Open_DevNode_Key), E(CM_Enable_DevNode), E(CM_Disable_DevNode), E(CM_MapCrToWin32Err), E(CMP_WaitNoPendingInstallEvents)
-const mbi_export setupapi[] = { E(SetupDiGetClassDevsA), E(SetupDiGetClassDevsW), E(SetupDiGetClassDevsExA), E(SetupDiGetClassDevsExW), E(SetupDiCreateDeviceInfoList), E(SetupDiDestroyDeviceInfoList), E(SetupDiEnumDeviceInfo), E(SetupDiEnumDeviceInterfaces),
+const mbi_export setupapi[] = { E(SetupDiGetClassDevsA), E(SetupDiGetClassDevsW), E(SetupDiGetClassDevsExA), E(SetupDiGetClassDevsExW), E(SetupDiCreateDeviceInfoList), E(SetupDiCreateDeviceInfoListExA), E(SetupDiCreateDeviceInfoListExW), E(SetupDiGetDeviceInfoListClass), E(SetupDiGetDeviceInfoListDetailA), E(SetupDiGetDeviceInfoListDetailW), E(SetupDiDestroyDeviceInfoList), E(SetupDiEnumDeviceInfo), E(SetupDiEnumDeviceInterfaces),
     E(SetupDiGetDevicePropertyKeys), E(SetupDiGetDeviceInterfaceAlias), E(SetupDiGetDeviceInterfaceDetailA), E(SetupDiGetDeviceInterfaceDetailW), E(SetupDiGetDeviceRegistryPropertyA), E(SetupDiGetDeviceRegistryPropertyW), E(SetupDiSetDeviceRegistryPropertyA), E(SetupDiSetDeviceRegistryPropertyW), E(SetupDiGetDevicePropertyW), E(SetupDiGetDeviceInterfacePropertyW), E(SetupDiGetDeviceInstanceIdA),
-    E(SetupDiGetDeviceInstanceIdW), E(SetupDiOpenDevRegKey), E(SetupDiOpenDeviceInterfaceRegKey), E(SetupDiOpenDeviceInterfaceA), E(SetupDiOpenDeviceInterfaceW), E(SetupDiClassNameFromGuidA), E(SetupDiClassNameFromGuidW), E(SetupDiClassGuidsFromNameA),
+    E(SetupDiGetDeviceInstanceIdW), E(SetupDiOpenDevRegKey), E(SetupDiOpenDeviceInterfaceRegKey), E(SetupDiOpenDeviceInterfaceA), E(SetupDiOpenDeviceInterfaceW), E(SetupDiClassNameFromGuidA), E(SetupDiClassNameFromGuidW), E(SetupDiClassGuidsFromNameA), E(SetupDiGetClassDescriptionA), E(SetupDiGetClassDescriptionW), E(SetupDiGetClassDescriptionExA), E(SetupDiGetClassDescriptionExW),
     E(SetupDiClassGuidsFromNameW), E(SetupDiOpenDeviceInfoA), E(SetupDiOpenDeviceInfoW), E(SetupCopyOEMInfA),
     E(SetupDiBuildDriverInfoList), E(SetupDiDestroyDriverInfoList), E(SetupDiEnumDriverInfoA), E(SetupDiEnumDriverInfoW), E(SetupDiGetDeviceInstallParamsA), E(SetupDiGetDeviceInstallParamsW), E(SetupDiSetDeviceInstallParamsA),
     E(SetupDiSetDeviceInstallParamsW), E(SetupCopyOEMInfW), E(SetupDiDeleteDeviceInfo), E(SetupGetInfDriverStoreLocationW), E(SetupGetInfDriverStoreLocationA),

@@ -450,6 +450,28 @@ static void devices() {
     CHECK(SetupDiOpenDeviceInfoW(set, ids.data(), NULL, 0, &opened)); IS(opened.DevInst, d);
     CHECK(SetupDiDestroyDeviceInfoList(set)); CHECK(!SetupDiDestroyDeviceInfoList(set)); IS(GetLastError(), ERROR_INVALID_HANDLE);
 
+    // The Ex forms, which SteamVR's vrserver uses: a list that starts empty, for a class or none.
+    char here[64] = "\\\\"; n = sizeof here - 2; CHECK(GetComputerNameA(here + 2, &n));
+    GUID of = {};
+    set = SetupDiCreateDeviceInfoListExA(NULL, NULL, NULL, NULL); CHECK(set != INVALID_HANDLE_VALUE);
+    CHECK(!SetupDiGetDeviceInfoListClass(set, &of)); IS(GetLastError(), ERROR_NO_ASSOCIATED_CLASS);
+    SP_DEVINFO_LIST_DETAIL_DATA_A la; memset(&la, 0x55, sizeof la); la.cbSize = sizeof la;
+    CHECK(SetupDiGetDeviceInfoListDetailA(set, &la)); of = {}; CHECK(!memcmp(&la.ClassGuid, &of, 16) && !la.RemoteMachineHandle && !la.RemoteMachineName[0] && la.cbSize == sizeof la);
+    CHECK(SetupDiOpenDeviceInfoW(set, ids.data(), NULL, 0, &opened)); IS(opened.DevInst, d);
+    CHECK(SetupDiDestroyDeviceInfoList(set));
+    set = SetupDiCreateDeviceInfoListExA(&display, NULL, here, NULL); CHECK(set != INVALID_HANDLE_VALUE); CHECK(SetupDiDestroyDeviceInfoList(set));
+    set = SetupDiCreateDeviceInfoListExW(&display, NULL, L"", NULL); CHECK(set != INVALID_HANDLE_VALUE);
+    CHECK(!SetupDiEnumDeviceInfo(set, 0, &opened)); IS(GetLastError(), ERROR_NO_MORE_ITEMS);
+    CHECK(SetupDiGetDeviceInfoListClass(set, &of)); CHECK(!memcmp(&of, &display, 16));
+    SP_DEVINFO_LIST_DETAIL_DATA_W lw; memset(&lw, 0x55, sizeof lw); lw.cbSize = sizeof lw;
+    CHECK(SetupDiGetDeviceInfoListDetailW(set, &lw)); CHECK(!memcmp(&lw.ClassGuid, &display, 16) && !lw.RemoteMachineHandle && !lw.RemoteMachineName[0]);
+    lw.cbSize = 5; CHECK(!SetupDiGetDeviceInfoListDetailW(set, &lw)); IS(GetLastError(), ERROR_INVALID_USER_BUFFER);
+    CHECK(SetupDiDestroyDeviceInfoList(set)); CHECK(!SetupDiGetDeviceInfoListClass(set, &of)); IS(GetLastError(), ERROR_INVALID_HANDLE);
+    CHECK(SetupDiCreateDeviceInfoListExA(NULL, NULL, "\\\\NOBODY-HERE", NULL) == INVALID_HANDLE_VALUE);
+    CHECK(SetupDiCreateDeviceInfoListExW(NULL, NULL, NULL, &of) == INVALID_HANDLE_VALUE); IS(GetLastError(), ERROR_INVALID_PARAMETER);
+    char says[64]; CHECK(SetupDiGetClassDescriptionExA(&display, says, sizeof says, &n, NULL, NULL)); CHECK(!strcmp(says, "Display Adapters")); IS(n, 17);
+    CHECK(!SetupDiGetClassDescriptionW(&display, name, 3, &n)); IS(GetLastError(), ERROR_INSUFFICIENT_BUFFER); IS(n, 17);
+
     // An INF file, with a catalog.
     char temp[MAX_PATH], inf[MAX_PATH + 16], cat[MAX_PATH + 16];
     GetTempPathA(sizeof temp, temp);
