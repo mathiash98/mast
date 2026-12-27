@@ -4,7 +4,7 @@
 // Who gets a signal: a thread that waits for it when it is given, whatever the program does to the object the moment after. And what ends
 // a wait besides: a port that closes, a timer that is stopped, a thread pool's group that goes.
 //
-// signals.exe part NAME: another process of this program's, see `across`.
+// signals.exe HOW NAME: another process of this program's, see `part`.
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
 #include <stdio.h>
@@ -302,44 +302,59 @@ static void keys(void) {
     }
 }
 
-// Two processes: an event that the other one sets and resets at once.
-static DWORD WINAPI hears(void *time) {
-    InterlockedIncrement(&ready);
-    if (WaitForSingleObject(object, (DWORD)(INT_PTR)time) == WAIT_OBJECT_0) InterlockedIncrement(&woke);
-    return 0;
+// Two processes. One sets events that the other has too: `pulses` sets and resets at once, `busy` sets the same one over and over.
+static HANDLE another(const char *how, const char *name) {
+    char line[400], self[260];
+    GetModuleFileNameA(NULL, self, sizeof self);
+    sprintf(line, "\"%s\" %s %s", self, how, name);
+    STARTUPINFOA si = { .cb = sizeof si }; PROCESS_INFORMATION pi;
+    CHECK(CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi));
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
 }
-static int part(const char *name) {
+static int part(const char *how, const char *name) {
     HANDLE e = OpenEventA(EVENT_ALL_ACCESS, FALSE, name);
     if (!e) return 1;
-    for (int i = 0; i < 20; i++) { Sleep(20); if (i & 1) PulseEvent(e); else { SetEvent(e); ResetEvent(e); } }
+    if (!strcmp(how, "pulses")) for (int i = 0; i < 20; i++) { Sleep(20); if (i & 1) PulseEvent(e); else { SetEvent(e); ResetEvent(e); } }
+    else for (ULONGLONG end = GetTickCount64() + 500; GetTickCount64() < end; ) SetEvent(e);
     return 0;
 }
 static void across(void) {
-    char name[64], line[400], self[260];
+    char name[64];
     sprintf(name, "mast-signals-%lu", GetCurrentProcessId());
-    GetModuleFileNameA(NULL, self, sizeof self);
-    sprintf(line, "\"%s\" part %s", self, name);
     object = CreateEventA(NULL, TRUE, FALSE, name);
     ready = woke = 0;
     HANDLE h[4];
-    for (int i = 0; i < 4; i++) h[i] = start(hears, 10000);
+    for (int i = 0; i < 4; i++) h[i] = start(waits, 10000);
     asleep(4);
-    STARTUPINFOA si = { .cb = sizeof si }; PROCESS_INFORMATION pi;
-    CHECK(CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi));
+    HANDLE p = another("pulses", name);
     ended(h, 4);
     CHECK(woke == 4);
-    WaitForSingleObject(pi.hProcess, 20000);
-    // A free mutex that others look at all the time is free.
+    ended(&p, 1);
     CloseHandle(object);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+}
+// What is set the whole time is set for a look that doesn't wait, though the other process has its lock at that moment.
+static void looked_at(void) {
+    char name[64];
+    sprintf(name, "mast-looked-at-%lu", GetCurrentProcessId());
+    HANDLE both[2] = { CreateEventA(NULL, TRUE, TRUE, name), CreateMutexA(NULL, FALSE, NULL) };
+    int no = 0;
+    HANDLE p = another("busy", name);
+    while (WaitForSingleObject(p, 0) == WAIT_TIMEOUT) for (int i = 0; i < 200; i++) {
+        if (WaitForSingleObject(both[0], 0) != WAIT_OBJECT_0) no++;
+        if (WaitForMultipleObjects(2, both, TRUE, 0) != WAIT_OBJECT_0) no++; else ReleaseMutex(both[1]);
+    }
+    if (no) printf("%d looks said that it isn't set\n", no);
+    CHECK(!no);
+    CloseHandle(p); CloseHandle(both[0]); CloseHandle(both[1]);
 }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (argc == 3 && !strcmp(argv[1], "part")) return part(argv[2]);
+    if (argc == 3) return part(argv[1], argv[2]);
     const char *only = argc > 1 ? argv[1] : "";
 #define PART(f) if (!*only || !strcmp(only, #f)) f()
-    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers);
+    PART(signals); PART(mutexes); PART(ports); PART(keys); PART(handles); PART(pools); PART(timers); PART(twice); PART(looked_at);
     printf("signals: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

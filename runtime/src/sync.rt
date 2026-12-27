@@ -100,7 +100,8 @@ fn ready(o: u64, me: u64) -> bool {
 fn take(o: u64, me: u64) -> bool {
     match peek(o + TYPE) {
         EVENT | TIMER => { if peek(o + LIMIT) == 0 { poke(o + SIGNAL, 0); } false }
-        SEMAPHORE => { poke(o + SIGNAL, peek(o + SIGNAL) - 1); false }
+        // It may be among those of a wait for all twice, by two handles.
+        SEMAPHORE => { if peek(o + SIGNAL) != 0 { poke(o + SIGNAL, peek(o + SIGNAL) - 1); } false }
         MUTANT => {
             poke(o + SIGNAL, peek(o + SIGNAL) + 1);
             poke(o + OWNER, me);
@@ -113,14 +114,14 @@ fn take(o: u64, me: u64) -> bool {
 }
 
 /// What ends a wait of the thread `me` now, if anything does: the number of the object, with ABANDONED added for a mutant whose
-/// owner ended.
-fn ended<S: Sys>(s: &S, list: u64, count: u64, all: bool, me: u64) -> Option<u64> {
+/// owner ended. An object that other processes share is looked at under its lock. If another has that at the moment, the object counts
+/// as not signalled, or, if it is the `last` look, that is waited for: programs ask with a wait of no time whether they are the only one.
+fn ended<S: Sys>(s: &S, list: u64, count: u64, all: bool, me: u64, last: bool) -> Option<u64> {
     if !all {
         let mut i = 0u64;
         while i < count {
             let o = peek(list + 8 * i);
-            // An object that other processes share is looked at under its lock, or next time if another has it.
-            if crate::shared_object::begin(s, o, false) {
+            if crate::shared_object::begin(s, o, last) {
                 let r = if ready(o, me) { Some(if take(o, me) { ABANDONED + i } else { i }) } else { None };
                 crate::shared_object::end(s, o);
                 if r.is_some() { return r; }
@@ -131,7 +132,17 @@ fn ended<S: Sys>(s: &S, list: u64, count: u64, all: bool, me: u64) -> Option<u64
     }
     // All at once: under all of their locks.
     let mut held = 0u64;
-    while held < count { if !crate::shared_object::begin(s, peek(list + 8 * held), false) { break; } held += 1; }
+    let mut tries = 0u64;
+    while held < count {
+        let o = peek(list + 8 * held);
+        if crate::shared_object::begin(s, o, false) { held += 1; continue; }
+        if !last || tries == 100 { break; }
+        // Not while it has the others: another process may have this one and want those.
+        while held != 0 { held -= 1; crate::shared_object::end(s, peek(list + 8 * held)); }
+        crate::shared_object::begin(s, o, true);
+        crate::shared_object::end(s, o);
+        tries += 1;
+    }
     let mut n = 0u64;
     if held == count {
         let mut i = 0u64;
@@ -194,7 +205,7 @@ pub fn signal<S: Sys>(s: &S, o: u64) {
             if !all { woken += 1; if woken == ON_THEIR_WAY { return; } }
         } else {
             if !ready(o, 0) { return; }
-            match ended(s, list, count, all, peek(t + THREAD_ID)) {
+            match ended(s, list, count, all, peek(t + THREAD_ID), false) {
                 Some(r) => { poke(w + W_RESULT, r + 1); rouse(s, t); }
                 // Another process may have the lock of one of them at this moment.
                 None => if crate::shared_object::any_shared(list, count) { rouse(s, t); }
@@ -246,12 +257,14 @@ fn wait_in<S: Sys>(s: &S, list: u64, count: u64, all: bool, end: u64, alertable:
         if peek(w + W_RESULT) != 0 { break peek(w + W_RESULT) - 1; }
         if alertable && s.t(APCS) != 0 { break USER_APC; }
         if packet && crate::port::gone(peek(list)) { break ABANDONED; }
-        if let Some(r) = ended(s, list, count, all, s.t(THREAD_ID)) { break r; }
+        let foreign = crate::shared_object::any_shared(list, count);
+        let last = foreign && left(s, end) == 0;
+        if let Some(r) = ended(s, list, count, all, s.t(THREAD_ID), last) { break r; }
         if word != 0 && peek(word) != 0 { break CHANGED; }
         let mut units = least(left(s, end), crate::timer::soonest(s, list, count, alertable));
         // Another process can't wake it: it looks again in a while, sooner at first.
-        if crate::shared_object::any_shared(list, count) { units = least(units, polled); polled = least(2 * polled, crate::shared_object::POLL); }
-        if units == 0 { if left(s, end) == 0 { break TIMEOUT; } continue; }
+        if foreign { units = least(units, polled); polled = least(2 * polled, crate::shared_object::POLL); }
+        if units == 0 { if last || !foreign && left(s, end) == 0 { break TIMEOUT; } continue; }
         if !looked { looked = true; if crate::threads::calm(s) { continue; } }
         poke32(s.thread() + WAKE, 0);
         if !on { on = true; enlist(s, list, count, true); }

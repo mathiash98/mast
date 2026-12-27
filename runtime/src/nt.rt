@@ -602,7 +602,8 @@ pub fn NtReleaseSemaphore<S: Sys>(s: &S, handle: u64, by: u64, old: u64) -> Answ
     sync::signal(s, o);
     Ok(SUCCESS)
 }
-/// Waits for the objects of `count` handles in the guest's memory.
+/// Waits for the objects of `count` handles in the guest's memory. For all of them, none may be there twice, as Microsoft's page on
+/// WaitForMultipleObjects has it.
 pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u64, alertable: bool) -> Answer {
     if count == 0 || count > 64 { return Ok(INVALID_PARAMETER_1); }
     let list = scratch(s, 8 * count);
@@ -612,6 +613,8 @@ pub fn wait_handles<S: Sys>(s: &S, handles: u64, count: u64, all: bool, limit: u
             Ok(o) => if peek(o + object::TYPE) == KEY { return Ok(OBJECT_TYPE_MISMATCH); } else { poke(list + 8 * i, o) },
             Err(e) => return Ok(e),
         }
+        let mut k = if all { 0 } else { i };
+        while k < i { if peek(list + 8 * k) == peek(list + 8 * i) && (s.r64(handles + 8 * k)? ^ s.r64(handles + 8 * i)?) >> 2 == 0 { return Ok(INVALID_PARAMETER_MIX); } k += 1; }
         i += 1;
     }
     sync::wait(s, list, count, all, limit, alertable)
