@@ -573,6 +573,8 @@ static uint32_t add_reached(void *function, const char *text, const void *const 
 
 // Interfaces, by their IIDs.
 
+// The table is read without the lock of `tables` while another bridge may add to it: its size stands in front of it, a larger one is
+// whole before anybody sees it, and the old ones stay, which together are smaller than the last.
 static const mbi_interface **interfaces;
 static size_t interface_room, interface_count;
 static uint64_t iid_hash(const uint8_t *iid) { uint64_t a, b; memcpy(&a, iid, 8); memcpy(&b, iid + 8, 8); return (a ^ b * 31) * 0x9E3779B97F4A7C15ull >> 20; }
@@ -581,9 +583,11 @@ static int as_windows(const mbi_interface *of) { return of->method_count && of->
 // Two engines may describe the same interface, each with its own convention: a program that has Direct3D 9 from Mullion and 11 from
 // D3DMetal has both. An object is only what its own engine says.
 static const mbi_interface *interface_of(const uint8_t *iid, int windows) {
-    if (!interface_room) return NULL;
-    for (size_t i = iid_hash(iid) & (interface_room - 1); interfaces[i]; i = (i + 1) & (interface_room - 1))
-        if (!memcmp(interfaces[i]->iid, iid, 16) && as_windows(interfaces[i]) == windows) return interfaces[i];
+    const mbi_interface **all = __atomic_load_n(&interfaces, __ATOMIC_ACQUIRE), *of;
+    if (!all) return NULL;
+    size_t room = (size_t)all[-1];
+    for (size_t i = iid_hash(iid) & (room - 1); (of = __atomic_load_n(&all[i], __ATOMIC_ACQUIRE)); i = (i + 1) & (room - 1))
+        if (!memcmp(of->iid, iid, 16) && as_windows(of) == windows) return of;
     return NULL;
 }
 // An interface that no bridge describes, as a private one of an engine's, has IUnknown's methods first all the same. A layer
@@ -603,20 +607,23 @@ const mbi_interface *bridge_interface(const uint8_t *iid) {
     bridge_unlock();
     return of;
 }
+static void put_interface(const mbi_interface **all, size_t room, const mbi_interface *of) {
+    size_t i = iid_hash(of->iid) & (room - 1);
+    while (all[i]) i = (i + 1) & (room - 1);
+    __atomic_store_n(&all[i], of, __ATOMIC_RELEASE);
+}
 static void add_interface(const mbi_interface *of) {
     if (interface_of(of->iid, as_windows(of))) return;
     if (2 * (interface_count + 1) > interface_room) {
-        const mbi_interface **old = interfaces;
-        size_t room = interface_room;
-        interface_room = room ? 2 * room : 1024;
-        interfaces = calloc(interface_room, sizeof *interfaces);
-        interface_count = 0;
-        for (size_t i = 0; i < room; i++) if (old[i]) add_interface(old[i]);
-        free(old);
+        size_t room = interface_room ? 2 * interface_room : 1024;
+        const mbi_interface **more = calloc(room + 1, sizeof *more);
+        if (!more) return;
+        *more++ = (const mbi_interface *)room;
+        for (size_t i = 0; i < interface_room; i++) if (interfaces[i]) put_interface(more, room, interfaces[i]);
+        __atomic_store_n(&interfaces, more, __ATOMIC_RELEASE);
+        interface_room = room;
     }
-    size_t i = iid_hash(of->iid) & (interface_room - 1);
-    while (interfaces[i]) i = (i + 1) & (interface_room - 1);
-    interfaces[i] = of;
+    put_interface(interfaces, interface_room, of);
     interface_count++;
 }
 
