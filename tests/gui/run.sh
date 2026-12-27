@@ -173,6 +173,7 @@ for bits in "" 32; do
     l="$m/My Library ö"
     mkdir -p "$l/steamapps"
     printf one > "$l/steamapps/one.acf"; printf v > "$l/libraryfolder.vdf"
+    ln -s steamapps "$l/beside"; ln -s "$(cd "$l" && pwd -P)/steamapps" "$l/elsewhere"
     MAST_PANEL_ANSWER="$l/libraryfolder.vdf|$l|$l" MAST_CONTAINERS="$f/containers" "$mast" run "$out/program/folders$bits.exe" || code=$((code + 1))
     MAST_CONTAINERS="$f/containers" "$mast" run "$out/program/folders$bits.exe" again || code=$((code + 1))
     [ "$(cat "$l/steamapps/common/made.txt" 2>/dev/null)" = made ] || { echo "FAIL: what a program makes in a picked folder isn't on the Mac"; code=$((code + 1)); }

@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <winioctl.h>
 #include <stdio.h>
 #include <wchar.h>
 
@@ -66,6 +67,20 @@ static void look(wchar_t d) {
     h = CreateFileW(q, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     DWORD n = GetFinalPathNameByHandleW(h, q, MAX_PATH, 0);
     CHECK(n && !_wcsicmp(q + 4, p), "its whole path: %ls", n ? q : L"(none)");
+    CloseHandle(h);
+    // By a link of the Mac's to a folder beside it: the file is where the link leads, and the link says where that is.
+    swprintf(q, MAX_PATH, L"%lc:\\" NAME L"\\beside\\one.acf", d);
+    h = CreateFileW(q, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    n = h == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleW(h, q, MAX_PATH, 0);
+    CHECK(n && !_wcsicmp(q + 4, p), "its whole path by a link: %ls", n ? q : L"(none)");
+    CloseHandle(h);
+    swprintf(q, MAX_PATH, L"%lc:\\" NAME L"\\elsewhere", d);
+    h = CreateFileW(q, GENERIC_READ, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    static struct { DWORD tag; WORD size, none, real, real_size, print, print_size; DWORD flags; WCHAR text[2000]; } link;
+    memset(&link, 0, sizeof link);
+    CHECK(DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, &link, sizeof link, &n, NULL), "the link: %lu", GetLastError());
+    swprintf(q, MAX_PATH, L"%lc:\\" NAME L"\\steamapps", d);
+    CHECK(link.print_size == 2 * wcslen(q) && !_wcsnicmp(link.text + link.print / 2, q, wcslen(q)), "where the link leads: %.*ls", link.print_size / 2, link.text + link.print / 2);
     CloseHandle(h);
     // Nothing is made or taken away in the root.
     swprintf(p, MAX_PATH, L"%lc:\\new.txt", d);
