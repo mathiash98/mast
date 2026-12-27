@@ -189,6 +189,9 @@ const UNREAD: u64 = 0x4000;
 const FAILED: u64 = 0x8000;
 /// Its last handle was closed, and only calls that still wait for it know it.
 const GONE: u64 = 0x4000000;
+/// IP_RECVTOS and IP_RECVECN, or IPv6's, were asked for: one option of the host's, and two messages for WSARecvMsg.
+const WANTS_TOS: u64 = 0x8000000;
+const WANTS_ECN: u64 = 0x10000000;
 /// The events of WSAEventSelect that may be recorded again: FD_READ, FD_WRITE and the rest by their bits.
 const ENABLED_SHIFT: u64 = 16;
 
@@ -588,7 +591,8 @@ const Q_ADDRESS_SIZE: u64 = 56;
 /// The completion routine, and the thread that asked, whose APC it is.
 const Q_ROUTINE: u64 = 64;
 const Q_THREAD: u64 = 72;
-/// AcceptEx: the socket that takes the connection, its buffer, and the sizes of its parts.
+/// AcceptEx: the socket that takes the connection, its buffer, and the sizes of its parts. Of a send the last two are its control
+/// data in the host's form, kept, and its size; of WSARecvMsg the buffer is the WSAMSG.
 const Q_OTHER: u64 = 80;
 const Q_BUFFER: u64 = 88;
 const Q_SIZES: u64 = 96;
@@ -604,6 +608,8 @@ const K_ACCEPT: u64 = 3;
 const K_CONNECT: u64 = 4;
 /// AcceptEx that accepted, and waits for the first data on the new socket.
 const K_ACCEPT_DATA: u64 = 5;
+/// WSARecvMsg.
+const K_RECEIVE_MESSAGE: u64 = 6;
 
 /// A record for `child::watch` of this kind is the waiter.
 pub const SOCKET_WAITER: u64 = 2;
@@ -620,6 +626,7 @@ fn new_request<S: Sys>(s: &S, o: u64, kind: u64, overlapped: u64, routine: u64) 
 fn free_request(q: u64) {
     if peek(q + Q_BUFFERS) != 0 { give_back(peek(q + Q_BUFFERS)); }
     if peek(q + Q_KIND) == K_SEND && peek(q + Q_ADDRESS) != 0 { give_back(peek(q + Q_ADDRESS)); }
+    if peek(q + Q_KIND) == K_SEND && peek(q + Q_BUFFER) != 0 { give_back(peek(q + Q_BUFFER)); }
     give_back(q);
 }
 
@@ -857,6 +864,15 @@ fn serve_reads<S: Sys>(s: &S, o: u64) {
                     Ok(n) => { dequeue(o, SR_READS); finish_queued(s, o, q, SUCCESS, n, 0); }
                 }
             }
+            K_RECEIVE_MESSAGE => {
+                match receive_message(s, o, peek(q + Q_BUFFERS), peek(q + Q_COUNT), peek(q + Q_FLAGS), peek(q + Q_BUFFER)) {
+                    Err(EAGAIN) => return,
+                    Err(e) => { dequeue(o, SR_READS); finish_queued(s, o, q, status_of(e), 0, 0); }
+                    Ok((n, truncated)) => { dequeue(o, SR_READS); finish_queued(s, o, q, if truncated { BUFFER_OVERFLOW } else { SUCCESS }, n, 0); }
+                }
+                enable(o, FD_READ);
+                if record(o) != 0 { clear_flag(o, UNREAD); }
+            }
             _ => {
                 let address = peek(q + Q_ADDRESS);
                 match receive(s, o, peek(q + Q_BUFFERS), peek(q + Q_COUNT), peek(q + Q_FLAGS), address != 0) {
@@ -891,7 +907,7 @@ fn serve_writes<S: Sys>(s: &S, o: u64) {
             poke(q + Q_KIND, K_SEND);
         }
         let to = peek(q + Q_ADDRESS);
-        match send_some(s, o, peek(q + Q_BUFFERS), peek(q + Q_COUNT), peek(q + Q_DONE), peek(q + Q_FLAGS), to, peek(q + Q_ADDRESS_SIZE)) {
+        match send_some(s, o, peek(q + Q_BUFFERS), peek(q + Q_COUNT), peek(q + Q_DONE), peek(q + Q_FLAGS), (to, peek(q + Q_ADDRESS_SIZE)), (peek(q + Q_BUFFER), peek(q + Q_SIZES))) {
             Err(EAGAIN) => return,
             Err(e) => { dequeue(o, SR_WRITES); finish_queued(s, o, q, status_of(e), peek(q + Q_DONE), 0); }
             Ok(n) => {
@@ -1024,11 +1040,13 @@ fn receive_into<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Result<u64, u64> {
 }
 
 /// Sends what it can now from WSABUFs, past the first `skip` bytes: how many went. A datagram socket that isn't
-/// connected sends to `to`, the host's form of an address; a stream ignores it, as Windows does.
-fn send_some<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, skip: u64, flags: u64, to: u64, to_size: u64) -> Result<u64, u64> {
+/// connected sends to `to`, the host's form of an address and its size, with control data in that form; a stream ignores both, as
+/// Windows does.
+fn send_some<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, skip: u64, flags: u64, to: (u64, u64), control: (u64, u64)) -> Result<u64, u64> {
     let datagram = peek(record(o) + SR_TYPE) != 1;
-    let (to, to_size) = if datagram { (to, to_size) } else { (0, 0) };
+    let (to, to_size) = if datagram { to } else { (0, 0) };
     let m = message(s, buffers, count, skip, to, to_size, true)?;
+    if datagram && control.1 != 0 { poke(m + 32, control.0); poke32(m + 40, control.1); }
     match s.net(NET_SEND_MESSAGE, fd(o), m, host_flags(flags), 0, 0, 0) {
         Ok(n) => Ok(n),
         // The peer went, or this end shut: Windows tells them apart.
@@ -1135,7 +1153,7 @@ fn past<S: Sys>(s: &S, buffers: u64, count: u64, skip: u64) -> (u64, u64) {
 }
 
 /// A send that returns when it has sent: all of it for a socket that blocks, what went for one that doesn't.
-fn send_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, to: u64, to_size: u64) -> Result<u64, u64> {
+fn send_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, to: u64, to_size: u64, control: (u64, u64)) -> Result<u64, u64> {
     settle_connect(s, o);
     if state_of(o) & SHUT_SEND != 0 { return Err(WSAESHUTDOWN); }
     let stream = peek(record(o) + SR_TYPE) == 1;
@@ -1144,7 +1162,7 @@ fn send_now<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, to: u64
     let whole = total(buffers, count);
     let mut sent = 0u64;
     loop {
-        match send_some(s, o, buffers, count, sent, flags, host_to, host_size) {
+        match send_some(s, o, buffers, count, sent, flags, (host_to, host_size), control) {
             Ok(n) => {
                 sent += n;
                 // The host gave a socket that sends without a bind its port.
@@ -1392,7 +1410,7 @@ pub fn send<S: Sys>(s: &S, h: u64, from: u64, size: u64, flags: u64) -> Answer {
 pub fn sendto<S: Sys>(s: &S, h: u64, from: u64, size: u64, flags: u64, to: u64, to_size: u64) -> Answer {
     let o = match socket_of(s, h) { Ok(o) => o, Err(e) => return wsa_fail(s, e) };
     if signed32(size) >= 0x8000000000000000 { return wsa_fail(s, WSAEINVAL); }
-    match send_now(s, o, one_buffer(s, from, size), 1, flags & 0xFFFFFFFF, to, to_size & 0xFFFFFFFF) {
+    match send_now(s, o, one_buffer(s, from, size), 1, flags & 0xFFFFFFFF, to, to_size & 0xFFFFFFFF, (0, 0)) {
         Ok(n) => wsa_ok(s, n),
         Err(e) => wsa_fail(s, e),
     }
@@ -1464,12 +1482,12 @@ fn wsa_send<S: Sys>(s: &S, h: u64, buffers: u64, count: u64, sent: u64, flags: u
     let o = match socket_of(s, h) { Ok(o) => o, Err(e) => return wsa_fail(s, e) };
     let (count, flags) = (count & 0xFFFFFFFF, flags & 0xFFFFFFFF);
     let b = match copy_buffers(s, buffers, count) { Ok(b) => b, Err(e) => return wsa_fail(s, e) };
-    send_request(s, o, b, count, sent, flags, to, to_size, overlapped, routine)
+    send_request(s, o, b, count, sent, flags, to, to_size, overlapped, routine, (0, 0))
 }
 /// The same with WSABUFs that it has copied, which it lets go of.
-fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64, to: u64, to_size: u64, overlapped: u64, routine: u64) -> Answer {
+fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64, to: u64, to_size: u64, overlapped: u64, routine: u64, control: (u64, u64)) -> Answer {
     if overlapped == 0 {
-        let r = send_now(s, o, b, count, flags, to, to_size & 0xFFFFFFFF);
+        let r = send_now(s, o, b, count, flags, to, to_size & 0xFFFFFFFF, control);
         give_back(b);
         return match r { Ok(n) => { let _ = s.want32(sent, n); wsa_ok(s, 0) } Err(e) => wsa_fail(s, e) };
     }
@@ -1483,7 +1501,7 @@ fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64
     let whole = total(b, count);
     let mut done = 0u64;
     if peek(record(o) + SR_WRITES) == 0 && state_of(o) & CONNECTING == 0 {
-        match send_some(s, o, b, count, 0, flags, host_to, host_size) {
+        match send_some(s, o, b, count, 0, flags, (host_to, host_size), control) {
             Ok(n) => {
                 done = n;
                 if !stream { set_flag(o, BOUND); }
@@ -1513,6 +1531,12 @@ fn send_request<S: Sys>(s: &S, o: u64, b: u64, count: u64, sent: u64, flags: u64
         poke(q + Q_ADDRESS, kept);
         poke(q + Q_ADDRESS_SIZE, host_size);
     }
+    if !stream && control.1 != 0 {
+        let kept = keep(control.1);
+        copy(kept, control.0, control.1);
+        poke(q + Q_BUFFER, kept);
+        poke(q + Q_SIZES, control.1);
+    }
     if !enqueue(s, o, SR_WRITES, q) { free_request(q); return wsa_fail(s, WSAENOBUFS); }
     wsa_fail(s, WSA_IO_PENDING)
 }
@@ -1521,6 +1545,170 @@ pub fn WSASend<S: Sys>(s: &S, h: u64, buffers: u64, count: u64, sent: u64, flags
 }
 pub fn WSASendTo<S: Sys>(s: &S, h: u64, buffers: u64, count: u64, sent: u64, flags: u64, to: u64, to_size: u64, overlapped: u64, routine: u64) -> Answer {
     wsa_send(s, h, buffers, count, sent, flags, to, to_size, overlapped, routine)
+}
+
+// Messages with control data. A WSAMSG has the address, its length, the WSABUFs, their number, the control data's length and place,
+// and flags; the control data has messages one after the other, each a size, a level, a type and the data.
+
+/// How much control data of the host's fits: more than all options of a socket together give.
+const CONTROL: u64 = 256;
+
+/// A WSAMSG's place, and its fields but the flags: the address and its length, the WSABUFs and their number, and the control data's
+/// length and place.
+struct Message { name: u64, name_size: u64, buffers: u64, count: u64, control_size: u64, control: u64 }
+fn message_of<S: Sys>(s: &S, at: u64) -> Result<Message, u64> {
+    let small = s.small(at);
+    let Ok(p) = s.span(at, if small { 28 } else { 56 }, READ) else { return Err(WSAEFAULT); };
+    Ok(if small { Message { name: peek32(p), name_size: peek32(p + 4), buffers: peek32(p + 8), count: peek32(p + 12), control_size: peek32(p + 16), control: peek32(p + 20) } }
+        else { Message { name: peek(p), name_size: peek32(p + 8), buffers: peek(p + 16), count: peek32(p + 24), control_size: peek32(p + 32), control: peek(p + 40) } })
+}
+
+/// Receives what there is now for WSARecvMsg: how many bytes, and whether they were cut short. The rest goes into the WSAMSG.
+fn receive_message<S: Sys>(s: &S, o: u64, buffers: u64, count: u64, flags: u64, at: u64) -> Result<(u64, bool), u64> {
+    let from = scratch(s, 128);
+    fill(from, 0, 128);
+    let m = message(s, buffers, count, 0, from, 128, false)?;
+    let control = scratch(s, CONTROL);
+    poke(m + 32, control);
+    poke32(m + 40, CONTROL);
+    let n = s.net(NET_RECEIVE_MESSAGE, fd(o), m, host_flags(flags), 0, 0, 0)?;
+    let truncated = peek32(m + 44) & MSG_TRUNC != 0;
+    let small = s.small(at);
+    // The program may have let go of it, which is its own fault.
+    let Ok(g) = message_of(s, at) else { return Ok((n, truncated)); };
+    if g.name != 0 && peek32(m + 8) != 0 { let _ = to_guest(s, from, g.name, at + if small { 4 } else { 8 }); }
+    let (size, lost) = give_control(s, o, control, peek32(m + 40), &g, small);
+    let _ = s.w32(at + if small { 16 } else { 32 }, size);
+    // MSG_TRUNC and MSG_CTRUNC. Partial: MSG_BCAST and MSG_MCAST aren't told, as the host doesn't.
+    let _ = s.w32(at + if small { 24 } else { 48 }, (if truncated { 0x100 } else { 0 }) | if lost || peek32(m + 44) & 0x20 != 0 { 0x200 } else { 0 });
+    Ok((n, truncated))
+}
+/// The host's control data as Windows' messages in the program's buffer: how much of it they take, and whether one didn't fit.
+fn give_control<S: Sys>(s: &S, o: u64, from: u64, size: u64, to: &Message, small: bool) -> (u64, bool) {
+    let (word, header) = if small { (4u64, 12u64) } else { (8, 16) };
+    let (mut at, mut used, mut lost) = (0u64, 0u64, false);
+    let v = scratch(s, 24);
+    // The host's cmsghdr is a length of 4 bytes, the level and the type, and all is aligned to 4.
+    while at + 12 <= size {
+        let h = from + at;
+        let length = peek32(h);
+        if length < 12 || at + length > size { break; }
+        at += (length + 3) & !3;
+        let (level, kind, d) = (peek32(h + 4), peek32(h + 8), h + 12);
+        let mut each = [(0u64, 0u64); 2];
+        match (level, kind) {
+            // IP_PKTINFO: the address that the datagram was sent to, and the interface's index. The host's has the index first.
+            (0, 26) => { poke32(v, peek32(d + 8)); poke32(v + 4, peek32(d)); each[0] = (19, 8); }
+            (41, 46) => { copy(v, d, 20); each[0] = (19, 20); }
+            // IP_HOPLIMIT, which IP_RECVTTL asks for, and IPV6_HOPLIMIT.
+            (0, 24) => { poke32(v, peek8(d)); each[0] = (21, 4); }
+            (41, 47) => { poke32(v, peek32(d)); each[0] = (21, 4); }
+            // IP_TOS or IPV6_TCLASS, and the two bits of it that IP_ECN has.
+            (0, 27) | (41, 36) => {
+                poke32(v, if level == 0 { peek8(d) } else { peek32(d) });
+                if state_of(o) & WANTS_TOS != 0 { each[0] = (if level == 0 { 3 } else { 39 }, 4); }
+                if state_of(o) & WANTS_ECN != 0 { each[1] = (50, 4); }
+            }
+            _ => {}
+        }
+        for (kind, n) in each.iter() {
+            if *n == 0 { continue; }
+            if *kind == 50 { poke32(v, peek32(v) & 3); }
+            let start = (used + word - 1) & !(word - 1);
+            if to.control == 0 || start + header + *n > to.control_size { lost = true; continue; }
+            let Ok(p) = s.span(to.control + start, header + *n, WRITE) else { lost = true; continue; };
+            crate::layout::put_word(p, word, header + *n);
+            poke32(p + word, level);
+            poke32(p + word + 4, *kind);
+            copy(p + header, v, *n);
+            used = start + header + *n;
+        }
+    }
+    // The length counts the padding after the last too, where there is room for it.
+    (least((used + word - 1) & !(word - 1), if used == 0 { 0 } else { to.control_size }), lost)
+}
+/// Windows' control data in the host's form, in scratch memory, and its size; WSAEINVAL for a message that the host can't take.
+fn take_control<S: Sys>(s: &S, g: &Message, small: bool) -> Result<(u64, u64), u64> {
+    if g.control_size == 0 { return Ok((0, 0)); }
+    let (word, header) = if small { (4u64, 12u64) } else { (8, 16) };
+    let Ok(p) = s.span(g.control, g.control_size, READ) else { return Err(WSAEFAULT); };
+    let to = scratch(s, CONTROL);
+    fill(to, 0, CONTROL);
+    let (mut at, mut used) = (0u64, 0u64);
+    while at + header <= g.control_size {
+        let h = p + at;
+        let length = if small { peek32(h) } else { peek(h) };
+        if length < header || length > g.control_size - at || used + 12 + 20 > CONTROL { return Err(WSAEINVAL); }
+        at += (length + word - 1) & !(word - 1);
+        let (d, t, n) = (h + header, to + used + 12, length - header);
+        let (level, kind) = (peek32(h + word), peek32(h + word + 4));
+        let (host_kind, size) = match (level, kind) {
+            // The source's address and the interface to send by.
+            (0, 19) if n >= 8 => { poke32(t, peek32(d + 4)); poke32(t + 4, peek32(d)); (26, 12) }
+            (41, 19) if n >= 20 => { copy(t, d, 20); (46, 20) }
+            (0, 3) | (0, 50) if n >= 4 => { poke32(t, peek32(d)); (3, 4) }
+            (41, 39) | (41, 50) if n >= 4 => { poke32(t, peek32(d)); (36, 4) }
+            (41, 21) if n >= 4 => { poke32(t, peek32(d)); (47, 4) }
+            _ => return Err(WSAEINVAL),
+        };
+        poke32(to + used, 12 + size);
+        poke32(to + used + 4, level);
+        poke32(to + used + 8, host_kind);
+        used += 12 + size;
+    }
+    Ok((to, used))
+}
+
+/// WSASendMsg's work: a send with what a WSAMSG names.
+pub fn send_message<S: Sys>(s: &S, h: u64, at: u64, flags: u64, sent: u64, overlapped: u64, routine: u64) -> Answer {
+    let o = match socket_of(s, h) { Ok(o) => o, Err(e) => return wsa_fail(s, e) };
+    let g = match message_of(s, at) { Ok(g) => g, Err(e) => return wsa_fail(s, e) };
+    let stream = peek(record(o) + SR_TYPE) == 1;
+    let control = if stream { (0, 0) } else { match take_control(s, &g, s.small(at)) { Ok(c) => c, Err(e) => return wsa_fail(s, e) } };
+    let b = match copy_buffers(s, g.buffers, g.count) { Ok(b) => b, Err(e) => return wsa_fail(s, e) };
+    send_request(s, o, b, g.count, sent, flags & 0xFFFFFFFF, g.name, g.name_size, overlapped, routine, control)
+}
+/// WSARecvMsg: a datagram, where it came from, and the control data that the socket's options ask for.
+pub fn WSARecvMsg<S: Sys>(s: &S, h: u64, at: u64, got: u64, overlapped: u64, routine: u64) -> Answer {
+    let o = match socket_of(s, h) { Ok(o) => o, Err(e) => return wsa_fail(s, e) };
+    let g = match message_of(s, at) { Ok(g) => g, Err(e) => return wsa_fail(s, e) };
+    if peek(record(o) + SR_TYPE) == 1 { return wsa_fail(s, WSAEOPNOTSUPP); }
+    if state_of(o) & (BOUND | CONNECTED) == 0 { return wsa_fail(s, WSAEINVAL); }
+    if state_of(o) & SHUT_RECEIVE != 0 { return wsa_fail(s, WSAESHUTDOWN); }
+    if (g.name == 0 && g.name_size != 0) || (g.control == 0 && g.control_size != 0) || (got == 0 && overlapped == 0) { return wsa_fail(s, WSAEFAULT); }
+    let Ok(flags) = s.r32(at + if s.small(at) { 24 } else { 48 }) else { return wsa_fail(s, WSAEFAULT); };
+    // MSG_PEEK is all that may be asked for.
+    let flags = flags & 2;
+    let b = match copy_buffers(s, g.buffers, g.count) { Ok(b) => b, Err(e) => return wsa_fail(s, e) };
+    // A request goes behind those that wait already.
+    while overlapped == 0 || peek(record(o) + SR_READS) == 0 {
+        match receive_message(s, o, b, g.count, flags, at) {
+            Ok((n, truncated)) => {
+                give_back(b);
+                let _ = s.want32(got, n);
+                if overlapped != 0 { finish_request(s, o, overlapped, routine, s.thread(), if truncated { BUFFER_OVERFLOW } else { SUCCESS }, n, 0, false); }
+                rearm(s, o, FD_READ);
+                return if truncated { wsa_fail(s, WSAEMSGSIZE) } else { wsa_ok(s, 0) };
+            }
+            Err(EAGAIN) => {
+                if overlapped != 0 { break; }
+                rearm(s, o, FD_READ);
+                if let Err(e) = hold(s, o, POLLIN, true) { give_back(b); return wsa_fail(s, e); }
+            }
+            Err(e) => {
+                give_back(b);
+                if overlapped != 0 { let _ = s.wp(overlapped, status_of(e)); }
+                return wsa_fail(s, wsa_error(e));
+            }
+        }
+    }
+    let q = new_request(s, o, K_RECEIVE_MESSAGE, overlapped, routine);
+    poke(q + Q_BUFFERS, b);
+    poke(q + Q_COUNT, g.count);
+    poke(q + Q_FLAGS, flags);
+    poke(q + Q_BUFFER, at);
+    if !enqueue(s, o, SR_READS, q) { free_request(q); return wsa_fail(s, WSAENOBUFS); }
+    wsa_fail(s, WSA_IO_PENDING)
 }
 
 /// WSAGetOverlappedResult: TRUE with the count and flags of a request that ended well, FALSE with its error.
@@ -1573,10 +1761,10 @@ fn host_option(level: u64, name: u64) -> Option<(u64, u64)> {
             14 => Some((0, 28)), 19 => Some((0, 26)), 21 => Some((0, 24)), 40 => Some((0, 27)),
             _ => None,
         },
-        // IPV6_UNICAST_HOPS, the multicast options, IPV6_V6ONLY, IPV6_PKTINFO and IPV6_RECVTCLASS.
+        // IPV6_UNICAST_HOPS, the multicast options, IPV6_V6ONLY, IPV6_PKTINFO, which only asks for its message, and IPV6_RECVTCLASS.
         41 => match name {
             4 | 9 | 10 | 11 | 12 | 13 | 27 => Some((41, name)),
-            19 => Some((41, 46)), 40 => Some((41, 35)), 21 => Some((41, 37)),
+            19 => Some((41, 61)), 40 => Some((41, 35)), 21 => Some((41, 37)),
             _ => None,
         },
         _ => None,
@@ -1644,6 +1832,18 @@ pub fn setsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
         let index = if level == 0 { swap32(int) } else { int };
         return match set_int(s, fd(o), level, if level == 0 { 25 } else { 125 }, index) { Ok(_) => wsa_ok(s, 0), Err(e) => wsa_fail(s, wsa_error(e)) };
     }
+    // IP_RECVTOS 40 and IP_RECVECN 50, and IPv6's, which are one option of the host's.
+    if (level == 0 || level == 41) && (name == 40 || name == 50) {
+        let flag = if name == 40 { WANTS_TOS } else { WANTS_ECN };
+        if int != 0 { set_flag(o, flag); } else { clear_flag(o, flag); }
+        let any = if state_of(o) & (WANTS_TOS | WANTS_ECN) != 0 { 1 } else { 0 };
+        let six = peek(r + SR_FAMILY) == AF_INET6;
+        // A program sets both levels for a socket of IPv6 that takes IPv4 as well. The host has one for each socket.
+        return match set_int(s, fd(o), if six { 41 } else { 0 }, if six { 35 } else { 27 }, any) { Ok(_) => wsa_ok(s, 0), Err(e) => wsa_fail(s, wsa_error(e)) };
+    }
+    if level == 0 && name == 19 && peek(r + SR_FAMILY) == AF_INET6 {
+        return match set_int(s, fd(o), 41, 61, if int != 0 { 1 } else { 0 }) { Ok(_) => wsa_ok(s, 0), Err(e) => wsa_fail(s, wsa_error(e)) };
+    }
     // UDP_NOCHECKSUM, IP_MTU_DISCOVER and TCP_NOURG: the host does its own.
     if (level == 17 && name == 1) || (level == 0 && name == 71) || (level == 6 && name == 7) { return wsa_ok(s, 0); }
     let Some((host_level, host_name)) = host_option(level, name) else { return wsa_fail(s, WSAENOPROTOOPT); };
@@ -1710,6 +1910,9 @@ pub fn getsockopt<S: Sys>(s: &S, h: u64, level: u64, name: u64, value: u64, size
             }
             _ => {}
         }
+    }
+    if (level == 0 || level == 41) && (name == 40 || name == 50) {
+        return give_int(s, value, size_at, room, if state_of(o) & (if name == 40 { WANTS_TOS } else { WANTS_ECN }) != 0 { 1 } else { 0 });
     }
     let Some((host_level, host_name)) = host_option(level, name) else { return wsa_fail(s, WSAENOPROTOOPT); };
     let v = scratch(s, 64);
@@ -2927,7 +3130,7 @@ pub fn ConnectEx<S: Sys>(s: &S, h: u64, address: u64, size: u64, from: u64, coun
 fn send_whole<S: Sys>(s: &S, h: u64, o: u64, from: u64, size: u64) -> Result<u64, Fault> {
     let mut sent = 0u64;
     while sent < size {
-        match send_now(s, o, one_buffer(s, from + sent, size - sent), 1, 0, 0, 0) {
+        match send_now(s, o, one_buffer(s, from + sent, size - sent), 1, 0, 0, 0, (0, 0)) {
             Ok(n) => sent += n,
             Err(WSAEWOULDBLOCK) => { crate::sync::pause(s, 10000, false)?; if socket_of(s, h).is_err() { return Ok(10053); } }
             Err(e) => return Ok(e),
@@ -3199,7 +3402,7 @@ pub fn write_file<S: Sys>(s: &S, h: u64, from: u64, size: u64, sent: u64, overla
     let b = keep(16);
     poke(b, size & 0xFFFFFFFF);
     poke(b + 8, from);
-    file_answer(s, send_request(s, o, b, 1, sent, 0, 0, 0, overlapped, s.t(IO_ROUTINE))?)
+    file_answer(s, send_request(s, o, b, 1, sent, 0, 0, 0, overlapped, s.t(IO_ROUTINE), (0, 0))?)
 }
 /// A BOOL of ReadFile or WriteFile for the answer of Windows Sockets'; the last error stays as it said.
 fn file_answer<S: Sys>(_s: &S, answer: u64) -> Answer { Ok(if answer == 0 { 1 } else { 0 }) }
@@ -3212,7 +3415,7 @@ pub fn read<S: Sys>(s: &S, o: u64, to: u64, count: u64) -> Result<u64, u64> {
     }
 }
 pub fn write<S: Sys>(s: &S, o: u64, from: u64, count: u64) -> Result<u64, u64> {
-    match send_now(s, o, one_buffer(s, from, count), 1, 0, 0, 0) {
+    match send_now(s, o, one_buffer(s, from, count), 1, 0, 0, 0, (0, 0)) {
         Ok(n) => Ok(n),
         Err(e) => Err(status_of_wsa(e)),
     }

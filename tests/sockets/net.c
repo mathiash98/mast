@@ -425,6 +425,85 @@ static void overlapped_port(void) {
     CloseHandle(port);
 }
 
+// WSARecvMsg: where a datagram came from, and what the socket's options ask to be told of it; WSASendMsg with a message of its own.
+static DWORD control_of(WSAMSG *m, int level, int type, void *to, unsigned size) {
+    for (WSACMSGHDR *h = WSA_CMSG_FIRSTHDR(m); h; h = WSA_CMSG_NXTHDR(m, h))
+        if (h->cmsg_level == level && h->cmsg_type == type) { memcpy(to, WSA_CMSG_DATA(h), size); return (DWORD)(h->cmsg_len - WSA_CMSG_LEN(0)); }
+    return 0;
+}
+static void messages(void) {
+    GUID id = WSAID_WSARECVMSG;
+    DWORD r, on = 1;
+    for (int family = AF_INET; ; family = AF_INET6) {
+        int six = family == AF_INET6, level = six ? IPPROTO_IPV6 : IPPROTO_IP;
+        SOCKET in = socket(family, SOCK_DGRAM, 0), out = socket(family, SOCK_DGRAM, 0);
+        LPFN_WSARECVMSG receive = NULL;
+        CHECK(!WSAIoctl(in, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, sizeof id, &receive, sizeof receive, &r, NULL, NULL) && receive);
+        if (!receive) return;
+        char data[16], control[256];
+        struct sockaddr_storage at = {0}, from;
+        WSABUF b = {sizeof data, data};
+        WSAMSG m = {(struct sockaddr *)&from, sizeof from, &b, 1, {sizeof control, control}, 0};
+        CHECK(receive(in, &m, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL); // not bound
+        int n = six ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+        at.ss_family = family;
+        if (six) ((struct sockaddr_in6 *)&at)->sin6_addr = in6addr_loopback; else ((struct sockaddr_in *)&at)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(!bind(in, (struct sockaddr *)&at, n) && !getsockname(in, (struct sockaddr *)&at, &n));
+        CHECK(!setsockopt(in, level, six ? IPV6_PKTINFO : IP_PKTINFO, (char *)&on, sizeof on));
+        CHECK(!setsockopt(in, level, 50, (char *)&on, sizeof on)); // IP_RECVECN and IPV6_RECVECN
+        DWORD asked = 0;
+        int size = sizeof asked;
+        CHECK(!getsockopt(in, level, 50, (char *)&asked, &size) && asked == 1);
+        // Sent with ECN's bits as 2.
+        union { WSACMSGHDR h; char room[64]; } own = {0};
+        WSABUF hello = {5, (char *)"hello"};
+        WSAMSG w = {(struct sockaddr *)&at, n, &hello, 1, {WSA_CMSG_SPACE(sizeof(INT)), own.room}, 0};
+        own.h.cmsg_len = WSA_CMSG_LEN(sizeof(INT)); own.h.cmsg_level = level; own.h.cmsg_type = 50;
+        *(INT *)WSA_CMSG_DATA(&own.h) = 2;
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL) && r == 5);
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0;
+        CHECK(!receive(in, &m, &r, NULL, NULL) && r == 5 && !memcmp(data, "hello", 5));
+        CHECK(m.dwFlags == 0 && m.namelen == n && from.ss_family == family);
+        struct sockaddr_storage me = {0};
+        int mn = sizeof me;
+        getsockname(out, (struct sockaddr *)&me, &mn);
+        CHECK(((struct sockaddr_in *)&me)->sin_port == ((struct sockaddr_in *)&from)->sin_port);
+        INT ecn = 0;
+        CHECK(control_of(&m, level, 50, &ecn, sizeof ecn) == sizeof ecn && ecn == 2);
+        if (six) {
+            struct in6_pktinfo p = {0};
+            CHECK(control_of(&m, level, IPV6_PKTINFO, &p, sizeof p) == sizeof p && !memcmp(&p.ipi6_addr, &in6addr_loopback, 16) && p.ipi6_ifindex);
+        } else {
+            struct in_pktinfo p = {0};
+            CHECK(control_of(&m, level, IP_PKTINFO, &p, sizeof p) == sizeof p && p.ipi_addr.s_addr == htonl(INADDR_LOOPBACK) && p.ipi_ifindex);
+        }
+        // Too little room for the control data, then for the datagram.
+        w.Control.len = 0; w.Control.buf = NULL;
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        m.namelen = sizeof from; m.Control.len = 8; m.dwFlags = 0;
+        CHECK(!receive(in, &m, &r, NULL, NULL) && r == 5 && m.dwFlags == MSG_CTRUNC && m.Control.len == 0);
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0; b.len = 3;
+        CHECK(receive(in, &m, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEMSGSIZE && m.dwFlags & MSG_TRUNC);
+        // Overlapped, by a port.
+        HANDLE port = CreateIoCompletionPort((HANDLE)in, NULL, 7, 0);
+        WSAOVERLAPPED o = {0};
+        m.namelen = sizeof from; m.Control.len = sizeof control; m.dwFlags = 0; b.len = sizeof data;
+        memset(data, 0, sizeof data);
+        CHECK(receive(in, &m, NULL, &o, NULL) == SOCKET_ERROR && WSAGetLastError() == WSA_IO_PENDING);
+        CHECK(!WSASendMsg(out, &w, 0, &r, NULL, NULL));
+        ULONG_PTR key = 0;
+        LPOVERLAPPED done = NULL;
+        CHECK(GetQueuedCompletionStatus(port, &r, &key, &done, 5000) && key == 7 && done == &o && r == 5 && !memcmp(data, "hello", 5));
+        CHECK(m.namelen == n && m.Control.len > 0 && m.dwFlags == 0);
+        // A message that isn't known is refused, not dropped.
+        own.h.cmsg_type = 9999; w.Control.len = WSA_CMSG_SPACE(sizeof(INT)); w.Control.buf = own.room;
+        CHECK(WSASendMsg(out, &w, 0, &r, NULL, NULL) == SOCKET_ERROR && WSAGetLastError() == WSAEINVAL);
+        closesocket(in); closesocket(out); CloseHandle(port);
+        if (six) break;
+    }
+}
+
 static volatile LONG routine_count, routine_bytes;
 static void CALLBACK routine(DWORD error, DWORD bytes, LPWSAOVERLAPPED o, DWORD flags) {
     (void)o; (void)flags;
@@ -830,7 +909,7 @@ int main(int argc, char **argv) {
     struct { const char *name; void (*run)(void); } checks[] = {
         {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams}, {"closing", closing},
         {"sharing", sharing}, {"options", options}, {"overlapped", overlapped_port}, {"routines", routines_and_events},
-        {"extensions", extensions}, {"files", files}, {"names", names}, {"children", children}, {"news", news}, {"adapters", adapters},
+        {"extensions", extensions}, {"messages", messages}, {"files", files}, {"names", names}, {"children", children}, {"news", news}, {"adapters", adapters},
     };
     for (unsigned i = 0; i < sizeof checks / sizeof *checks; i++) {
         if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news || checks[i].run == adapters) continue;

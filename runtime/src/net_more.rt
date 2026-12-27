@@ -20,15 +20,8 @@ const SOCKET_ERROR: u64 = 0xFFFFFFFF;
 
 /// WSASendDisconnect: ends the sending; TCP has no data to go with it.
 pub fn WSASendDisconnect<S: Sys>(s: &S, h: u64, _data: u64) -> Answer { shutdown(s, h, 1) }
-/// WSASendMsg: WSAMSG is an address, its length 8, WSABUFs 16, their number 24, and control data 32, which isn't sent.
-/// In the 32-bit layout these are at 4, 8, 12 and 16.
-pub fn WSASendMsg<S: Sys>(s: &S, h: u64, message: u64, flags: u64, sent: u64, overlapped: u64, routine: u64) -> Answer {
-    let small = s.small(message);
-    let Ok(p) = s.span(message, if small { 28 } else { 56 }, READ) else { return wsa_fail(s, 10014); };
-    let (name, size, buffers, count) = if small { (peek32(p), peek32(p + 4), peek32(p + 8), peek32(p + 12)) }
-        else { (peek(p), peek32(p + 8), peek(p + 16), peek32(p + 24)) };
-    if name != 0 { WSASendTo(s, h, buffers, count, sent, flags, name, size, overlapped, routine) } else { WSASend(s, h, buffers, count, sent, flags, overlapped, routine) }
-}
+/// WSASendMsg: a send with a WSAMSG, whose control data may name the source's address, the interface, and TOS or ECN.
+pub fn WSASendMsg<S: Sys>(s: &S, h: u64, message: u64, flags: u64, sent: u64, overlapped: u64, routine: u64) -> Answer { send_message(s, h, message, flags, sent, overlapped, routine) }
 
 // Name spaces. DNS is asked with getaddrinfo, so that a query of it finds no service here. Network Location Awareness, NS_NLA
 // 15, tells the network that the Mac is on, by the name of its interface. Partial: it gives no NLA_BLOBs.
