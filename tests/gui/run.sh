@@ -130,7 +130,7 @@ for c in x86_64 i686; do
   t="$PWD/$out/person-$c"
   $c-w64-mingw32-gcc -O1 -Wall "$here/person.c" -o "$out/program/person-$c.exe"
   printf '%s\n' "window Person" "wait 300" "size 500 300" "until $t.txt size 500x300" "hold a" "until $t.txt key 41, down 1" "away" "back" "until $t.txt in front, A down 0 0" \
-    "click 50 60" "until $t.txt hover 50 60" "out" "until $t.txt leave, tracked 0" "rclick 70 80" "until $t.txt menu 70 80" "key escape" > "$t.script"
+    "click 50 60" "until $t.txt hover 50 60" "out" "until $t.txt leave, tracked 0" "rclick 70 80" "until $t.txt menu 70 80" "power 4" "until $t.txt power 4" "power 0x12" "until $t.txt power 7" "key escape" > "$t.script"
   MAST_INPUT_SCRIPT="$t.script" MAST_CONTAINERS="$PWD/$out/containers" timeout 120 "$mast" run "$out/program/person-$c.exe" > "$t.txt" 2> /dev/null || { echo "FAIL: a person and a window, $c: $(tail -3 "$t.txt")"; code=$((code + 1)); }
 done
 tray 64 x86_64-w64-mingw32-gcc || code=$((code + 1))

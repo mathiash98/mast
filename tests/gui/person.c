@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // What a person does to a window beside typing and clicking, see tests/gui/run.sh, whose script does it: sizes it while the program waits
-// with MsgWaitForMultipleObjects, goes to another program with a key held, rests the pointer and takes it away, and clicks right.
+// with MsgWaitForMultipleObjects, goes to another program with a key held, rests the pointer and takes it away, clicks right, and lets the Mac sleep.
 #include <windows.h>
 #include <stdio.h>
 
@@ -16,6 +16,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
         else held = printf("key %02X, down %d\n", (unsigned)a, GetAsyncKeyState('A') < 0);
         return 0;
     case WM_ACTIVATEAPP: if (a && held) printf("in front, A down %d %d\n", GetAsyncKeyState('A') < 0, GetKeyState('A') < 0); break;
+    case WM_POWERBROADCAST: printf("power %d\n", (int)a); return TRUE;
     case WM_LBUTTONUP: TrackMouseEvent(&t); return 0;
     case WM_MOUSEHOVER: printf("hover %d %d\n", LOWORD(b), HIWORD(b)); return 0;
     case WM_MOUSELEAVE:

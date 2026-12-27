@@ -49,7 +49,7 @@ enum {
 // The events that go to mast_ui_event.
 enum {
     EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE,
-    EV_KEYS, EV_LEAVE, EV_SCREEN
+    EV_KEYS, EV_LEAVE, EV_SCREEN, EV_POWER
 };
 // Window flags of UI_WINDOW_NEW.
 enum { W_TITLED = 1, W_RESIZABLE = 2, W_CLOSABLE = 4, W_MINIMIZABLE = 8, W_TOOL = 16, W_TOPMOST = 32, W_POPUP = 64, W_QUIET = 128, W_THROUGH = 256 };
@@ -176,6 +176,9 @@ void mast_ui_tray_event(uint64_t number, uint64_t what, int64_t x, int64_t y) { 
 void mast_ui_voice_event(uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { if (!mast_tape) to_runtime(EV_VOICE, id, a, b, c, d); }
 static Slot *slot_with(uint64_t id) { for (int i = 0; id && i < SLOTS; i++) if (slots[i].used && slots[i].id == id) return &slots[i]; return NULL; }
 NSView *mast_ui_voice_view(uint64_t id) { Slot *s = slot_with(id); return s && s->window && [s->window isVisible] ? s->view : nil; }
+
+// The Mac's power has another source, or its battery another charge.
+static void power_changed(void *unused) { (void)unused; to_runtime(EV_POWER, 0, 0xA, 0, 0, 0); }
 
 // The Mac's keyboard layout is another.
 static void layout_changed(void) { to_runtime(EV_LAYOUT, 0, 0, 0, 0, 0); }
@@ -1218,6 +1221,7 @@ void mast_ui_prepare(void) { go = dispatch_semaphore_create(0); }
 //                      up, down, left, right, home, end, pageup, pagedown, delete, backspace, or a letter or digit
 //   hold NAME          a key goes down and stays, until the person goes to another program
 //   out                the pointer leaves the window
+//   power N            the Mac sleeps, 4, wakes, 0x12, or has power from elsewhere, 0xA
 //   size W H           the window's content gets this size, as if the person had dragged an edge
 //   layout             the next of MAST_KEYBOARD's layouts is in use, as if the person had chosen it
 //   away, back         the person goes to another program, and comes back to the window
@@ -1664,6 +1668,7 @@ static void *run_script(void *arg) {
             }
         } else if (!strcmp(line, "key")) ok = script_named_key(rest);
         else if (!strcmp(line, "hold")) { script_holds = YES; ok = script_named_key(rest); script_holds = NO; }
+        else if (!strcmp(line, "power")) { uint64_t what = strtoull(rest, NULL, 0); on_main(^{ to_runtime(EV_POWER, 0, what, 0, 0, 0); }); }
         else if (!strcmp(line, "out") || !strcmp(line, "size")) {
             double w = 0, h = 0;
             BOOL out = line[0] == 'o';
@@ -1883,6 +1888,13 @@ void mast_ui_main(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         menus();
         measure_screen();
+        // Sleep, waking and the power's source, all told of on this thread, which holds no lock then. Nobody is waited for: the Mac sleeps when it
+        // wants to, and programs that keep connections hear of it as they wake.
+        NSNotificationCenter *all = [[NSWorkspace sharedWorkspace] notificationCenter];
+        [all addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 4, 0, 0, 0); }];
+        [all addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 0x12, 0, 0, 0); }];
+        CFRunLoopSourceRef power = IOPSNotificationCreateRunLoopSource(power_changed, NULL);
+        if (power) { CFRunLoopAddSource(CFRunLoopGetMain(), power, kCFRunLoopCommonModes); CFRelease(power); }
         [NSApp finishLaunching];
     }
     for (;;) @autoreleasepool { [NSApp run]; }

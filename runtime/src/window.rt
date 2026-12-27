@@ -87,6 +87,8 @@ const EV_KEYS: u64 = 18;
 const EV_LEAVE: u64 = 19;
 /// The Mac's displays changed.
 const EV_SCREEN: u64 = 20;
+/// The Mac goes to sleep (a: 4), wakes (0x12), or its power is another (0xA): WM_POWERBROADCAST's own numbers.
+const EV_POWER: u64 = 21;
 /// A drag over a window, from the host to the window's thread: wParam has its event, see `dispatch`.
 pub const DRAG_MESSAGE: u64 = 0x7FFF0002;
 
@@ -3421,6 +3423,7 @@ fn on_event<S: Sys>(s: &S, kind: u64, id: u64, a: u64, b: u64, c: u64, d: u64) {
     if kind == EV_QUIT { crate::quit::event(s, a); return; }
     if kind == EV_KEYS { keys_elsewhere(s, a != 0, b); return; }
     if kind == EV_SCREEN { crate::display::changed(s); return; }
+    if kind == EV_POWER { crate::display::power_changed(s, a); return; }
     let w = record(s, id);
     if w == 0 || !top_level(s, w) { return; }
     let i = input(s);
