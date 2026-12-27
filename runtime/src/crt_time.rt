@@ -309,7 +309,11 @@ fn named_by_tz<S: Sys>(s: &S) -> bool { zone(s); crt::c(s, crt::BY_TZ) != 0 }
 /// letters for its summer time if it has one. Letters alone are UTC. Another text, such as a name of the Mac's, says nothing.
 fn from_tz<S: Sys>(s: &S) {
     let Some(w) = crate::process::variable(s, ascii(s, b"TZ")) else { return; };
-    let letters = |from: u64| -> bool { from + 3 <= w.count && (from..from + 3).all(|i| { let c = w.get(i) | 32; c >= 97 && c <= 122 }) };
+    let letters = |from: u64| -> bool {
+        let mut i = from;
+        while i < from + 3 { if i >= w.count || w.get(i) | 32 < 97 || w.get(i) | 32 > 122 { return false; } i += 1; }
+        true
+    };
     if !letters(0) { return; }
     let mut i = 3u64;
     let west = i < w.count && w.get(i) == 45;

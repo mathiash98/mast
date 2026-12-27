@@ -399,6 +399,21 @@ static void macros(void) {
     done("macros");
 }
 
+static volatile LONG signalled;
+static void on_interrupt(int n) { InterlockedExchange(&signalled, n); }
+static int waited(int n) { for (int i = 0; i < 500 && signalled != n; i++) Sleep(10); return signalled == n; }
+static void interrupts(void) {
+    // Control-C calls signal's function in another thread, once, and the program goes on.
+    CHECK(signal(SIGINT, on_interrupt) == SIG_DFL && GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) && waited(SIGINT));
+    CHECK(signal(SIGINT, SIG_IGN) == SIG_DFL && signal(SIGBREAK, on_interrupt) == SIG_DFL);
+    signalled = 0;
+    CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
+    Sleep(100);
+    CHECK(signalled == 0 && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) && waited(SIGBREAK));
+    signal(SIGINT, SIG_DFL);
+    done("interrupts");
+}
+
 static void times(void) {
     time_t now = time(0), other;
     CHECK(now > 1700000000 && time(&other) - now < 5 && other >= now);
@@ -642,5 +657,6 @@ int main(int argc, char **argv) {
     CHECK(_spawnv(_P_WAIT, argv[0], again) == 43);
     done("processes");
     allocator();
+    interrupts();
     return 7;
 }

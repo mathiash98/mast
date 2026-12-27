@@ -350,6 +350,18 @@ pub fn raise<S: Sys>(s: &S, n: u64) -> Answer {
     s.call(f, &[n])?;
     Ok(0)
 }
+/// Control-C and Control-Break as the signals that they are to C's library, when no handler of the console's took them: whether the
+/// program had a function for it, or ignores it. The function is called in the thread that the system made for the event.
+pub fn interrupted<S: Sys>(s: &S, event: u64) -> Result<bool, Fault> {
+    let n = match event { 0 => 2, 1 => 21, _ => return Ok(false) };
+    let at = record(s) + SIGNALS + 8 * n;
+    let f = peek(at);
+    if f == 1 { return Ok(true); }
+    if f == 0 { return Ok(false); }
+    poke(at, 0);
+    s.call(f, &[n])?;
+    Ok(true)
+}
 /// The filter around a program's start: an exception that stands for a signal goes to its handler.
 pub fn _seh_filter_exe<S: Sys>(s: &S, code: u64, pointers: u64) -> Answer {
     let n = match code & 0xFFFFFFFF { 0xC0000005 => 11, 0xC000001D | 0xC0000096 => 4, 0xC000008D | 0xC000008E | 0xC000008F | 0xC0000090 | 0xC0000091 | 0xC0000092 | 0xC0000093 => 8, _ => 0 };
