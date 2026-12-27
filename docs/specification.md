@@ -1786,7 +1786,7 @@ its questions are right.
 | `MAST_JIT_STATS` | What the translator did, and what went to the interpreter | ● |
 | `MAST_OWN_IMAGES` | Each process has its images for itself | ● |
 | `MAST_ALWAYS_CALM` | Drops all translated code at each wait | ● |
-| Minidumps | Written for a program that asks | ◐ |
+| Minidumps | Written for a program that asks, with all threads, stacks and memory by the type; LLDB reads them. No handles or unloaded modules | ◐ |
 | [Crash reports](#crash-reports) in `~/Library/Logs/Mast` | The exception, registers, calls, threads and DLLs, without the user's name | ● |
 | [`mast trace`](#traces) | The calls of each process in a file of its own | ● |
 | [Record and replay](#record-and-replay) | Each answer of the Mac and the order of threads on a tape, so a failure happens again. Up to the first call of an engine, such as graphics | ◐ |

@@ -11,7 +11,7 @@ context 1 1
 == debugging
 walked 3
 written 1
-dump 504d444d, streams 4
+dump 504d444d, streams 6
   system 1
   first module 1
   exception e0009abc, 1: 21; context 1, stack 1

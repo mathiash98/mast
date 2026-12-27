@@ -4,13 +4,14 @@
 //! dbghelp.dll: symbols, stack walks and minidumps of the program's own process. Mast's modules carry no PDBs
 //! that it reads, so a symbol is the nearest export at or below an address, as dbghelp gives when a module's
 //! symbols are only its exports (SymExport); there are no line numbers. Stack walks unwind with the modules'
-//! unwind tables, as RtlVirtualUnwind does. Minidumps hold the system's facts, the modules, the threads that
-//! the dumping one knows the context of, and the exception.
+//! unwind tables, as RtlVirtualUnwind does. Minidumps hold the system's facts, the modules, all threads with
+//! their stacks, the exception, and memory as their type says.
 
 use crate::effects::*;
 use crate::exception;
 use crate::k_base::{fail, narrow_in};
 use crate::module;
+use crate::object;
 use crate::own::{Buffer, Wide, ascii, copy, fill, scratch};
 use crate::pe::{self, Image};
 use crate::rtl::set_last_error;
@@ -528,13 +529,132 @@ pub fn undecorate<S: Sys>(s: &S, w: Wide) -> Wide {
 
 // Minidumps.
 
-/// MiniDumpWriteDump: a dump of the system's facts, the modules, the dumping thread with the context the
-/// exception gives, and the exception. Partial: other threads, memory and handles aren't dumped, whatever the
-/// type asks for, and the callbacks aren't called; of another process only the exception, without its modules, and it has
-/// to be of the same kind as this one, 32-bit or 64-bit.
-pub fn MiniDumpWriteDump<S: Sys>(s: &S, process: u64, id: u64, file: u64, _kind: u64, exception_info: u64, _user: u64, _callback: u64) -> Answer {
-    let f = match crate::k_files::file_of(s, file) { Ok(o) => o, Err(_) => return fail(s, 6) };
+// What a dump has of a thread, seven words: its object, its number, how often it was suspended, its TEB, where its context is in the file and
+// how large, and which of the memory's ranges is its stack, one more than that.
+const DUMPED_THREAD: u64 = 56;
+// And of a module: its base, its size, its path and that one's length, the module's record in this process, and where the name and the
+// CodeView record are in the file and how long that one is.
+const DUMPED_MODULE: u64 = 64;
+/// The most of a stack that a dump has.
+const MOST_STACK: u64 = 0x100000;
+
+/// Whether the program's callback wants a thread, IncludeThreadCallback 3, or a module, IncludeModuleCallback 4. It isn't asked anything else.
+fn dump_wants<S: Sys>(s: &S, routine: u64, parameter: u64, process: u64, id: u64, kind: u64, what: u64) -> Answer {
+    if routine == 0 { return Ok(1); }
+    let at = crate::process::guest_keep(s, 1296 + 72);
+    if at == 0 { return Ok(1); }
+    poke32(at, id);
+    // The structure is packed to four bytes.
+    let more = if s.narrow() { poke32(at + 4, process); 8 } else { poke(at + 4, process); 12 };
+    poke32(at + more, kind);
+    if kind == 4 { poke(at + more + 4, what); } else { poke32(at + more + 4, what); }
+    let r = s.call(routine, &[parameter, at, at + 1296]);
+    crate::heap::free(s, s.p(HEAP), at);
+    Ok(r? & 0xFFFFFFFF)
+}
+/// Copies from the memory of another process or, where that is 0, of this one: whether all of it can be read.
+fn dump_read<S: Sys>(s: &S, p: u64, from: u64, to: u64, size: u64) -> bool {
+    if p != 0 { return crate::door::read(s, p, from, to, size).0 == size; }
+    match s.span(from, size, READ) { Ok(at) => { copy(to, at, size); true } Err(_) => false }
+}
+/// Adds memory to the list of what a dump has, without what the first `known` ranges have of it.
+fn dump_range<S: Sys>(list: &mut Buffer<S>, known: u64, start: u64, size: u64) {
+    let (mut start, end) = (start, start + size);
+    let mut i = 0u64;
+    while i < known && start < end {
+        let (a, n) = (peek(list.at + 16 * i), peek(list.at + 16 * i + 8));
+        i += 1;
+        if end <= a || a + n <= start { continue; }
+        if start < a { dump_range(list, known, start, a - start); }
+        start = a + n;
+    }
+    if start < end { list.u64(start); list.u64(end - start); }
+}
+/// Writes memory to the dump. What can't be read is zeros, so that all that follows is where the lists say.
+fn dump_memory<S: Sys>(s: &S, f: u64, p: u64, start: u64, size: u64, room: u64) -> Result<(), u64> {
+    let mut done = 0u64;
+    let mut pages = false;
+    while done < size {
+        let from = start + done;
+        let mut n = least(size - done, if pages { 4096 - from % 4096 } else { DUMP_ROOM });
+        let mut at = if p == 0 { s.span(from, n, READ).unwrap_or(0) } else if dump_read(s, p, from, room, n) { room } else { 0 };
+        if at == 0 && !pages { pages = true; continue; }
+        if at == 0 { fill(room, 0, n); at = room; }
+        let mut wrote = crate::file::write(s, f, at, n, None);
+        // The host may refuse memory that the program could have read, too.
+        if wrote.is_err() && at != room { n = least(n, 4096); fill(room, 0, n); wrote = crate::file::write(s, f, room, n, None); }
+        match wrote { Ok(0) => return Err(DISK_FULL), Ok(n) => done += n, Err(e) => return Err(crate::status::win32(e)) }
+    }
+    Ok(())
+}
+const DUMP_ROOM: u64 = 0x40000;
+const DISK_FULL: u64 = 112;
+/// All of a process's memory, seven words for each stretch as `vm::query` gives them: from where, and how many.
+fn dump_regions<S: Sys>(s: &S, p: u64, narrow: bool) -> (u64, u64) {
+    let mut b = Buffer::new(s);
+    let mut at = 0u64;
+    while !narrow || at >> 32 == 0 {
+        let mark = s.t(crate::own::SCRATCH);
+        let found = if p == 0 { crate::bridge::query(s, at) } else { crate::door::query(s, p, at) };
+        s.set_t(crate::own::SCRATCH, mark);
+        let Some((base, region, first, length, state, protect, kind)) = found else { break; };
+        if length == 0 || base + length <= at { break; }
+        for v in [base, region, first, length, state, protect, kind].iter() { b.u64(*v); }
+        at = base + length;
+    }
+    (b.at, b.size / 56)
+}
+/// Whether a stretch can be read, and whether it can be written.
+fn dump_access(region: u64) -> (bool, bool) {
+    let protect = peek(region + 40);
+    let there = peek(region + 32) == crate::vm::MEM_COMMIT && protect & 0x100 == 0;
+    (there && protect & 0xFE != 0, there && protect & 0xCC != 0)
+}
+/// What the words of the stacks point to, 1024 bytes for each, of memory that the program can write: the values that a debugger shows.
+fn dump_pointed<S: Sys>(s: &S, list: &mut Buffer<S>, p: u64, narrow: bool, stacks: u64, regions: u64, count: u64) {
+    let seen = scratch_zero(s, 8 * 0x10000);
+    let part = scratch(s, 0x10000);
+    let word = if narrow { 4u64 } else { 8 };
+    let mut blocks = 0u64;
+    for i in 0..stacks {
+        let (start, size) = (peek(list.at + 16 * i), least(peek(list.at + 16 * i + 8), 0x10000) & !7);
+        if !dump_read(s, p, start, part, size) { continue; }
+        let mut k = 0u64;
+        while k < size && blocks < 0x4000 {
+            let block = if narrow { peek32(part + k) } else { peek(part + k) } & !1023;
+            k += word;
+            if block < 0x10000 || block >> 47 != 0 { continue; }
+            let mut slot = (block >> 10).wrapping_mul(0x9E3779B97F4A7C15) >> 48;
+            while peek(seen + 8 * slot) != 0 && peek(seen + 8 * slot) != block { slot = (slot + 1) & 0xFFFF; }
+            if peek(seen + 8 * slot) == block { continue; }
+            // The last stretch that starts at or below it.
+            let (mut low, mut high) = (0u64, count);
+            while low < high { let middle = (low + high) / 2; if peek(regions + 56 * middle) <= block { low = middle + 1; } else { high = middle; } }
+            if low == 0 { continue; }
+            let r = regions + 56 * (low - 1);
+            if block + 1024 > peek(r) + peek(r + 24) || !dump_access(r).1 { continue; }
+            poke(seen + 8 * slot, block);
+            blocks += 1;
+            let known = list.size / 16;
+            dump_range(list, known, block, 1024);
+        }
+    }
+}
+/// Puts the bytes at a multiple of `to` in the file, and gives the place.
+fn dump_place<S: Sys>(b: &mut Buffer<S>, to: u64) -> u64 { while b.size % to != 0 { b.byte(0); } b.size }
+
+/// MiniDumpWriteDump: the system's facts, the modules with what finds their PDBs, every thread with its registers and its stack, the
+/// exception, the program's own streams, and memory as the type says: the modules' data 1, all of it 2, what the stacks point to 0x40,
+/// what is private and can be written 0x200, and the list of all stretches 0x800. The other threads stand still meanwhile. Partial: no
+/// handles, times of threads or unloaded modules; of the callbacks only those that choose threads and modules; and another process has to be of
+/// the same kind as this one, 32-bit or 64-bit. Its last error is an HRESULT.
+pub fn MiniDumpWriteDump<S: Sys>(s: &S, process: u64, id: u64, file: u64, kind: u64, exception_info: u64, user: u64, callback: u64) -> Answer {
+    let f = match crate::k_files::file_of(s, file) { Ok(o) => o, Err(_) => return fail(s, 0x80070006) };
     let other = id & 0xFFFFFFFF != crate::k_base::GetCurrentProcessId(s)?;
+    let p = if !other { 0 } else { match crate::door::process(s, process) { Ok(p) => p, Err(_) => return fail(s, 0x80070006) } };
+    let narrow = s.narrow();
+    let context_size = if narrow { crate::narrow_exception::CONTEXT_SIZE } else { crate::rtl::size_of(s) };
+    // What the arguments point to has the 64-bit layout here for a 32-bit program, too, see `signatures/structures`.
     // The exception's thread, record and context, which with ClientPointers are in the other process: a copy, then.
     let (mut its_thread, mut record, mut context) = (0u64, 0u64, 0u64);
     let mut held = 0u64;
@@ -543,14 +663,14 @@ pub fn MiniDumpWriteDump<S: Sys>(s: &S, process: u64, id: u64, file: u64, _kind:
         let pointers = peek(e + 4);
         its_thread = peek32(e);
         if other && peek32(e + 12) != 0 {
-            let word = if s.narrow() { 4 } else { 8 };
-            let (record_size, context_size) = if s.narrow() { (80, crate::narrow_exception::CONTEXT_SIZE) } else { (152, exception::CONTEXT_SIZE) };
+            let word = if narrow { 4 } else { 8 };
+            let record_size = if narrow { 80 } else { 152 };
             held = crate::process::guest_keep(s, 192 + context_size);
-            if held == 0 { return fail(s, 14); }
+            if held == 0 { return fail(s, 0x8007000E); }
             let mut read = crate::k_base::ReadProcessMemory(s, process, pointers, held, 2 * word, 0)?;
             if read != 0 { read = crate::k_base::ReadProcessMemory(s, process, s.rp(held)?, held + 32, record_size, 0)?; }
             if read != 0 { read = crate::k_base::ReadProcessMemory(s, process, s.rp(held + word)?, held + 192, context_size, 0)?; }
-            if read == 0 { crate::heap::free(s, s.p(HEAP), held); return Ok(0); }
+            if read == 0 { crate::heap::free(s, s.p(HEAP), held); return fail(s, 0x8007012B); }
             record = held + 32;
             context = held + 192;
         } else {
@@ -558,81 +678,164 @@ pub fn MiniDumpWriteDump<S: Sys>(s: &S, process: u64, id: u64, file: u64, _kind:
             context = s.rp(pointers + s.word(pointers))?;
         }
     }
+    let (mut routine, mut parameter) = (0u64, 0u64);
+    if callback != 0 { routine = s.rp(callback)?; parameter = s.rp(callback + s.word(callback))?; }
+    let (mut users, mut user_list) = (0u64, 0u64);
+    if user != 0 { users = s.r32(user)?; user_list = s.r64(user + 4)?; }
+
+    // The modules, before anything stands still: the callback may load some itself.
+    let mut found = Buffer::new(s);
+    if other {
+        if let Ok((mut m, end)) = crate::door::modules(s, p) {
+            while m < end {
+                let path = crate::door::module_path(m);
+                for v in [peek(m + crate::door::M_BASE), peek(m + crate::door::M_SIZE), path.at, path.count, 0, 0, 0, 0].iter() { found.u64(*v); }
+                m = crate::door::next_module(m);
+            }
+        }
+    } else {
+        for k in 0..s.p(MODULE_COUNT) {
+            let m = module::nth(s, k);
+            let path = module::full_path(m);
+            let kept = scratch(s, 2 * path.count + 2);
+            copy(kept, path.at, 2 * path.count);
+            for v in [peek(m + module::BASE), peek(m + module::SIZE), kept, path.count, m, 0, 0, 0].iter() { found.u64(*v); }
+        }
+    }
+    let modules = found.at;
+    let mut module_count = 0u64;
+    for i in 0..found.size / DUMPED_MODULE {
+        let m = modules + DUMPED_MODULE * i;
+        if dump_wants(s, routine, parameter, process, id, 4, peek(m))? == 0 { continue; }
+        copy(modules + DUMPED_MODULE * module_count, m, DUMPED_MODULE);
+        module_count += 1;
+    }
+    // The numbers of the threads.
+    let mut numbers = Buffer::new(s);
+    if other {
+        if let Ok((at, count)) = crate::door::threads(s, p) { for i in 0..count { numbers.u64(peek(at + 8 * i)); } }
+    } else {
+        let mut t = s.p(THREADS);
+        while t != 0 { numbers.u64(peek(t + THREAD_ID)); t = peek(t + NEXT_THREAD); }
+    }
+    let mut thread_count = 0u64;
+    for i in 0..numbers.size / 8 {
+        let number = peek(numbers.at + 8 * i);
+        if dump_wants(s, routine, parameter, process, id, 3, number)? != 0 { poke(numbers.at + 8 * thread_count, number); thread_count += 1; }
+    }
+
     let mut b = Buffer::new(s);
-    // The header and the directory of four streams.
-    let streams = 4u64;
+    // The header and the directory: the system, the modules, the threads, the memory, the process, and what else there is.
+    let streams = 5 + if exception_info != 0 { 1 } else { 0 } + if kind & 0x800 != 0 { 1 } else { 0 } + users;
     b.u32(0x504D444D);
     b.u32(0xA793);
     b.u32(streams);
     b.u32(32);
     b.u32(0);
     b.u32(s.now() / 10000000 - 11644473600);
-    b.u64(0);
+    b.u64(kind & 0xFFFFFFFF);
     let directory = b.size;
-    let mut k = 0u64;
-    while k < streams { b.u32(0); b.u32(0); b.u32(0); k += 1; }
-    // SystemInfoStream (7): x64, or x86 for a 32-bit program, the processors, Windows 10.0.19045 for a workstation.
+    for _i in 0..streams { b.u32(0); b.u32(0); b.u32(0); }
+    let mut next = 0u64;
+    // SystemInfoStream (7): x64, x86 for a 32-bit program or ARM64, the processors, and the Windows that the program sees, for a workstation.
     let at = b.size;
     b.bytes(scratch_zero(s, 56), 56);
-    let p = b.at + at;
-    poke16(p, if s.narrow() { 0 } else { 9 });
-    poke16(p + 2, 6);
-    poke16(p + 4, 0);
-    poke8(p + 6, s.fact(b"hw.ncpu"));
-    poke8(p + 7, 1);
-    poke32(p + 8, 10);
-    poke32(p + 12, 0);
-    poke32(p + 16, 19045);
-    poke32(p + 20, 2);
-    let csd_at = b.size;
-    poke32(b.at + at + 24, csd_at);
+    let q = b.at + at;
+    poke16(q, if narrow { 0 } else if s.arm() { 12 } else { 9 });
+    poke16(q + 2, 6);
+    poke8(q + 6, s.processors());
+    poke8(q + 7, 1);
+    poke32(q + 8, crate::options::major(s));
+    poke32(q + 12, crate::options::minor(s));
+    poke32(q + 16, crate::options::build(s));
+    poke32(q + 20, 2);
+    poke32(q + 24, at + 56);
     b.u32(0);
     b.byte(0);
     b.byte(0);
-    put_dir(&mut b, directory, 0, 7, at, 56);
-    // ModuleListStream (4).
-    let count = if other { 0 } else { s.p(MODULE_COUNT) };
-    let names = scratch(s, 8 * (count + 1));
-    k = 0;
-    while k < count {
-        let m = module::nth(s, k);
-        let path = module::full_path(m);
-        while b.size & 3 != 0 { b.byte(0); }
-        poke(names + 8 * k, b.size);
-        b.u32(2 * path.count);
-        b.wide(path);
-        b.byte(0);
-        b.byte(0);
-        k += 1;
+    put_dir(&mut b, directory, next, 7, at, 56);
+    next += 1;
+    // MiscInfoStream (15): the process's number and its times, in seconds.
+    let times = crate::process::guest_keep(s, 32);
+    if times != 0 {
+        let known = crate::k_base::GetProcessTimes(s, process, times, times + 8, times + 16, times + 24)? != 0;
+        let at = dump_place(&mut b, 4);
+        for v in [24, if known { 3 } else { 1 }, id & 0xFFFFFFFF, if known { crate::nt::unix(peek(times)) } else { 0 }, peek(times + 24) / 10000000, peek(times + 16) / 10000000].iter() { b.u32(*v); }
+        put_dir(&mut b, directory, next, 15, at, 24);
+        crate::heap::free(s, s.p(HEAP), times);
     }
-    while b.size & 3 != 0 { b.byte(0); }
-    let list = b.size;
-    b.u32(count);
-    k = 0;
-    while k < count {
-        let m = module::nth(s, k);
+    next += 1;
+    // ModuleListStream (4): the names and the records that say which PDB a module has, "RSDS" and what follows, and then the list.
+    let head = scratch(s, 256);
+    let mut data = Buffer::new(s);
+    for i in 0..module_count {
+        let m = modules + DUMPED_MODULE * i;
+        let at = dump_place(&mut b, 4);
+        poke(m + 40, at);
+        b.u32(2 * peek(m + 24));
+        b.bytes(peek(m + 16), 2 * peek(m + 24));
+        b.unit(0);
+        let base = peek(m);
+        if !dump_read(s, p, base, head, 64) { continue; }
+        let nt = base + peek32(head + 60);
+        if !dump_read(s, p, nt, head, 256) { continue; }
+        let directories = 24 + if peek16(head + 24) == 0x20B { 112u64 } else { 96 };
+        let (debug, size) = (peek32(head + directories + 48), peek32(head + directories + 52));
+        let (sections, table) = (peek16(head + 6), nt + 24 + peek16(head + 20));
+        let entry = scratch(s, 64);
+        for k in 0..least(size / 28, 16) {
+            if !dump_read(s, p, base + debug + 28 * k, entry, 28) { break; }
+            let (length, from) = (peek32(entry + 16), peek32(entry + 20));
+            if peek32(entry + 12) != 2 || length < 4 || length > 0x1000 || from == 0 { continue; }
+            let text = scratch(s, length);
+            if !dump_read(s, p, base + from, text, length) { break; }
+            let at = dump_place(&mut b, 4);
+            b.bytes(text, length);
+            poke(m + 48, at);
+            poke(m + 56, length);
+            break;
+        }
+        // MiniDumpWithDataSegs: the sections that can be written.
+        if kind & 1 != 0 {
+            for k in 0..sections {
+                if !dump_read(s, p, table + 40 * k, entry, 40) { break; }
+                if peek32(entry + 36) >> 31 != 0 && peek32(entry + 8) != 0 { data.u64(base + peek32(entry + 12)); data.u64(peek32(entry + 8)); }
+            }
+        }
+    }
+    let list = dump_place(&mut b, 4);
+    b.u32(module_count);
+    for i in 0..module_count {
+        let m = modules + DUMPED_MODULE * i;
         let e = b.size;
         b.bytes(scratch_zero(s, 108), 108);
-        let p = b.at + e;
-        poke(p, peek(m + module::BASE));
-        poke32(p + 8, peek(m + module::SIZE));
-        let image = module::image(m);
-        if let Ok(dos) = image.at(s, 0, 64) { if let Ok(nt) = image.at(s, peek32(dos + 60), 24 + 72) { poke32(p + 16, peek32(nt + 8)); poke32(p + 12, peek32(nt + 24 + 64)); } }
-        poke32(p + 20, peek(names + 8 * k));
-        k += 1;
+        let q = b.at + e;
+        poke(q, peek(m));
+        poke32(q + 8, peek(m + 8));
+        if dump_read(s, p, peek(m), head, 64) && dump_read(s, p, peek(m) + peek32(head + 60), head, 256) { poke32(q + 16, peek32(head + 8)); poke32(q + 12, peek32(head + 24 + 64)); }
+        poke32(q + 20, peek(m + 40));
+        poke32(q + 76, peek(m + 56));
+        poke32(q + 80, peek(m + 48));
+        // Its version, as the module itself has it.
+        if peek(m + 32) != 0 && module::at_base(s, peek(m)) == Some(peek(m + 32)) {
+            let image = module::image(peek(m + 32));
+            let none = Wide { at: 0, count: 0 };
+            if let Ok(entry) = pe::resource(s, image, (16, none), (1, none), 0) {
+                if let (Ok(at), Ok(size)) = (image.field(s, entry - image.base), image.field(s, entry - image.base + 4)) {
+                    if size >= 92 { if let Ok(v) = image.at(s, at, 92) { if peek32(v + 40) == 0xFEEF04BD { copy(q + 24, v + 40, 52); } } }
+                }
+            }
+        }
     }
-    put_dir(&mut b, directory, 1, 4, list, b.size - list);
-    // ExceptionStream (6) and ThreadListStream (3), from the exception's pointers: a record and a context.
-    let thread_id = if other { its_thread } else { peek32(s.thread() + THREAD_ID) };
-    let (mut context_at, mut size_of_context) = (0u64, 0u64);
+    let size = b.size - list;
+    put_dir(&mut b, directory, next, 4, list, size);
+    next += 1;
+    // ExceptionStream (6), from the exception's pointers: a record and a context.
+    let mut context_at = 0u64;
     if exception_info != 0 {
-        let context_size = if s.small(context) { crate::narrow_exception::CONTEXT_SIZE } else { exception::CONTEXT_SIZE };
-        while b.size & 15 != 0 { b.byte(0); }
-        context_at = b.size;
-        size_of_context = context_size;
+        context_at = dump_place(&mut b, 16);
         b.bytes(s.span(context, context_size, READ)?, context_size);
-        while b.size & 7 != 0 { b.byte(0); }
-        let at = b.size;
+        let at = dump_place(&mut b, 8);
         b.u32(its_thread);
         b.u32(0);
         // MINIDUMP_EXCEPTION: code, flags, record, address, parameters and their count.
@@ -646,31 +849,180 @@ pub fn MiniDumpWriteDump<S: Sys>(s: &S, process: u64, id: u64, file: u64, _kind:
         while j < 15 { b.u64(s.rp(s.part(record, 32, 20) + s.word(record) * j)?); j += 1; }
         b.u32(context_size);
         b.u32(context_at);
-        put_dir(&mut b, directory, 2, 6, at, b.size - at);
-    } else {
-        put_dir(&mut b, directory, 2, 0, 0, 0);
+        let size = b.size - at;
+        put_dir(&mut b, directory, next, 6, at, size);
+        next += 1;
     }
     if held != 0 { crate::heap::free(s, s.p(HEAP), held); }
-    let at = b.size;
-    b.u32(if context_at != 0 { 1 } else { 0 });
-    if context_at != 0 {
-        b.u32(thread_id);
-        b.u32(0);
-        b.u32(0);
-        b.u32(0);
-        b.u64(if other { 0 } else if s.narrow() { s.t(TEB32) } else { s.t(TEB) });
-        b.u64(0);
-        b.u32(0);
-        b.u32(0);
-        b.u32(size_of_context);
-        b.u32(context_at);
+    // The program's own streams, as they are: a type, a size and where the bytes are.
+    for i in 0..users {
+        let e = s.span(user_list + 16 * i, 16, READ)?;
+        let (its_kind, size, from) = (peek32(e), peek32(e + 4), peek(e + 8));
+        let from = if size != 0 { s.span(from, size, READ)? } else { 0 };
+        let at = dump_place(&mut b, 8);
+        b.bytes(from, size);
+        put_dir(&mut b, directory, next, its_kind, at, size);
+        next += 1;
     }
-    put_dir(&mut b, directory, 3, 3, at, b.size - at);
-    match crate::file::write(s, f, b.at, b.size, None) {
-        Ok(n) if n == b.size => Ok(1),
-        Ok(_) => fail(s, 112),
-        Err(e) => fail(s, crate::status::win32(e)),
+
+    // The threads, which stand still from here to the end. Nothing below leaves before they go on.
+    let threads = scratch_zero(s, DUMPED_THREAD * (thread_count + 1));
+    let mut n = 0u64;
+    for i in 0..thread_count {
+        let number = peek(numbers.at + 8 * i);
+        let mut o = 0u64;
+        if other {
+            if let Ok(h) = crate::far::open(s, number) { o = object::get(s, h, object::THREAD_OBJECT).unwrap_or(0); if o != 0 { poke(o + object::COUNT, peek(o + object::COUNT) + 1); } object::close(s, h); }
+        } else {
+            let mut t = s.p(THREADS);
+            while t != 0 && peek(t + THREAD_ID) != number { t = peek(t + NEXT_THREAD); }
+            if t != 0 { o = peek(t + OWN_OBJECT); poke(o + object::COUNT, peek(o + object::COUNT) + 1); }
+        }
+        if o == 0 { continue; }
+        let row = threads + DUMPED_THREAD * n;
+        n += 1;
+        poke(row, o);
+        poke(row + 8, number);
+        if other || crate::threads::records_of(o) != s.thread() { poke(row + 16, crate::threads::suspend(s, o)); }
     }
+    let mut memory = Buffer::new(s);
+    let mut stacks = 0u64;
+    let mut code = Buffer::new(s);
+    for i in 0..n {
+        let row = threads + DUMPED_THREAD * i;
+        let o = peek(row);
+        let place = scratch_zero(s, exception::CONTEXT_SIZE);
+        let have = crate::thread_api::registers(s, o, place);
+        let its = exception_info != 0 && peek(row + 8) == its_thread;
+        // The exception's thread has the registers that it had then. Its stack goes down to where it is now, if that is lower.
+        let registers = |c: u64| if narrow { (peek32(c + 0xC4), peek32(c + 0xB8)) } else if s.arm() { (peek(c + crate::arm::C_SP), peek(c + crate::arm::C_PC)) } else { (peek(c + exception::C_RSP), peek(c + exception::C_RIP)) };
+        let (mut sp, mut pc) = if have { registers(place) } else { (0, 0) };
+        let t = crate::threads::records_of(o);
+        let blocks = if t != 0 { (peek(t + TEB), peek(t + TEB32)) } else { crate::far::blocks(s, o) };
+        let teb = if narrow { blocks.1 } else { blocks.0 };
+        poke(row + 24, teb);
+        let (mut top, mut limit) = (0u64, 0u64);
+        if teb != 0 && dump_read(s, p, teb, head, 32) { if narrow { top = peek32(head + 4); limit = peek32(head + 8); } else { top = peek(head + 8); limit = peek(head + 16); } }
+        if its {
+            let (then, there) = registers(b.at + context_at);
+            if then >= limit && then < top && (sp < limit || sp > then) { sp = then; }
+            pc = there;
+            poke(row + 32, context_at);
+        } else if have {
+            poke(row + 32, dump_place(&mut b, 16));
+            b.bytes(place, context_size);
+        }
+        if sp >= limit && sp < top {
+            let start = sp & !15;
+            memory.u64(start);
+            memory.u64(least(top - start, MOST_STACK));
+            stacks += 1;
+            poke(row + 48, stacks);
+        }
+        if pc > 0x10000 { code.u64(pc - 128); code.u64(256); }
+    }
+    // The code around where each of them is, which may be in no file, and then what the type asks for.
+    for i in 0..code.size / 16 { let known = memory.size / 16; dump_range(&mut memory, known, peek(code.at + 16 * i), 256); }
+    let (regions, region_count) = if kind & 0xA42 != 0 { dump_regions(s, p, narrow) } else { (0, 0) };
+    let full = kind & 2 != 0;
+    if !full {
+        for i in 0..data.size / 16 { let known = memory.size / 16; dump_range(&mut memory, known, peek(data.at + 16 * i), peek(data.at + 16 * i + 8)); }
+        if kind & 0x40 != 0 { dump_pointed(s, &mut memory, p, narrow, stacks, regions, region_count); }
+    }
+    if kind & 0x202 != 0 {
+        let known = memory.size / 16;
+        for i in 0..region_count {
+            let r = regions + 56 * i;
+            let (read, write) = dump_access(r);
+            if if full { read } else { write && peek(r + 48) == crate::vm::MEM_PRIVATE } { dump_range(&mut memory, known, peek(r), peek(r + 24)); }
+        }
+    }
+    // MemoryInfoListStream (16).
+    if kind & 0x800 != 0 {
+        let at = dump_place(&mut b, 8);
+        b.u32(16);
+        b.u32(48);
+        b.u64(region_count);
+        for i in 0..region_count {
+            let r = regions + 56 * i;
+            b.u64(peek(r));
+            b.u64(peek(r + 8));
+            b.u32(peek(r + 16));
+            b.u32(0);
+            b.u64(peek(r + 24));
+            b.u32(peek(r + 32));
+            b.u32(peek(r + 40));
+            b.u32(peek(r + 48));
+            b.u32(0);
+        }
+        let size = b.size - at;
+        put_dir(&mut b, directory, next, 16, at, size);
+        next += 1;
+    }
+    // ThreadListStream (3), whose stacks are the first of the memory, and MemoryListStream (5) or, for all of it, Memory64ListStream (9).
+    // The memory itself follows them.
+    let list = dump_place(&mut b, 4);
+    let after = list + 4 + 48 * n + 8;
+    let mut count = memory.size / 16;
+    let mut from = after + if full { 24 + 16 * count } else { 16 + 16 * count } & !15;
+    if !full {
+        // Places in the file have 32 bits.
+        let mut end = from;
+        let mut i = 0u64;
+        while i < count && end + peek(memory.at + 16 * i + 8) <= 0xFFFFFFFF { end += peek(memory.at + 16 * i + 8); i += 1; }
+        count = i;
+    }
+    b.u32(n);
+    for i in 0..n {
+        let row = threads + DUMPED_THREAD * i;
+        b.u32(peek(row + 8));
+        b.u32(peek(row + 16));
+        b.u32(0);
+        b.u32(0);
+        b.u64(peek(row + 24));
+        let stack = peek(row + 48);
+        if stack != 0 && stack <= count {
+            let mut at = from;
+            for k in 0..stack - 1 { at += peek(memory.at + 16 * k + 8); }
+            b.u64(peek(memory.at + 16 * (stack - 1)));
+            b.u32(peek(memory.at + 16 * (stack - 1) + 8));
+            b.u32(at);
+        } else { b.u64(0); b.u64(0); }
+        b.u32(if peek(row + 32) != 0 { context_size } else { 0 });
+        b.u32(peek(row + 32));
+    }
+    let size = b.size - list;
+    put_dir(&mut b, directory, next, 3, list, size);
+    next += 1;
+    let start = from;
+    if full {
+        let at = dump_place(&mut b, 8);
+        b.u64(count);
+        b.u64(start);
+        b.bytes(memory.at, 16 * count);
+        let size = b.size - at;
+        put_dir(&mut b, directory, next, 9, at, size);
+    } else {
+        let at = b.size;
+        b.u32(count);
+        for i in 0..count { b.u64(peek(memory.at + 16 * i)); b.u32(peek(memory.at + 16 * i + 8)); b.u32(from); from += peek(memory.at + 16 * i + 8); }
+        let size = b.size - at;
+        put_dir(&mut b, directory, next, 5, at, size);
+    }
+    while b.size < start { b.byte(0); }
+    let mut r = match crate::file::write(s, f, b.at, b.size, None) { Ok(n) if n == b.size => 0, Ok(_) => DISK_FULL, Err(e) => crate::status::win32(e) };
+    let room = scratch(s, DUMP_ROOM);
+    let mut i = 0u64;
+    while i < count && r == 0 {
+        if let Err(e) = dump_memory(s, f, p, peek(memory.at + 16 * i), peek(memory.at + 16 * i + 8), room) { r = e; }
+        i += 1;
+    }
+    for i in 0..n {
+        let o = peek(threads + DUMPED_THREAD * i);
+        if other || crate::threads::records_of(o) != s.thread() { let _ = crate::threads::resume(s, o); }
+        object::release(s, o);
+    }
+    if r == 0 { Ok(1) } else { fail(s, 0x80070000 | r) }
 }
 fn scratch_zero<S: Sys>(s: &S, n: u64) -> u64 { let a = scratch(s, n); fill(a, 0, n); a }
 fn put_dir<S: Sys>(b: &mut Buffer<S>, directory: u64, i: u64, kind: u64, at: u64, size: u64) {

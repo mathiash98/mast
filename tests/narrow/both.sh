@@ -19,7 +19,8 @@ for name in "${names[@]}"; do
   for kind in x86_64 i686; do
     program=$out/$name-$kind.exe entry=start
     [ $kind = x86_64 ] || entry=_start        # a C name has an underscore there
-    $kind-w64-mingw32-gcc -O1 -Wall -Wno-missing-braces -fno-builtin -mno-stack-arg-probe -nostdlib -Wl,-e,$entry -Wl,--subsystem,console -Wl,--disable-dynamicbase \
+    if [ $name = dump ]; then id=--build-id; else id=--no-insert-timestamp; fi # what a PDB is found by
+    $kind-w64-mingw32-gcc -O1 -Wall -Wno-missing-braces -fno-builtin -mno-stack-arg-probe -nostdlib -Wl,-e,$entry -Wl,$id -Wl,--subsystem,console -Wl,--disable-dynamicbase \
       "$here/$name.c" -o "$program" -lcomctl32 -lshlwapi -lshell32 -lpsapi -lgdi32 -lws2_32 -liphlpapi -lcomdlg32 -luser32 -ladvapi32 -lversion -lcrypt32 -lncrypt -lbcrypt -ldbghelp -lole32 -loleaut32 -lrpcrt4 -luuid -luserenv -lwtsapi32 -lusp10 -lkernel32 -lgcc
   done
 done

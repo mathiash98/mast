@@ -1,3 +1,8 @@
-own: 1, code c0000005, thread right 1, parameter 1, modules 1
-other: 1, code c0000094, thread right 1, parameter 42, modules 0
+normal: 1, stacks 1 1 1, own 1, PDB 1, process 1, note 1, data 0, heap 0, map 0, left out 0
+with data: 1, stacks 1 1 1, own 1, PDB 1, process 1, note 1, data 1, heap 0, map 1, left out 0
+with what stacks point to: 1, stacks 1 1 1, own 1, PDB 1, process 1, note 1, data 0, heap 1, map 0, left out 0
+with private memory: 1, stacks 1 0 1, own 1, PDB 1, process 1, note 1, data 0, heap 1, map 0, left out 1
+they go on: 1, and end: 1
+own: 1, code c0000005, thread right 1, parameter 1, modules 1, its stack 1
+other: 1, code c0000094, thread right 1, parameter 42, modules 1, its stack 1
 nothing there: 0
