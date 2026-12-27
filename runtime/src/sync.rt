@@ -12,7 +12,7 @@
 //!
 //! Locks that live in the guest's memory, critical sections, SRW locks, condition variables, one-time
 //! initialisation and WaitOnAddress, wait for a key instead: their address, with a tag for the kind in the top bits.
-//! The process has one list of threads that wait for keys.
+//! The process has lists of the threads that wait for keys.
 
 use crate::effects::*;
 use crate::object::*;
@@ -321,15 +321,23 @@ pub fn queue_apc4<S: Sys>(s: &S, thread: u64, function: u64, one: u64, two: u64,
 /// A wait for one object, for `wait`.
 pub fn one<S: Sys>(s: &S, o: u64) -> u64 { let list = crate::own::scratch(s, 8); poke(list, o); list }
 
+// The threads that wait for keys are in lists by a hash of the key: a program has hundreds that sleep, and each step in a list may be
+// a miss of the cache with the runtime's lock held. A list has its first thread and its last, and is in the order they came.
+const LISTS: u64 = 256;
+fn list_of(lists: u64, key: u64) -> u64 { lists + 16 * (key.wrapping_mul(0x9E3779B97F4A7C15) >> 56) }
+
 /// Sleeps until `wake_key` wakes it for `key`, or until `end`. It tells whether that woke it.
 pub fn wait_key<S: Sys>(s: &S, key: u64, end: u64) -> bool {
     let me = s.thread();
+    if s.p(KEYED_LISTS) == 0 { s.set_p(KEYED_LISTS, keep(16 * LISTS)); }
+    // At the end of its list, so that the first to wait is the first to wake.
+    let list = list_of(s.p(KEYED_LISTS), key);
+    let last = peek(list + 8);
     poke(me + KEYED, key);
     poke(me + KEYED_NEXT, 0);
-    // The list is in the order threads came, so that the first to wait is the first to wake.
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 { at = peek(at) + KEYED_NEXT; }
-    poke(at, me);
+    poke(me + KEYED_LAST, last);
+    poke(if last == 0 { list } else { last + KEYED_NEXT }, me);
+    poke(list + 8, me);
     poke32(me + WAKE, 0);
     loop {
         let units = left(s, end);
@@ -345,26 +353,30 @@ pub fn wait_key<S: Sys>(s: &S, key: u64, end: u64) -> bool {
     woken
 }
 fn unkey<S: Sys>(s: &S, thread: u64) {
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 && peek(at) != thread { at = peek(at) + KEYED_NEXT; }
-    if peek(at) == thread { poke(at, peek(thread + KEYED_NEXT)); }
+    let list = list_of(s.p(KEYED_LISTS), peek(thread + KEYED));
+    let (next, last) = (peek(thread + KEYED_NEXT), peek(thread + KEYED_LAST));
+    poke(if last == 0 { list } else { last + KEYED_NEXT }, next);
+    poke(if next == 0 { list + 8 } else { next + KEYED_LAST }, last);
     poke(thread + KEYED, 0);
 }
+/// The first thread from this one on in its list that waits for `key`, or 0.
+fn next_of(from: u64, key: u64) -> u64 {
+    let mut t = from;
+    while t != 0 && peek(t + KEYED) != key { t = peek(t + KEYED_NEXT); }
+    t
+}
+fn first_of<S: Sys>(s: &S, key: u64) -> u64 { let lists = s.p(KEYED_LISTS); if lists == 0 { 0 } else { next_of(peek(list_of(lists, key)), key) } }
 /// Wakes the first thread that waits for `key`, or all of them. It gives how many it woke.
 pub fn wake_key<S: Sys>(s: &S, key: u64, all: bool) -> u64 {
     let mut n = 0u64;
-    let mut at = s.t(PROCESS) + KEYED_FIRST;
-    while peek(at) != 0 {
-        let t = peek(at);
-        if peek(t + KEYED) == key {
-            poke(at, peek(t + KEYED_NEXT));
-            poke(t + KEYED, 0);
-            rouse(s, t);
-            n += 1;
-            if !all { break; }
-        } else {
-            at = t + KEYED_NEXT;
-        }
+    let mut t = first_of(s, key);
+    while t != 0 {
+        let next = peek(t + KEYED_NEXT);
+        unkey(s, t);
+        rouse(s, t);
+        n += 1;
+        if !all { break; }
+        t = next_of(next, key);
     }
     n
 }
@@ -541,11 +553,7 @@ pub fn wake_condition<S: Sys>(s: &S, at: u64, all: bool) -> Result<(), Fault> {
     if !waited_for(s, CONDITION_KEY | at) { s.wp(at, 0)?; }
     Ok(())
 }
-fn waited_for<S: Sys>(s: &S, key: u64) -> bool {
-    let mut t = peek(s.t(PROCESS) + KEYED_FIRST);
-    while t != 0 { if peek(t + KEYED) == key { return true; } t = peek(t + KEYED_NEXT); }
-    false
-}
+fn waited_for<S: Sys>(s: &S, key: u64) -> bool { first_of(s, key) != 0 }
 
 // INIT_ONCE: the low two bits are 0 before, 1 while it runs and 2 once it is done, and the rest is the context.
 /// Waits while another thread runs the initialisation, and gives the state when it isn't running.
