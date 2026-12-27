@@ -135,31 +135,35 @@ fn ended<S: Sys>(s: &S, w: u64, me: u64, last: bool) -> Option<u64> {
         return None;
     }
     // All at once: under all of their locks.
-    let mut held = 0u64;
-    let mut tries = 0u64;
-    while held < count {
-        let o = peek(list + 8 * held);
-        if crate::shared_object::begin(s, o, false) { held += 1; continue; }
-        if !last || tries == 100 { break; }
-        // Not while it has the others: another process may have this one and want those.
-        while held != 0 { held -= 1; crate::shared_object::end(s, peek(list + 8 * held)); }
-        crate::shared_object::begin(s, o, true);
-        crate::shared_object::end(s, o);
-        tries += 1;
+    let mut held = false;
+    let (mut first, mut tries) = (count, 0u64);
+    while !held {
+        // It waits only for the one that another process had before, and while it has no other: that process may want those.
+        if first != count { crate::shared_object::begin(s, peek(list + 8 * first), true); }
+        let mut i = 0u64;
+        while i < count && crate::shared_object::begin(s, peek(list + 8 * i), false) { i += 1; }
+        held = i == count;
+        if !held {
+            let mut k = 0u64;
+            while k < count { crate::shared_object::end(s, peek(list + 8 * k)); k += 1; }
+            if !last || tries == 1000 { break; }
+            first = i;
+            tries += 1;
+        }
     }
     let mut n = 0u64;
-    if held == count {
+    if held {
         let mut i = 0u64;
         while i < count { if ready(peek(list + 8 * i), me, w + BLOCKS + BLOCK * i) { n += 1; } i += 1; }
     }
     let mut abandoned = false;
-    if held == count && n == count {
+    if held && n == count {
         let mut i = 0u64;
         while i < count { if take(peek(list + 8 * i), me) { abandoned = true; } i += 1; }
     }
     let mut i = 0u64;
-    while i < held { crate::shared_object::end(s, peek(list + 8 * i)); i += 1; }
-    if held != count || n != count { return None; }
+    while i < count { crate::shared_object::end(s, peek(list + 8 * i)); i += 1; }
+    if !held || n != count { return None; }
     Some(if abandoned { ABANDONED } else { 0 })
 }
 
