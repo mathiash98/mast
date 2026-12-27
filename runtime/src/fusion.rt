@@ -170,7 +170,9 @@ pub fn name_of_file<S: Sys>(s: &S, path: Wide) -> Result<Name, u64> {
     let Ok((at, size)) = crate::k_volumes::whole_file(s, path) else { return Err(FILE_MISSING); };
     let r = name_in(s, at, size);
     give_back(at);
-    match r { Some(n) => Ok(n), None => Err(NO_ASSEMBLY) }
+    // Its name and culture become folders of the cache, so they are names and not paths.
+    let plain = |w: Wide| -> bool { w.find(47) == w.count && w.find(92) == w.count && !crate::cab::leads_out(w) };
+    match r { Some(n) if plain(n.name) && plain(n.culture) => Ok(n), _ => Err(NO_ASSEMBLY) }
 }
 
 fn trimmed(w: Wide) -> Wide {

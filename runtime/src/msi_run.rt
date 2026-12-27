@@ -613,8 +613,31 @@ fn resolve<S: Sys>(s: &S, x: u64, name: Wide, depth: u64) -> Wide {
     b.unit(92);
     b.done()
 }
+/// The first name of a package that would lead out of the folder which the package gives for it, or nothing. Names have no
+/// separators and no drive, says Microsoft's page "Filename".
+fn astray<S: Sys>(s: &S, x: u64) -> Wide {
+    let code = of(s, x, b"ProductCode");
+    if crate::cab::leads_out(code) { return code; }
+    for (name, column_name) in [(&b"Directory"[..], &b"DefaultDir"[..]), (&b"File"[..], &b"FileName"[..]), (&b"DuplicateFile"[..], &b"DestName"[..]), (&b"MoveFile"[..], &b"DestName"[..]),
+        (&b"Shortcut"[..], &b"Name"[..]), (&b"IniFile"[..], &b"FileName"[..]), (&b"RemoveIniFile"[..], &b"FileName"[..]), (&b"RemoveFile"[..], &b"FileName"[..]), (&b"Icon"[..], &b"Name"[..])].iter() {
+        let t = table(s, x, name);
+        let c = column(s, t, column_name);
+        if c == 999 { continue; }
+        for i in 0..count(t) {
+            let r = row(t, i);
+            if r == 0 { continue; }
+            let w = cell_text(r, c);
+            // A folder's is TARGET:SOURCE.
+            let w = if column_name.len() == 10 { w.first(w.find(58)) } else { w };
+            if crate::cab::leads_out(long_name(w)) { return w; }
+        }
+    }
+    NOTHING
+}
 fn cost_finalize<S: Sys>(s: &S, x: u64) -> Answer {
     if peek(x + X_FEATURES) == 0 { cost_initialize(s, x); }
+    let w = astray(s, x);
+    if w.count != 0 { error(s, x, 1324, w, NOTHING)?; return Ok(FAILURE); }
     // The folders become properties.
     let t = table(s, x, b"Directory");
     let first = resolve(s, x, ascii(s, b"TARGETDIR"), 0);

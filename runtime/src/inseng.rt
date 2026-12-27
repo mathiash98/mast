@@ -434,7 +434,7 @@ fn one<S: Sys>(s: &S, o: u64, c: u64) -> Answer {
         let mut at = name.count;
         while at > 0 { let u = name.get(at - 1); if u == 47 || u == 92 || u == 58 { break; } at -= 1; }
         let last = name.from(at);
-        if last.count == 0 || last.is(b"..") || last.is(b".") { return Ok(E_INVALIDARG); }
+        if last.count == 0 || last.is(b".") || crate::cab::leads_out(last) { return Ok(E_INVALIDARG); }
         let base = text_at(o + URL);
         let mut url = Buffer::new(s);
         url.wide(base);

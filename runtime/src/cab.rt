@@ -123,6 +123,23 @@ pub fn name<S: Sys>(s: &S, c: u64, i: u64) -> Wide {
     let at = raw_name(c, i);
     text::widen(s, if attributes(c, i) & 0x80 != 0 { text::UTF8 } else { text::ANSI }, at, crate::own::size_of_text(at)).0
 }
+/// Whether a name out of an archive or a package leads out of the folder that it is unpacked to: one from the root, with a
+/// drive, or with a part of dots and spaces alone, such as `..`. Windows takes `/` for a separator too, so it is one here.
+pub fn leads_out(name: Wide) -> bool {
+    let (mut dots, mut other) = (0u64, name.count == 0);
+    let mut i = 0u64;
+    while i <= name.count {
+        let c = if i < name.count { name.get(i) } else { 47 };
+        if c == 58 || (i == 0 && (c == 47 || c == 92)) { return true; }
+        if c == 47 || c == 92 {
+            if dots > 1 && !other { return true; }
+            dots = 0;
+            other = false;
+        } else if c == 46 { dots += 1; } else if c != 32 { other = true; }
+        i += 1;
+    }
+    false
+}
 /// A folder's number. 0xFFFD and 0xFFFF are for files that begin in the cabinet before.
 pub fn folder(c: u64, i: u64) -> u64 { let f = peek(entry(c, i) + 16); if f == 0xFFFE || f == 0xFFFF { peek(c + C_FOLDERS) - 1 } else if f == 0xFFFD { 0 } else { f } }
 /// How a folder is packed.
