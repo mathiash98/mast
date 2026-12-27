@@ -31,6 +31,8 @@ MBI_FORWARD(IActivateAudioInterfaceAsyncOperation)
 MBI_FORWARD(IAudioFormatEnumerator) MBI_FORWARD(ISpatialAudioClient) MBI_FORWARD(ISpatialAudioObjectRenderStreamBase) MBI_FORWARD(ISpatialAudioObjectRenderStream)
 MBI_FORWARD(ISpatialAudioObjectBase) MBI_FORWARD(ISpatialAudioObject)
 
+MBI_FORWARD(IAudioEndpointVolumeEx) MBI_FORWARD(IDeviceTopology) MBI_FORWARD(IConnector) MBI_FORWARD(IPart) MBI_FORWARD(ISubunit) MBI_FORWARD(IPartsList) MBI_FORWARD(IControlInterface) MBI_FORWARD(IControlChangeNotify)
+
 struct IPropertyStore : IUnknown {
     virtual HRESULT GetCount(DWORD *count) = 0;
     virtual HRESULT GetAt(DWORD index, PROPERTYKEY *key) = 0;
@@ -191,6 +193,56 @@ struct IAudioEndpointVolume : IUnknown {
     virtual HRESULT QueryHardwareSupport(DWORD *mask) = 0;
     virtual HRESULT GetVolumeRange(float *least, float *most, float *step) = 0;
 };
+struct IAudioEndpointVolumeEx : IAudioEndpointVolume {
+    virtual HRESULT GetVolumeRangeChannel(UINT channel, float *least, float *most, float *step) = 0;
+};
+// devicetopology.h
+struct IDeviceTopology : IUnknown {
+    virtual HRESULT GetConnectorCount(UINT *count) = 0;
+    virtual HRESULT GetConnector(UINT index, IConnector **out) = 0;
+    virtual HRESULT GetSubunitCount(UINT *count) = 0;
+    virtual HRESULT GetSubunit(UINT index, ISubunit **out) = 0;
+    virtual HRESULT GetPartById(UINT id, IPart **out) = 0;
+    virtual HRESULT GetDeviceId(mbi::out<WCHAR *> id) = 0;
+    virtual HRESULT GetSignalPath(IPart *from, IPart *to, BOOL no_mixers, IPartsList **out) = 0;
+};
+struct IConnector : IUnknown {
+    virtual HRESULT GetType(int32_t *type) = 0;
+    virtual HRESULT GetDataFlow(int32_t *flow) = 0;
+    virtual HRESULT ConnectTo(IConnector *other) = 0;
+    virtual HRESULT Disconnect() = 0;
+    virtual HRESULT IsConnected(BOOL *connected) = 0;
+    virtual HRESULT GetConnectedTo(IConnector **other) = 0;
+    virtual HRESULT GetConnectorIdConnectedTo(mbi::out<WCHAR *> id) = 0;
+    virtual HRESULT GetDeviceIdConnectedTo(mbi::out<WCHAR *> id) = 0;
+};
+struct IPart : IUnknown {
+    virtual HRESULT GetName(mbi::out<WCHAR *> name) = 0;
+    virtual HRESULT GetLocalId(UINT *id) = 0;
+    virtual HRESULT GetGlobalId(mbi::out<WCHAR *> id) = 0;
+    virtual HRESULT GetPartType(int32_t *type) = 0;
+    virtual HRESULT GetSubType(GUID *type) = 0;
+    virtual HRESULT GetControlInterfaceCount(UINT *count) = 0;
+    virtual HRESULT GetControlInterface(UINT index, IControlInterface **out) = 0;
+    virtual HRESULT EnumPartsIncoming(IPartsList **out) = 0;
+    virtual HRESULT EnumPartsOutgoing(IPartsList **out) = 0;
+    virtual HRESULT GetTopologyObject(IDeviceTopology **out) = 0;
+    virtual HRESULT Activate(DWORD context, const GUID &iid, mbi::any out) = 0;
+    virtual HRESULT RegisterControlChangeCallback(const GUID &iid, IControlChangeNotify *notify) = 0;
+    virtual HRESULT UnregisterControlChangeCallback(IControlChangeNotify *notify) = 0;
+};
+struct ISubunit : IUnknown {};
+struct IPartsList : IUnknown {
+    virtual HRESULT GetCount(UINT *count) = 0;
+    virtual HRESULT GetPart(UINT index, IPart **out) = 0;
+};
+struct IControlInterface : IUnknown {
+    virtual HRESULT GetName(mbi::out<WCHAR *> name) = 0;
+    virtual HRESULT GetIID(GUID *iid) = 0;
+};
+struct IControlChangeNotify : IUnknown {
+    virtual HRESULT OnNotify(DWORD process, const GUID *context) = 0;
+};
 struct IAudioMeterInformation : IUnknown {
     virtual HRESULT GetPeakValue(float *peak) = 0;
     virtual HRESULT GetMeteringChannelCount(UINT *count) = 0;
@@ -263,6 +315,15 @@ MBI_INTERFACE(IAudioSessionNotification, IUnknown, "641DD20B-4D41-49CC-ABA3-174B
 MBI_INTERFACE(IAudioVolumeDuckNotification, IUnknown, "C3B284D4-6D39-4359-B3CF-B56DDB3BB39C", OnVolumeDuckNotification, OnVolumeUnduckNotification)
 MBI_INTERFACE(IAudioEndpointVolumeCallback, IUnknown, "657804FA-D6AD-4496-8A60-352752AF4F89", OnNotify)
 MBI_INTERFACE(IAudioEndpointVolume, IUnknown, "5CDF2C82-841E-4546-9722-0CF74078229A", RegisterControlChangeNotify, UnregisterControlChangeNotify, GetChannelCount, SetMasterVolumeLevel, SetMasterVolumeLevelScalar, GetMasterVolumeLevel, GetMasterVolumeLevelScalar, SetChannelVolumeLevel, SetChannelVolumeLevelScalar, GetChannelVolumeLevel, GetChannelVolumeLevelScalar, SetMute, GetMute, GetVolumeStepInfo, VolumeStepUp, VolumeStepDown, QueryHardwareSupport, GetVolumeRange)
+MBI_INTERFACE(IAudioEndpointVolumeEx, IAudioEndpointVolume, "66E11784-F695-4F28-A505-A7080081A78F", GetVolumeRangeChannel)
+MBI_INTERFACE(IDeviceTopology, IUnknown, "2A07407E-6497-4A18-9787-32F79BD0D98F", GetConnectorCount, GetConnector, GetSubunitCount, GetSubunit, GetPartById, GetDeviceId, GetSignalPath)
+MBI_INTERFACE(IConnector, IUnknown, "9C2C4058-23F5-41DE-877A-DF3AF236A09E", GetType, GetDataFlow, ConnectTo, Disconnect, IsConnected, GetConnectedTo, GetConnectorIdConnectedTo, GetDeviceIdConnectedTo)
+MBI_INTERFACE(IPart, IUnknown, "AE2DE0E4-5BCA-4F2D-AA46-5D13F8FDB3A9", GetName, GetLocalId, GetGlobalId, GetPartType, GetSubType, GetControlInterfaceCount, GetControlInterface, EnumPartsIncoming, EnumPartsOutgoing,
+    GetTopologyObject, Activate, RegisterControlChangeCallback, UnregisterControlChangeCallback)
+MBI_INTERFACE(ISubunit, IUnknown, "82149A85-DBA6-4487-86BB-EA8F7FEFCC71")
+MBI_INTERFACE(IPartsList, IUnknown, "6DAA848C-5EB0-45CC-AEA5-998A2CDA1FFB", GetCount, GetPart)
+MBI_INTERFACE(IControlInterface, IUnknown, "45D37C3F-5140-444A-AE24-400789F3CBF3", GetName, GetIID)
+MBI_INTERFACE(IControlChangeNotify, IUnknown, "A09513ED-C709-4D21-BD7B-5F34C47F3947", OnNotify)
 MBI_INTERFACE(IAudioMeterInformation, IUnknown, "C02216F6-8C67-4B5B-9D00-D008E73E0064", GetPeakValue, GetMeteringChannelCount, GetChannelsPeakValues, QueryHardwareSupport)
 MBI_INTERFACE(IActivateAudioInterfaceAsyncOperation, IUnknown, "72A22D78-CDE4-431D-B8CC-843A71199B6D", GetActivateResult)
 MBI_INTERFACE(IActivateAudioInterfaceCompletionHandler, IUnknown, "41D949AB-9862-444A-80F6-C261334DA5EB", ActivateCompleted)

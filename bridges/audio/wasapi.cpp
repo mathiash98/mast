@@ -780,7 +780,7 @@ public:
 // From -65.25 dB, which is silence, to 0.
 static float to_db(float level) { return level <= 0 ? -65.25f : std::max(-65.25f, 20 * std::log10(level)); }
 static float from_db(float db) { return db <= -65.25f ? 0 : std::pow(10.0f, db / 20); }
-class EndpointVolume final : public Object<IAudioEndpointVolume> {
+class EndpointVolume final : public Object<IAudioEndpointVolumeEx> {
     std::shared_ptr<Volume> v;
     HRESULT changed(const GUID *context) {
         set_volumes();
@@ -824,6 +824,7 @@ public:
     HRESULT VolumeStepDown(const GUID *g) override { return SetMasterVolumeLevelScalar(std::max(0.0f, v->level - 0.02f), g); }
     HRESULT QueryHardwareSupport(DWORD *out) override { if (!out) return E_POINTER; *out = 0; return S_OK; }
     HRESULT GetVolumeRange(float *least, float *most, float *step) override { if (!least || !most || !step) return E_POINTER; *least = -65.25f; *most = 0; *step = 0.03125f; return S_OK; }
+    HRESULT GetVolumeRangeChannel(UINT c, float *least, float *most, float *step) override { return c < v->channels.size() ? GetVolumeRange(least, most, step) : E_INVALIDARG; }
 };
 class Meter final : public Object<IAudioMeterInformation> {
     Device d;
@@ -887,22 +888,25 @@ public:
 };
 class AudioDevice final : public Object<IMMDevice, IMMEndpoint> {
     Device d;
+    bool adapter;                               // what is behind the endpoint, which has a topology and no sound of its own
 public:
-    explicit AudioDevice(const Device &d) : d(d) {}
+    explicit AudioDevice(const Device &d, bool adapter = false) : d(d), adapter(adapter) {}
     HRESULT Activate(const GUID &iid, DWORD, mbi::in<PROPVARIANT>, mbi::any out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
         Device now;
         if (!audio::find_device(d.id, d.input, now)) return AUDCLNT_E_DEVICE_INVALIDATED;
+        if (iid == mbi::iid<IDeviceTopology>) return answer(make_topology(now, adapter), iid, out);
+        if (adapter) return E_NOINTERFACE;
         if (iid == mbi::iid<IAudioClient> || iid == mbi::iid<IAudioClient2> || iid == mbi::iid<IAudioClient3>) return answer(new Client(now), iid, out);
-        if (iid == mbi::iid<IAudioEndpointVolume>) return answer(new EndpointVolume(volume_of(now)), iid, out);
+        if (iid == mbi::iid<IAudioEndpointVolume> || iid == mbi::iid<IAudioEndpointVolumeEx>) return answer(new EndpointVolume(volume_of(now)), iid, out);
         if (iid == mbi::iid<IAudioMeterInformation>) return answer(new Meter(now), iid, out);
         if (iid == mbi::iid<IAudioSessionManager> || iid == mbi::iid<IAudioSessionManager2>) return answer(new SessionManager, iid, out);
         if (iid == mbi::iid<ISpatialAudioClient> && !now.input) return answer(new SpatialClient(now), iid, out);
         return E_NOINTERFACE;
     }
     HRESULT OpenPropertyStore(DWORD access, IPropertyStore **out) override { if (!out) return E_POINTER; *out = nullptr; if (access > 2) return E_INVALIDARG; if (access) return E_ACCESSDENIED; *out = new Properties(d); return S_OK; }
-    HRESULT GetId(mbi::out<WCHAR *> out) override { return give_text(out, endpoint_id(d)); }
+    HRESULT GetId(mbi::out<WCHAR *> out) override { return give_text(out, adapter ? adapter_id(d) : endpoint_id(d)); }
     HRESULT GetState(DWORD *out) override { if (!out) return E_POINTER; Device now; *out = audio::find_device(d.id, d.input, now) ? DEVICE_ACTIVE : DEVICE_NOTPRESENT; return S_OK; }
     HRESULT GetDataFlow(int32_t *out) override { if (!out) return E_POINTER; *out = d.input ? 1 : 0; return S_OK; }
 };
@@ -969,8 +973,10 @@ public:
         if (!id || !out) return E_POINTER;
         *out = nullptr;
         Device d;
-        if (!device_of(id, d)) return E_NOTFOUND;
-        *out = new AudioDevice(d);
+        constexpr std::u16string_view behind = u"{adapter}.";
+        bool adapter = std::u16string_view(id).starts_with(behind);
+        if (!device_of(adapter ? id + behind.size() : id, d)) return E_NOTFOUND;
+        *out = new AudioDevice(d, adapter);
         return S_OK;
     }
     HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *c) override {
@@ -1045,7 +1051,8 @@ template <class... T> static std::vector<mbi_interface> all() { return { mbi::in
 std::vector<mbi_interface> wasapi_interfaces() {
     return all<IUnknown, IClassFactory, IPropertyStore, IMMNotificationClient, IMMDevice, IMMEndpoint, IMMDeviceCollection, IMMDeviceEnumerator, IAudioClient, IAudioClient2, IAudioClient3, IAudioRenderClient,
         IAudioCaptureClient, IAudioClock, IAudioClock2, IAudioClockAdjustment, ISimpleAudioVolume, IAudioStreamVolume, IChannelAudioVolume, IAudioSessionEvents, IAudioSessionControl, IAudioSessionControl2,
-        IAudioSessionManager, IAudioSessionManager2, IAudioSessionEnumerator, IAudioSessionNotification, IAudioVolumeDuckNotification, IAudioEndpointVolumeCallback, IAudioEndpointVolume, IAudioMeterInformation,
+        IAudioSessionManager, IAudioSessionManager2, IAudioSessionEnumerator, IAudioSessionNotification, IAudioVolumeDuckNotification, IAudioEndpointVolumeCallback, IAudioEndpointVolume, IAudioEndpointVolumeEx, IAudioMeterInformation,
+        IDeviceTopology, IConnector, IPart, ISubunit, IPartsList, IControlInterface, IControlChangeNotify,
         IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler, IAudioFormatEnumerator, ISpatialAudioClient, ISpatialAudioObjectRenderStreamBase,
         ISpatialAudioObjectRenderStream, ISpatialAudioObjectBase, ISpatialAudioObject>();
 }

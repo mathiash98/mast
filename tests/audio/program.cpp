@@ -15,6 +15,7 @@
 #include <x3daudio.h>
 #include <xapo.h>
 #include <endpointvolume.h>
+#include <devicetopology.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <objidl.h>
 #include <initializer_list>
@@ -641,6 +642,39 @@ static void effects() {
 static int listed;
 static BOOL CALLBACK list_a(GUID *g, const char *name, const char *module, void *context) { if (context == &listed && name[0] && module && (listed || !g)) listed++; return TRUE; }
 static BOOL CALLBACK list_w(GUID *g, const WCHAR *name, const WCHAR *module, void *context) { if (context == &listed && name[0] && module && (listed || !g)) listed++; return TRUE; }
+// From an endpoint to the adapter behind it and through that, as Microsoft's page of device topologies does.
+static void topology(IMMDeviceEnumerator *e, EDataFlow way) {
+    IMMDevice *d, *behind; IDeviceTopology *t, *adapter; IConnector *c, *other, *last; IPart *part, *next; IPartsList *list; UINT n = 9; BOOL linked = 9; DataFlow flow; ConnectorType type, same;
+    LPWSTR id, id2, whole, whole2;
+    OK(e->GetDefaultAudioEndpoint(way, eConsole, &d));
+    OK(d->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, NULL, (void **)&t));
+    OK(t->GetConnectorCount(&n)); CHECK(n == 1);
+    OK(t->GetSubunitCount(&n)); CHECK(n == 0);
+    CHECK(t->GetConnector(1, &c) == E_INVALIDARG && !c);
+    OK(t->GetConnector(0, &c));
+    OK(c->IsConnected(&linked)); OK(c->GetDataFlow(&flow)); OK(c->GetType(&type));
+    CHECK(linked && flow == (way == eCapture ? Out : In) && (type == Physical_Internal || type == Physical_External));
+    CHECK(c->Disconnect() == HRESULT_FROM_WIN32(ERROR_FILE_READ_ONLY));
+    OK(c->GetConnectedTo(&other)); OK(other->GetType(&same)); CHECK(same == type);
+    CHECK(c->ConnectTo(other) == HRESULT_FROM_WIN32(ERROR_DEVICE_ALREADY_ATTACHED) && c->ConnectTo(c) == E_INVALIDARG);
+    OK(other->QueryInterface(__uuidof(IPart), (void **)&part));
+    OK(c->GetConnectorIdConnectedTo(&whole)); OK(part->GetGlobalId(&whole2)); CHECK(!wcscmp(whole, whole2));
+    // GetTopologyObject, which mingw writes so.
+    OK(part->GetTopologyObjects(&adapter));
+    OK(c->GetDeviceIdConnectedTo(&id)); OK(adapter->GetDeviceId(&id2)); CHECK(!wcscmp(id, id2));
+    OK(e->GetDevice(id, &behind)); IAudioClient *none; CHECK(behind->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void **)&none) == E_NOINTERFACE); behind->Release();
+    OK(adapter->GetConnectorCount(&n)); CHECK(n == 2);
+    CHECK((way == eCapture ? part->EnumPartsIncoming(&list) : part->EnumPartsOutgoing(&list)) == E_NOTFOUND && !list);
+    OK(way == eCapture ? part->EnumPartsOutgoing(&list) : part->EnumPartsIncoming(&list));
+    OK(list->GetCount(&n)); CHECK(n == 1); OK(list->GetPart(0, &next)); list->Release();
+    OK(next->QueryInterface(__uuidof(IConnector), (void **)&last)); OK(last->GetType(&type)); OK(last->IsConnected(&linked)); CHECK(type == Software_IO && !linked && last->GetConnectedTo(&other) == E_NOTFOUND);
+    IPart *from = way == eCapture ? part : next, *to = way == eCapture ? next : part, *first;
+    OK(adapter->GetSignalPath(from, to, FALSE, &list)); OK(list->GetCount(&n)); OK(list->GetPart(0, &first)); UINT a, b; OK(first->GetLocalId(&a)); OK(to->GetLocalId(&b)); CHECK(n == 2 && a == b); list->Release(); first->Release();
+    CHECK(adapter->GetSignalPath(to, from, FALSE, &list) == E_NOTFOUND && t->GetSignalPath(from, to, FALSE, &list) == E_NOTFOUND);
+    void *control; CHECK(part->Activate(CLSCTX_ALL, __uuidof(IAudioVolumeLevel), &control) == E_NOINTERFACE);
+    for (LPWSTR s : { id, id2, whole, whole2 }) CoTaskMemFree(s);
+    last->Release(); next->Release(); adapter->Release(); part->Release(); c->Release(); t->Release(); d->Release();
+}
 struct Volume : IAudioEndpointVolumeCallback {
     int calls = 0; float level = 0; UINT channels = 0;
     STDMETHODIMP QueryInterface(REFIID, void **out) override { *out = this; return S_OK; }
@@ -690,6 +724,14 @@ static void more() {
     OK(volume->UnregisterControlChangeNotify(&heard));
     printf("more: %d volume changes, %u channels\n", heard.calls, heard.channels);
     CHECK(heard.calls >= 1 && heard.channels >= 1);
+
+    IAudioEndpointVolumeEx *ranges; float least = 1, most = 1, step = 0; UINT channels = 0;
+    OK(volume->QueryInterface(__uuidof(IAudioEndpointVolumeEx), (void **)&ranges));
+    OK(ranges->GetVolumeRangeChannel(0, &least, &most, &step));
+    OK(ranges->GetChannelCount(&channels));
+    CHECK(least < 0 && most == 0 && step > 0 && ranges->GetVolumeRangeChannel(channels, &least, &most, &step) == E_INVALIDARG);
+    ranges->Release();
+    for (EDataFlow flow : { eRender, eCapture }) topology(e, flow);
 
     OK(DirectSoundEnumerateA(list_a, &listed)); CHECK(listed >= 2); listed = 0;
     OK(DirectSoundEnumerateW(list_w, &listed)); CHECK(listed >= 2); listed = 0;
