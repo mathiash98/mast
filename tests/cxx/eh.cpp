@@ -63,6 +63,17 @@ __declspec(noinline) static int compare(const void *a, const void *b) {
     return *(const int *)a - *(const int *)b;
 }
 
+// One catch block inside another, each with an object of its own that is there until its block is over.
+__declspec(noinline) static int inside(int depth) {
+    int before = destroyed, more = 0;
+    try { throw_e(depth); }
+    catch (E &e) {
+        if (depth > 1) more = inside(depth - 1);
+        return destroyed - before == depth - 1 && e.v == depth ? more + 1 : -1000;
+    }
+    return 0;
+}
+
 extern "C" void entry() {
     // An int, by value.
     int got = 0;
@@ -146,6 +157,12 @@ extern "C" void entry() {
         }
     } catch (int v) { got += v; }
     CHECK(got == 22, "nested in catch", got);
+
+    for (int depth = 1; depth <= 100; depth += 11) {
+        made = copied = destroyed = 0;
+        got = inside(depth);
+        CHECK(got == depth && made == depth && destroyed == depth, "catch blocks inside each other", destroyed);
+    }
 
     // An exception from a catch block isn't caught by its own try block's handlers.
     got = 0;

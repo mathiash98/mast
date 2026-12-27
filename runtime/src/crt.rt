@@ -75,6 +75,8 @@ pub const UNCAUGHT: u64 = 0x1B8;
 pub const ONE: u64 = 0x1C0; // a character for the console
 /// What rand goes on from, in the thread's block.
 pub const SEED: u64 = 0x1C8;
+/// Where the catch blocks are that run beyond the first 16, see `cxx`.
+pub const MORE_CATCHES: u64 = 0x1D0;
 /// The catch blocks that run, see `cxx`: their count, then 16 entries of 32 bytes.
 pub const ACTIVE_CATCHES: u64 = 0x480;
 /// The thread's function of _set_se_translator, then an EXCEPTION_POINTERS for it.
