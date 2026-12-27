@@ -783,6 +783,8 @@ fn whole<S: Sys>(s: &S, b: &Buffer<S>, to: u64, size: u64, got: u64) -> Answer {
     s.want32(got, b.size)?;
     Ok(SUCCESS)
 }
+/// NtPowerInformation: what CallNtPowerInformation tells.
+pub fn NtPowerInformation<S: Sys>(s: &S, level: u64, input: u64, input_size: u64, to: u64, size: u64) -> Answer { crate::powrprof::CallNtPowerInformation(s, level, input, input_size, to, size) }
 /// How the queries look at where their answer goes, before anything else.
 /// A bad place for the answer or its length is found before a byte is written. Whether the answer's isn't aligned.
 pub fn misplaced<S: Sys>(s: &S, to: u64, size: u64, got: u64) -> Result<bool, Fault> {
@@ -796,21 +798,53 @@ pub fn misplaced<S: Sys>(s: &S, to: u64, size: u64, got: u64) -> Result<bool, Fa
 fn command_line<S: Sys>(s: &S, other: u64, to: u64, size: u64, got: u64) -> Answer {
     let small = s.small(to);
     let mut b = Buffer::new(s);
+    let Some(w) = line_of(s, other) else { return Ok(ACCESS_DENIED); };
+    b.u32(2 * w.count | ((2 * w.count + 2) << 16));
+    if small { b.u32(to + 8); } else { b.u32(0); b.u64(to + 16); }
+    b.wide(w);
+    b.unit(0);
+    whole(s, &b, to, size, got)
+}
+/// The command line of another process, or of this one for 0.
+fn line_of<S: Sys>(s: &S, other: u64) -> Option<Wide> {
     let (from, count) = if other == 0 {
         let p = s.p(PARAMETERS);
         (peek(p + 0x78), peek16(p + 0x70))
     } else {
         let u = crate::own::scratch(s, 24);
         let (peb, _) = door::any_peb(s, other);
-        if peb == 0 || door::read(s, other, peb + 0x20, u, 8).1 != SUCCESS { return Ok(ACCESS_DENIED); }
-        if door::read(s, other, peek(u) + 0x70, u + 8, 16).1 != SUCCESS { return Ok(ACCESS_DENIED); }
+        if peb == 0 || door::read(s, other, peb + 0x20, u, 8).1 != SUCCESS { return None; }
+        if door::read(s, other, peek(u) + 0x70, u + 8, 16).1 != SUCCESS { return None; }
         (peek(u + 16), peek16(u + 8))
     };
-    b.u32(count | ((count + 2) << 16));
-    if small { b.u32(to + 8); } else { b.u32(0); b.u64(to + 16); }
     let text = crate::own::scratch(s, count + 2);
-    if other == 0 { copy(text, from, count); } else if count != 0 && door::read(s, other, from, text, count).1 != SUCCESS { return Ok(ACCESS_DENIED); }
-    b.bytes(text, count);
+    if other == 0 { copy(text, from, count); } else if count != 0 && door::read(s, other, from, text, count).1 != SUCCESS { return None; }
+    Some(Wide { at: text, count: count / 2 })
+}
+/// ProcessTelemetryIdInformation: PROCESS_TELEMETRY_ID_INFORMATION, 96 bytes and what its offsets lead to: who runs the program,
+/// its path as the kernel has it, and its command line. It has no package, so those offsets are 0, as are the program's
+/// checksum and time stamp and the session's beginning, which Mast doesn't look up.
+fn telemetry<S: Sys>(s: &S, o: u64, to: u64, size: u64, got: u64) -> Answer {
+    let other = crate::child::other(o);
+    let born = if other { crate::peers::born(o) } else { crate::peers::born_here(s) };
+    let path = if other { crate::peers::path_of(o) } else { crate::peers::path_here(s) };
+    let path = crate::k_volumes::device_path(s, path);
+    let line = line_of(s, if other { o } else { 0 }).unwrap_or(Wide { at: 0, count: 0 });
+    let sid = crate::security::user_sid(s);
+    let who = (crate::security::sid_length(sid) + 7) & !7;
+    // Like a count of all processes there were, the time that it began tells it from any other.
+    let key = born & 0xFFFFFFFFFFFF;
+    let begun = s.ticks() - (s.now() - born);
+    let mut b = Buffer::new(s);
+    b.u32(96);
+    b.u32(if other { peek(o + object::NUMBER) } else { s.id() & !3 });
+    for v in [key, born, begun, begun, key, 0].iter() { b.u64(*v); }
+    for v in [1, 0, 0, 0, 96, 96 + who, 0, 0, 98 + who + 2 * path.count, 0].iter() { b.u32(*v); }
+    b.bytes(sid, crate::security::sid_length(sid));
+    while b.size < 96 + who { b.byte(0); }
+    b.wide(path);
+    b.unit(0);
+    b.wide(line);
     b.unit(0);
     whole(s, &b, to, size, got)
 }
@@ -843,11 +877,22 @@ pub fn NtQueryInformationProcess<S: Sys>(s: &S, handle: u64, class: u64, to: u64
             26 => { let (_, thin) = door::any_peb(s, o); word(&mut b, if crate::child::is_narrow(s, o) { thin } else { 0 }); return whole(s, &b, to, size, got); }
             29 | 75 => { b.u32(0); return whole(s, &b, to, size, got); }
             60 => return command_line(s, o, to, size, got),
+            64 => return telemetry(s, o, to, size, got),
+            // Whether it has a debugger, by its port; and by its flags whether it has none. Its debugger's own object is refused.
+            7 => { word(&mut b, if peek(o + object::SIGNAL) == 0 && door::debugged(s, o) { 0xFFFFFFFFFFFFFFFF } else { 0 }); return whole(s, &b, to, size, got); }
+            31 => { b.u32(if peek(o + object::SIGNAL) == 0 && door::debugged(s, o) { 0 } else { 1 }); return whole(s, &b, to, size, got); }
+            30 => {
+                if size & 0xFFFFFFFF != s.word(to) { return Ok(INFO_LENGTH_MISMATCH); }
+                if peek(o + object::SIGNAL) == 0 && door::debugged(s, o) { return Ok(ACCESS_DENIED); }
+                s.wp(to, 0)?;
+                s.want32(got, s.word(to))?;
+                return Ok(0xC0000353);
+            }
             0 => {}
             _ => return Ok(ACCESS_DENIED),
         }
         let (peb, peb32) = door::any_peb(s, o);
-        for v in [peek(o + object::CODE), if small { peb32 } else { peb }, (1 << s.processors()) - 1, 8, peek(o + object::NUMBER), s.id() & !3].iter() { word(&mut b, *v); }
+        for v in [peek(o + object::CODE), if small { peb32 } else { peb }, (1 << s.processors()) - 1, 8, peek(o + object::NUMBER), crate::peers::parent(o)].iter() { word(&mut b, *v); }
         return whole(s, &b, to, size, got);
     }
     match class {
@@ -874,6 +919,7 @@ pub fn NtQueryInformationProcess<S: Sys>(s: &S, handle: u64, class: u64, to: u64
         29 | 75 => b.u32(0),
         36 => b.u32(crate::rtl::cookie(s)),
         60 => return command_line(s, 0, to, size, got),
+        64 => return telemetry(s, o, to, size, got),
         // ProcessHandleTable: the value of each handle, for a sandbox that closes those it doesn't want. The first two are the
         // process and the thread themselves, which no program was given.
         58 => {
@@ -906,8 +952,10 @@ pub fn NtQueryInformationThread<S: Sys>(s: &S, handle: u64, class: u64, to: u64,
             b.u32(8);
             b.u32(8);
         }
-        9 => word(&mut b, peek(module::nth(s, 0) + module::ENTRY)),
+        9 => word(&mut b, if crate::far::is(o) { crate::far::start(s, o) } else { crate::threads::start_of(s, t) }),
         12 => b.u32(1),
+        // ThreadIsIoPending, as GetThreadIOPendingFlag has it.
+        16 => b.u32(0),
         // ThreadHideFromDebugger, a byte.
         17 => { if size & 0xFFFFFFFF != 1 { return Ok(0xC0000004); } b.byte(peek(o + object::HIDDEN)); }
         _ => return Ok(INVALID_INFO_CLASS),
@@ -939,6 +987,7 @@ pub fn NtQuerySystemInformation<S: Sys>(s: &S, class: u64, to: u64, size: u64, g
         }
         1 => { b.unit(9); b.unit(6); b.unit(0x3C03); b.unit(s.processors()); b.u32(0); }
         3 => { b.u64(s.now() - s.ticks()); b.u64(s.now()); let (ahead, _) = s.ahead(unix(s.now())); b.u64(minus(ahead).wrapping_mul(10000000)); b.u32(0); b.u32(0); b.u64(0); b.u64(0); }
+        8 => crate::k_power::processor_times(s, s.processors(), &mut b),
         35 => b.unit(0x0100),
         103 => { b.u32(8); b.u32(0); }
         _ => return Ok(INVALID_INFO_CLASS),
@@ -971,7 +1020,7 @@ pub fn NtTerminateProcess<S: Sys>(s: &S, handle: u64, code: u64) -> Answer {
     // No handle means every other thread, of which there is none.
     if handle == 0 { return Ok(SUCCESS); }
     match object::get(s, handle, object::PROCESS_OBJECT) {
-        Ok(o) => if crate::peers::peer(o) { crate::peers::terminate(s, o, code); Ok(SUCCESS) } else if crate::child::other(o) { crate::child::terminate(s, o, code); Ok(SUCCESS) } else { process::leave(s, code) },
+        Ok(o) => if crate::peers::over(s, o) { Ok(PROCESS_IS_TERMINATING) } else if crate::peers::peer(o) { crate::peers::terminate(s, o, code); Ok(SUCCESS) } else if crate::child::other(o) { crate::child::terminate(s, o, code); Ok(SUCCESS) } else { process::leave(s, code) },
         Err(e) => Ok(e),
     }
 }

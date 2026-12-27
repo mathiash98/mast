@@ -21,7 +21,7 @@ const APPMODEL_ERROR_NO_PACKAGE: u64 = 15700;
 const APPMODEL_ERROR_NO_APPLICATION: u64 = 15703;
 
 /// The record of settings that a program makes and may ask for again, and nothing else follows from.
-fn settings<S: Sys>(s: &S) -> u64 { if s.p(SETTINGS) == 0 { s.set_p(SETTINGS, keep(2176)); } s.p(SETTINGS) }
+fn settings<S: Sys>(s: &S) -> u64 { if s.p(SETTINGS) == 0 { s.set_p(SETTINGS, keep(2184)); } s.p(SETTINGS) }
 /// Where a setting of another file's is: the session's services, see `services`, and its credentials, see `credentials`.
 pub fn kept<S: Sys>(s: &S, at: u64) -> u64 { settings(s) + at }
 pub const SERVICES: u64 = 960;
@@ -104,8 +104,10 @@ pub fn GetProcessPriorityBoost<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
     Ok(1)
 }
 /// What the host counted of a process, this one or another: in its own code and in the system's, in units of 125/3 ns. Of one that
-/// has ended nothing is known any more.
+/// has ended its record tells it.
 pub fn counted<S: Sys>(s: &S, o: u64) -> Option<(u64, u64)> {
+    let last = if crate::child::other(o) { crate::peers::spent_by(s, o) } else { 0 };
+    if last != 0 { return Some((peek(last), peek(last + 8))); }
     let u = scratch(s, 176);
     let known = if crate::child::other(o) { s.usage_of(peek(o + crate::child::HOST_ID), u) } else { s.usage(u) };
     if known { Some((peek(u + 16), peek(u + 24))) } else { None }

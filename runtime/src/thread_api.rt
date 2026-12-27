@@ -295,10 +295,16 @@ pub fn NtSuspendThread<S: Sys>(s: &S, h: u64, before: u64) -> Answer {
 pub fn NtResumeThread<S: Sys>(s: &S, h: u64, before: u64) -> Answer {
     match object::get(s, h, THREAD_OBJECT) { Ok(o) => { let n = threads::resume(s, o); s.want32(before, n)?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }
-/// NtOpenThread: by the thread's number in a CLIENT_ID.
+/// NtOpenThread: by the thread's number in a CLIENT_ID, and its process's if that is given.
 pub fn NtOpenThread<S: Sys>(s: &S, out: u64, _access: u64, _attributes: u64, client: u64) -> Answer {
     s.span(out, 8, WRITE)?;
-    let t = by_number(s, s.r64(client + 8)?);
+    let (process, number) = (s.r64(client)? & 0xFFFFFFFF, s.r64(client + 8)? & 0xFFFFFFFF);
+    let t = by_number(s, number);
+    if process != 0 && process != number & 0xFFFFF000 { return Ok(INVALID_CID); }
+    // A thread of another process, as OpenThread has them.
+    if t == 0 && number & 0xFFFFF000 != s.id() & 0xFFFFF000 {
+        if let Ok(h) = crate::far::open(s, number) { s.w64(out, h)?; return Ok(SUCCESS); }
+    }
     if t == 0 { return Ok(INVALID_CID); }
     match nt::open_handle(s, peek(t + OWN_OBJECT)) { Ok(h) => { s.w64(out, h)?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }

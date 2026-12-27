@@ -122,6 +122,8 @@ pub fn refresh<S: Sys>(s: &S, o: u64) {
 }
 /// Its TEBs, or zeros.
 pub fn blocks<S: Sys>(s: &S, o: u64) -> (u64, u64) { match ask(s, o, STATE_OF, 0, 0, 0) { Ok(a) => (peek(a + 32), peek(a + 40)), Err(_) => (0, 0) } }
+/// Where it began, or 0.
+pub fn start<S: Sys>(s: &S, o: u64) -> u64 { match ask(s, o, STATE_OF, 0, 0, 0) { Ok(a) => peek(a + door::ANSWER), Err(_) => 0 } }
 /// SuspendThread and ResumeThread: the count before.
 pub fn suspend<S: Sys>(s: &S, o: u64) -> Result<u64, u64> { ask(s, o, SUSPEND, 0, 0, 0).map(|a| peek(a + 16)) }
 pub fn resume<S: Sys>(s: &S, o: u64) -> Result<u64, u64> { ask(s, o, RESUME, 0, 0, 0).map(|a| peek(a + 16)) }
@@ -147,6 +149,7 @@ pub fn answer<S: Sys>(s: &S, h: u64, what: u64, value: u64, given: u64, extra: u
         poke(b.at + 16, peek(o + SIGNAL));
         poke(b.at + 24, peek(o + CODE));
         if t != 0 { poke(b.at + 32, peek(t + TEB)); poke(b.at + 40, if s.narrow() { peek(t + TEB32) } else { 0 }); }
+        b.u64(threads::start_of(s, t));
         return Ok(());
     }
     if t == 0 { return Err(ACCESS_DENIED); }

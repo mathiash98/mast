@@ -230,7 +230,7 @@ pub fn ExitProcess<S: Sys>(s: &S, code: u64) -> Answer { process::exit(s, code) 
 pub fn ExitThread<S: Sys>(s: &S, code: u64) -> Answer { threads::end(s, code & 0xFFFFFFFF) }
 pub fn TerminateProcess<S: Sys>(s: &S, h: u64, code: u64) -> Answer {
     match object::get(s, h, object::PROCESS_OBJECT) {
-        Ok(o) => if crate::peers::peer(o) { crate::peers::terminate(s, o, code); Ok(1) } else if crate::child::other(o) { crate::child::terminate(s, o, code); Ok(1) } else { process::leave(s, code) },
+        Ok(o) => if crate::peers::over(s, o) { fail(s, 5) } else if crate::peers::peer(o) { crate::peers::terminate(s, o, code); Ok(1) } else if crate::child::other(o) { crate::child::terminate(s, o, code); Ok(1) } else { process::leave(s, code) },
         Err(e) => refuse(s, e),
     }
 }
@@ -454,9 +454,9 @@ pub fn GetProcessTimes<S: Sys>(s: &S, h: u64, made: u64, ended: u64, kernel: u64
     let ran = s.ticks() - s.p(START_TICKS);
     // What the Mac counted, or how long this process runs.
     let (in_user, in_system) = match crate::k_process::counted(s, o) { Some((user, system)) => (user * 5 / 12, system * 5 / 12), None => (if crate::child::other(o) { 0 } else { ran }, 0) };
-    let born = if crate::child::other(o) { crate::peers::born(o) } else { 0 };
-    s.w64(made, if born != 0 { born } else { s.now() - ran })?;
-    s.w64(ended, 0)?;
+    crate::peers::refresh(s, o);
+    s.w64(made, if crate::child::other(o) { crate::peers::born(o) } else { crate::peers::born_here(s) })?;
+    s.w64(ended, if crate::child::other(o) && peek(o + object::SIGNAL) != 0 { peek(o + object::ENDED) } else { 0 })?;
     s.w64(kernel, in_system)?;
     s.w64(user, in_user)?;
     Ok(1)

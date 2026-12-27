@@ -1,30 +1,55 @@
 // Copyright 2026 MetalSharp
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Job objects: a set of processes that end together. Mast keeps the processes that were put in a job, its limits
-//! as they were set, and the completion port that hears of it; it ends them when the job's last handle closes if
-//! the job asks for that, and when TerminateJobObject says so. The limits on memory, time and the number of
-//! processes are kept and reported but not enforced.
+//! Job objects: a set of processes that end together. A job belongs to the process that made it, but what it is lies in a
+//! file of the session folder that each of its processes maps: its limits, what it counted, and the numbers of the
+//! processes in it. A process's record, see `peers`, has the numbers of the jobs that it is in, the outermost first, so
+//! whoever starts a process puts it in its own jobs, wherever the job's owner is. The owner ends them when the job's last
+//! handle closes if the job asks for that, and when TerminateJobObject says so, and tells the job's port of them. The most
+//! processes that a job may have counts; the limits on memory and time are kept and reported but not enforced.
 
 use crate::effects::*;
 use crate::k_base::{fail, made, maybe_narrow, maybe_wide, narrow_in, opened, refuse};
+use crate::mac::Mac;
 use crate::object::{self, CODE, COUNT, NUMBER, PROCESS_OBJECT, SIGNAL, TYPE};
-use crate::own::{Wide, copy, fill, give_back, keep};
+use crate::own::{SCRATCH, Wide, copy, fill, give_back, keep, scratch};
+use crate::peers::{JOBS_MOST, jobs_at, spent};
 use crate::rtl::set_last_error;
 use crate::state::*;
 use crate::status::*;
 
 pub const JOB: u64 = 14;
 
-/// The processes in the job, kept, and how many; the limits of JOBOBJECT_EXTENDED_LIMIT_INFORMATION as they were
-/// set, kept; the port and its key; how many processes it ever had, and how many of them were ended by it.
+/// The processes in the job that its owner knows, kept, and how many; the job's record; the port and its key; the record's
+/// descriptor and its name's number; whether this is the owner's, and whether a thread looks after it.
 const J_LIST: u64 = 128;
 const J_COUNT: u64 = 136;
-const J_LIMITS: u64 = 144;
+const J_RECORD: u64 = 144;
 const J_PORT: u64 = 152;
 const J_KEY: u64 = 160;
-const J_TOTAL: u64 = 168;
-const J_ENDED: u64 = 176;
+const J_FD: u64 = 168;
+const J_ID: u64 = 176;
+const J_OWNER: u64 = 184;
+const J_WATCHED: u64 = 192;
+
+// A job's record: its lock; whether its processes are being ended; the limits of JOBOBJECT_EXTENDED_LIMIT_INFORMATION; what
+// SetInformationJobObject said of the interface, of the end of its time, of the CPU rate, of the network and of
+// notifications; how many processes it ever had, and how many of them it ended; the times and the bytes of those that ended
+// themselves, see `peers::spent`; and the numbers of its processes, or zeros.
+const JR_LOCK: u64 = 0;
+const JR_CLOSING: u64 = 8;
+const JR_LIMITS: u64 = 16;
+const JR_UI: u64 = 160;
+const JR_AT_END: u64 = 168;
+const JR_RATE: u64 = 176;
+const JR_NET: u64 = 184;
+const JR_NOTIFY: u64 = 200;
+const JR_TOTAL: u64 = 248;
+const JR_ENDED: u64 = 256;
+const JR_SPENT: u64 = 264;
+const JR_MEMBERS: u64 = 512;
+const JR_MOST: u64 = 1984;
+const JR_SIZE: u64 = JR_MEMBERS + 8 * JR_MOST;
 
 const LIMITS_SIZE: u64 = 144;
 /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION's members with the lengths and the affinity, whose first part is the basic one, and
@@ -34,27 +59,153 @@ const SMALL_LIMITS: [(u64, u64, u64); 19] = [
     (48, 64, 8), (56, 72, 8), (64, 80, 8), (72, 88, 8), (80, 96, 8), (88, 104, 8), (96, 112, 4), (100, 120, 4), (104, 128, 4), (108, 136, 4),
 ];
 const KILL_ON_JOB_CLOSE: u64 = 0x2000;
+const ACTIVE_PROCESS: u64 = 0x8;
+const BREAKAWAY_OK: u64 = 0x800;
+const SILENT_BREAKAWAY_OK: u64 = 0x1000;
+/// Of `CreateProcess`.
+const CREATE_BREAKAWAY_FROM_JOB: u64 = 0x01000000;
 const ERROR_INVALID_PARAMETER: u64 = 87;
 const ERROR_BAD_LENGTH: u64 = 24;
 const ERROR_MORE_DATA: u64 = 234;
 const ERROR_ACCESS_DENIED: u64 = 5;
 
-fn new() -> u64 {
+/// The name of a job's record in the session folder.
+fn record_name<S: Sys>(s: &S, id: u64) -> u64 {
+    let b = scratch(s, 24);
+    poke8(b, 106);
+    for k in 0..16u64 { let d = (id >> (60 - 4 * k)) & 15; poke8(b + 1 + k, if d < 10 { 48 + d } else { 87 + d }); }
+    poke8(b + 17, 0);
+    b
+}
+/// A new job of this process's. Without a session folder its record is this process's alone.
+fn new<S: Sys>(s: &S) -> u64 {
+    let n = s.p(RECORDS_MADE);
+    s.set_p(RECORDS_MADE, n + 1);
+    let id = (s.host_id() << 32) | (n & 0xFFFFFFFF);
     let o = object::new(JOB);
-    let limits = keep(LIMITS_SIZE);
-    fill(limits, 0, LIMITS_SIZE);
-    poke(o + J_LIMITS, limits);
+    poke(o + J_ID, id);
+    poke(o + J_OWNER, 1);
+    let name = record_name(s, id);
+    if let Ok((fd, _, size)) = s.share(name, JR_SIZE) {
+        if size >= JR_SIZE {
+            if let Ok(r) = s.map_shared(fd, JR_SIZE) { fill(r, 0, JR_SIZE); poke(o + J_RECORD, r); poke(o + J_FD, fd + 1); return o; }
+        }
+        s.unshare(name, fd);
+    }
+    poke(o + J_RECORD, blank());
     o
 }
-/// This process was started in a job of another's: it knows only that.
-pub fn inside<S: Sys>(s: &S) { let o = new(); poke(o + COUNT, 1); s.set_p(OWN_JOB, o); }
+fn blank() -> u64 { let r = keep(JR_SIZE); fill(r, 0, JR_SIZE); r }
+/// A job by its number, as a process that is in it has it. One whose owner and processes are gone has no record any more.
+fn seen<S: Sys>(s: &S, id: u64) -> Option<u64> {
+    let name = record_name(s, id);
+    let Ok((fd, size)) = s.open_shared(name) else { return None; };
+    if size < JR_SIZE { s.unshare(name, fd); return None; }
+    let Ok(r) = s.map_shared(fd, JR_SIZE) else { s.unshare(name, fd); return None; };
+    let o = object::new(JOB);
+    poke(o + J_ID, id);
+    poke(o + J_RECORD, r);
+    poke(o + J_FD, fd + 1);
+    poke(o + COUNT, 1);
+    Some(o)
+}
+fn record(job: u64) -> u64 { peek(job + J_RECORD) }
+fn limits(job: u64) -> u64 { record(job) + JR_LIMITS }
+fn flags(job: u64) -> u64 { peek32(limits(job) + 16) }
+
+/// The jobs that this process is in, each as `seen` has it from when this process first looked: what a job is lasts as long
+/// as a process of it holds its record, so a new process looks at once. The innermost, or 0 if there is none.
+pub fn look<S: Sys>(s: &S) -> u64 {
+    let at = jobs_at(s, own_object(s));
+    if at == 0 || peek(at) == 0 { return 0; }
+    if s.p(OWN_JOB) == 0 { let list = keep(8 * JOBS_MOST); fill(list, 0, 8 * JOBS_MOST); s.set_p(OWN_JOB, list); }
+    let mut inner = 0u64;
+    let mut i = 0u64;
+    while i < JOBS_MOST && peek(at + 8 * i) != 0 {
+        let place = s.p(OWN_JOB) + 8 * i;
+        if peek(place) == 0 {
+            // One that is gone had limits that nothing tells any more.
+            poke(place, match seen(s, peek(at + 8 * i)) { Some(o) => o, None => { let o = object::new(JOB); poke(o + J_ID, peek(at + 8 * i)); poke(o + J_RECORD, blank()); poke(o + COUNT, 1); o } });
+        }
+        inner = peek(place);
+        i += 1;
+    }
+    inner
+}
+fn own_object<S: Sys>(s: &S) -> u64 { peek(s.p(HANDLES)) }
+
+/// Whether a process still runs, by its number.
+fn runs<S: Sys>(s: &S, number: u64) -> bool { number == s.id() & !3 || s.alive(number >> 12) }
+fn running<S: Sys>(s: &S, job: u64) -> u64 {
+    let mut n = 0u64;
+    for i in 0..JR_MOST { let m = peek(record(job) + JR_MEMBERS + 8 * i); if m != 0 && runs(s, m) { n += 1; } }
+    n
+}
+/// Counts a process in, unless the job is being ended or may have no more.
+fn enter<S: Sys>(s: &S, job: u64, number: u64) -> Result<(), u64> {
+    let r = record(job);
+    s.lock_word(r + JR_LOCK, true);
+    let answer = if peek(r + JR_CLOSING) != 0 { Err(ACCESS_DENIED) }
+        else if flags(job) & ACTIVE_PROCESS != 0 && running(s, job) >= peek32(limits(job) + 40) { Err(QUOTA_EXCEEDED) }
+        else {
+            // A free place, or that of one that has ended.
+            let mut i = 0u64;
+            while i < JR_MOST && peek(r + JR_MEMBERS + 8 * i) != 0 { i += 1; }
+            if i == JR_MOST { i = 0; while i < JR_MOST && runs(s, peek(r + JR_MEMBERS + 8 * i)) { i += 1; } }
+            if i == JR_MOST { Err(QUOTA_EXCEEDED) } else { poke(r + JR_MEMBERS + 8 * i, number); poke(r + JR_TOTAL, peek(r + JR_TOTAL) + 1); Ok(()) }
+        };
+    s.unlock_word(r + JR_LOCK);
+    answer
+}
+fn left<S: Sys>(s: &S, job: u64, number: u64) {
+    let r = record(job);
+    s.lock_word(r + JR_LOCK, true);
+    for i in 0..JR_MOST { if peek(r + JR_MEMBERS + 8 * i) == number { poke(r + JR_MEMBERS + 8 * i, 0); } }
+    s.unlock_word(r + JR_LOCK);
+}
+/// Notes in a process's record that it is in a job.
+fn note<S: Sys>(s: &S, p: u64, id: u64) {
+    let at = jobs_at(s, p);
+    if at == 0 { return; }
+    for i in 0..JOBS_MOST { let had = peek(at + 8 * i); if had == id { return; } if had == 0 { poke(at + 8 * i, id); return; } }
+}
+
+/// Puts a new process, which hasn't begun, in the jobs of the one that starts it, whose record has them at `from`, but for
+/// those that it leaves: with CREATE_BREAKAWAY_FROM_JOB, which the innermost job must allow, or because the job lets go of
+/// all. It goes on outwards up to one that keeps it.
+pub fn inherit<S: Sys>(s: &S, from: u64, p: u64, how: u64) -> Result<(), u64> {
+    if from == 0 { return Ok(()); }
+    let mut count = 0u64;
+    while count < JOBS_MOST && peek(from + 8 * count) != 0 { count += 1; }
+    let mut inner = true;
+    while count > 0 {
+        let Some(job) = seen(s, peek(from + 8 * (count - 1))) else { break; };
+        let may = flags(job);
+        object::release(s, job);
+        if how & CREATE_BREAKAWAY_FROM_JOB != 0 && may & (BREAKAWAY_OK | SILENT_BREAKAWAY_OK) == 0 && inner { return Err(ACCESS_DENIED); }
+        if may & SILENT_BREAKAWAY_OK == 0 && (how & CREATE_BREAKAWAY_FROM_JOB == 0 || may & BREAKAWAY_OK == 0) { break; }
+        count -= 1;
+        inner = false;
+    }
+    for i in 0..count {
+        let id = peek(from + 8 * i);
+        if let Some(job) = seen(s, id) {
+            let r = enter(s, job, peek(p + NUMBER));
+            object::release(s, job);
+            r?;
+        }
+        note(s, p, id);
+    }
+    Ok(())
+}
+
 fn create<S: Sys>(s: &S, name: Wide) -> Answer {
     let name = object::full_name(s, name);
     match object::named(s, name) {
         Some(o) => return made(s, if peek(o + TYPE) == JOB { match object::open(s, o) { Ok(h) => Ok((h, true)), Err(_) => Err(NO_MEMORY) } } else { Err(OBJECT_TYPE_MISMATCH) }),
         None => {}
     }
-    let o = new();
+    let o = new(s);
     object::set_name(o, name);
     made(s, match object::open(s, o) { Ok(h) => Ok((h, false)), Err(_) => Err(NO_MEMORY) })
 }
@@ -63,26 +214,42 @@ pub fn CreateJobObjectA<S: Sys>(s: &S, _security: u64, name: u64) -> Answer { le
 pub fn OpenJobObjectW<S: Sys>(s: &S, _access: u64, _inherit: u64, name: u64) -> Answer { let w = s.wide(name)?; opened(s, JOB, w) }
 pub fn OpenJobObjectA<S: Sys>(s: &S, _access: u64, _inherit: u64, name: u64) -> Answer { let w = narrow_in(s, name)?; opened(s, JOB, w) }
 
-/// Whether a process object is in a job.
-fn member(job: u64, p: u64) -> bool {
+/// Whether a process object is in a job, by its record, and without one by the list of the job's owner.
+fn member<S: Sys>(s: &S, job: u64, p: u64) -> bool {
+    let at = jobs_at(s, p);
+    if at != 0 { for i in 0..JOBS_MOST { if peek(at + 8 * i) == peek(job + J_ID) { return true; } } }
+    listed(job, p)
+}
+fn listed(job: u64, p: u64) -> bool {
     let mut i = 0u64;
     while i < peek(job + J_COUNT) { if peek(peek(job + J_LIST) + 8 * i) == p { return true; } i += 1; }
     false
 }
-/// Whether the process of an object is this one.
-fn is_self(p: u64) -> bool { !crate::child::other(p) }
 
 pub fn AssignProcessToJobObject<S: Sys>(s: &S, h: u64, process: u64) -> Answer {
     let job = match object::get(s, h, JOB) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let p = match object::get(s, process, PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    crate::peers::refresh(s, p);
     if peek(p + SIGNAL) != 0 { return fail(s, ERROR_ACCESS_DENIED); }
-    put(s, job, p);
-    Ok(1)
+    match put(s, job, p) {
+        Ok(()) => Ok(1),
+        // One too many for the job ends, as the page on the limits has it.
+        Err(QUOTA_EXCEEDED) => { end_one(s, p, QUOTA_EXCEEDED); refuse(s, QUOTA_EXCEEDED) }
+        Err(e) => refuse(s, e),
+    }
 }
 /// Puts a new process in a job that a handle names, see `child::create`.
-pub fn add<S: Sys>(s: &S, h: u64, p: u64) { if let Ok(job) = object::get(s, h, JOB) { put(s, job, p); } }
-fn put<S: Sys>(s: &S, job: u64, p: u64) {
-    if member(job, p) { return; }
+pub fn add<S: Sys>(s: &S, h: u64, p: u64) -> Result<(), u64> { let job = object::get(s, h, JOB)?; put(s, job, p) }
+fn put<S: Sys>(s: &S, job: u64, p: u64) -> Result<(), u64> {
+    if member(s, job, p) { return Ok(()); }
+    enter(s, job, number_of(s, p))?;
+    note(s, p, peek(job + J_ID));
+    list(s, job, p);
+    if !crate::child::other(p) { look(s); }
+    Ok(())
+}
+/// Adds a process to the owner's list, and tells the port: JOB_OBJECT_MSG_NEW_PROCESS, with the process's number.
+fn list<S: Sys>(s: &S, job: u64, p: u64) {
     let n = peek(job + J_COUNT);
     let list = keep(8 * (n + 1));
     if n != 0 { copy(list, peek(job + J_LIST), 8 * n); give_back(peek(job + J_LIST)); }
@@ -90,9 +257,6 @@ fn put<S: Sys>(s: &S, job: u64, p: u64) {
     poke(p + COUNT, peek(p + COUNT) + 1);
     poke(job + J_LIST, list);
     poke(job + J_COUNT, n + 1);
-    poke(job + J_TOTAL, peek(job + J_TOTAL) + 1);
-    if is_self(p) { s.set_p(OWN_JOB, job); }
-    // JOB_OBJECT_MSG_NEW_PROCESS, with the process's number.
     tell(s, job, 6, number_of(s, p));
 }
 fn number_of<S: Sys>(s: &S, p: u64) -> u64 { if crate::child::other(p) { peek(p + NUMBER) } else { s.id() & !3 } }
@@ -103,70 +267,149 @@ fn tell<S: Sys>(s: &S, job: u64, message: u64, value: u64) {
     crate::port::post(s, peek(job + J_PORT), peek(job + J_KEY), value, 0, message);
 }
 
-/// Ends the processes of a job that still run, with a code.
-fn end_all<S: Sys>(s: &S, job: u64, code: u64) {
+/// The owner looks at what came of its job: processes that others put in, and those that ended, of which the port hears
+/// JOB_OBJECT_MSG_EXIT_PROCESS or JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, and when none is left
+/// JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO. Whether there was anything.
+fn settle<S: Sys>(s: &S, job: u64) -> bool {
+    if peek(job + J_OWNER) == 0 { return false; }
+    let r = record(job);
+    let (mut came, mut went) = (false, false);
+    for i in 0..JR_MOST {
+        let number = peek(r + JR_MEMBERS + 8 * i);
+        if number == 0 { continue; }
+        let mut k = 0u64;
+        while k < peek(job + J_COUNT) && number_of(s, peek(peek(job + J_LIST) + 8 * k)) != number { k += 1; }
+        if k < peek(job + J_COUNT) { continue; }
+        let child = crate::child::by_number(s, number);
+        let o = if number == s.id() & !3 { own_object(s) } else if child != 0 { child } else { crate::peers::open(s, number).unwrap_or(0) };
+        if o != 0 { list(s, job, o); came = true; }
+        // One that this process never saw.
+        else if !runs(s, number) { left(s, job, number); tell(s, job, 6, number); tell(s, job, 7, number); went = true; }
+    }
+    let mut k = 0u64;
+    while k < peek(job + J_COUNT) {
+        let at = peek(job + J_LIST) + 8 * k;
+        let p = peek(at);
+        crate::peers::refresh(s, p);
+        if peek(p + SIGNAL) == 0 { k += 1; continue; }
+        let used = crate::peers::spent_by(s, p);
+        if used != 0 { for w in 0..4u64 { poke(r + JR_SPENT + 8 * w, peek(r + JR_SPENT + 8 * w) + peek(used + 8 * w)); } }
+        left(s, job, peek(p + NUMBER));
+        let last = peek(job + J_COUNT) - 1;
+        poke(at, peek(peek(job + J_LIST) + 8 * last));
+        poke(job + J_COUNT, last);
+        tell(s, job, if peek(p + CODE) == 0 { 7 } else { 8 }, peek(p + NUMBER));
+        object::release(s, p);
+        went = true;
+    }
+    if went && running(s, job) == 0 { tell(s, job, 4, 0); }
+    came || went
+}
+/// This process's own jobs hear at once of a process that it started, or of one that ended.
+pub fn settle_all<S: Sys>(s: &S) {
+    let mut i = 0u64;
+    while i < s.p(HANDLE_LIMIT) {
+        let o = peek(s.p(HANDLES) + 8 * i);
+        if o != 0 && peek(o + TYPE) == JOB { settle(s, o); }
+        i += 1;
+    }
+}
+/// Of `child::watch`'s records: a thread that looks after a job with a port, as nothing else tells this process what the
+/// processes in it start.
+pub const JOB_WATCHER: u64 = 12;
+fn watch<S: Sys>(s: &S, job: u64) {
+    if peek(job + J_WATCHED) != 0 || peek(job + J_OWNER) == 0 { return; }
+    let w = s.new_thread();
+    if w == 0 { return; }
+    poke(w + LOCKS, 0);
+    let r = keep(48);
+    poke(r, peek(job + J_ID));
+    poke(r + 24, w);
+    poke(r + 32, JOB_WATCHER);
+    poke(r + 40, s.t(PROCESS));
+    if s.watch(r) { poke(job + J_WATCHED, 1); } else { give_back(r); }
+}
+pub fn work(r: u64) -> u64 {
+    let s = Mac { thread: peek(r + 24) };
+    s.set_t(PROCESS, peek(r + 40));
+    // Every 20 ms while something happens, and up to 160 ms apart while nothing does.
+    let mut pause = 200000u64;
+    loop {
+        s.sleep(pause);
+        s.take_lock();
+        let mark = s.t(SCRATCH);
+        let mut job = 0u64;
+        let mut i = 0u64;
+        while i < s.p(HANDLE_LIMIT) && job == 0 {
+            let o = peek(s.p(HANDLES) + 8 * i);
+            if o != 0 && peek(o + TYPE) == JOB && peek(o + J_ID) == peek(r) { job = o; }
+            i += 1;
+        }
+        let news = job != 0 && settle(&s, job);
+        s.set_t(SCRATCH, mark);
+        s.let_lock_go();
+        if job == 0 { break; }
+        pause = if news { 200000 } else if pause < 1600000 { pause * 2 } else { pause };
+    }
+    s.drop_scratch();
+    give_back(s.thread);
+    give_back(r);
+    0
+}
+
+fn end_one<S: Sys>(s: &S, p: u64, code: u64) {
+    if crate::peers::peer(p) { crate::peers::terminate(s, p, code); }
+    else if crate::child::other(p) { crate::child::terminate(s, p, code); }
+    else { crate::process::leave(s, code); }
+}
+/// Ends the processes of a job that still run, with a code, and lets no new one in meanwhile. Whether this process is one:
+/// it ends last, since it doesn't come back.
+fn end_all<S: Sys>(s: &S, job: u64, code: u64) -> bool {
+    let r = record(job);
+    s.lock_word(r + JR_LOCK, true);
+    poke(r + JR_CLOSING, 1);
+    s.unlock_word(r + JR_LOCK);
+    settle(s, job);
     let mut own = false;
     let mut i = 0u64;
     while i < peek(job + J_COUNT) {
         let p = peek(peek(job + J_LIST) + 8 * i);
         if peek(p + SIGNAL) == 0 {
-            if crate::peers::peer(p) { crate::peers::terminate(s, p, code); }
-            else if crate::child::other(p) { crate::child::terminate(s, p, code); }
-            else { own = true; }
-            poke(job + J_ENDED, peek(job + J_ENDED) + 1);
+            if crate::child::other(p) { end_one(s, p, code); } else { own = true; }
+            poke(r + JR_ENDED, peek(r + JR_ENDED) + 1);
         }
         i += 1;
     }
-    // This process last, since it doesn't come back.
-    if own { crate::process::leave(s, code); }
+    own
 }
 pub fn TerminateJobObject<S: Sys>(s: &S, h: u64, code: u64) -> Answer {
     let job = match object::get(s, h, JOB) { Ok(o) => o, Err(e) => return refuse(s, e) };
-    end_all(s, job, code & 0xFFFFFFFF);
+    let own = end_all(s, job, code & 0xFFFFFFFF);
+    poke(record(job) + JR_CLOSING, 0);
+    if own { crate::process::leave(s, code & 0xFFFFFFFF); }
     Ok(1)
 }
 
 /// When the job's last reference goes: its processes end if it asked for that. Windows doesn't say what code they
 /// get; Mast gives them 1.
 pub fn closed<S: Sys>(s: &S, job: u64) {
-    let limits = peek(job + J_LIMITS);
-    let kill = limits != 0 && peek32(limits + 16) & KILL_ON_JOB_CLOSE != 0;
+    if record(job) == 0 { return; }
+    let own = peek(job + J_OWNER) != 0 && flags(job) & KILL_ON_JOB_CLOSE != 0 && end_all(s, job, 1);
     let list = peek(job + J_LIST);
-    let mut own = false;
     let mut i = 0u64;
-    while i < peek(job + J_COUNT) {
-        let p = peek(list + 8 * i);
-        if kill && peek(p + SIGNAL) == 0 {
-            if crate::peers::peer(p) { crate::peers::terminate(s, p, 1); }
-            else if crate::child::other(p) { crate::child::terminate(s, p, 1); }
-            else { own = true; }
-        }
-        if s.p(OWN_JOB) == job { s.set_p(OWN_JOB, 0); }
-        object::release(s, p);
-        i += 1;
-    }
+    while i < peek(job + J_COUNT) { object::release(s, peek(list + 8 * i)); i += 1; }
     if list != 0 { give_back(list); }
-    if limits != 0 { give_back(limits); }
+    if peek(job + J_FD) != 0 { s.unmap_shared(record(job), JR_SIZE); s.unshare(record_name(s, peek(job + J_ID)), peek(job + J_FD) - 1); } else { give_back(record(job)); }
+    poke(job + J_RECORD, 0);
     if peek(job + J_PORT) != 0 { object::release(s, peek(job + J_PORT)); }
     if own { crate::process::leave(s, 1); }
 }
-/// At this process's end: the jobs that it alone holds close with it, as the handles of an ending process do.
+/// At this process's end: its jobs close with it, as the handles of an ending process do.
 pub fn ending<S: Sys>(s: &S) {
     let mut i = 0u64;
     while i < s.p(HANDLE_LIMIT) {
         let o = peek(s.p(HANDLES) + 8 * i);
-        if o != 0 && peek(o + TYPE) == JOB && peek(o + COUNT) == 1 && peek(o + J_LIMITS) != 0 && peek32(peek(o + J_LIMITS) + 16) & KILL_ON_JOB_CLOSE != 0 {
-            let list = peek(o + J_LIST);
-            let mut k = 0u64;
-            while k < peek(o + J_COUNT) {
-                let p = peek(list + 8 * k);
-                if peek(p + SIGNAL) == 0 {
-                    if crate::peers::peer(p) { crate::peers::terminate(s, p, 1); }
-                    else if crate::child::other(p) { crate::child::terminate(s, p, 1); }
-                }
-                k += 1;
-            }
-        }
+        if o != 0 && peek(o + TYPE) == JOB && record(o) != 0 && flags(o) & KILL_ON_JOB_CLOSE != 0 { end_all(s, o, 1); }
         i += 1;
     }
 }
@@ -189,15 +432,19 @@ fn limits_out<S: Sys>(s: &S, limits: u64, to: u64, size: u64) -> Result<(), Faul
     Ok(())
 }
 
-/// SetInformationJobObject. Partial: the limits are kept and reported, not enforced; the classes of the interface,
-/// the end of the job's time, the CPU rate and the network are taken and not kept.
+/// How long the class is, and where the record keeps it: the limits of the interface, what comes at the end of the job's time,
+/// JOBOBJECT_NOTIFICATION_LIMIT_INFORMATION, the CPU rate and the network's.
+fn kept(class: u64) -> Option<(u64, u64)> { match class { 4 => Some((JR_UI, 4)), 6 => Some((JR_AT_END, 4)), 12 => Some((JR_NOTIFY, 48)), 15 => Some((JR_RATE, 8)), 32 => Some((JR_NET, 16)), _ => None } }
+
+/// SetInformationJobObject. Partial: all is kept and reported, and of the limits only the number of processes, the breakaway and
+/// the end with the last handle count.
 pub fn SetInformationJobObject<S: Sys>(s: &S, h: u64, class: u64, from: u64, size: u64) -> Answer {
     let job = match object::get(s, h, JOB) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let size = size & 0xFFFFFFFF;
     match class & 0xFFFFFFFF {
         // JobObjectBasicLimitInformation and JobObjectExtendedLimitInformation.
-        2 => { if size != sizes(s, from).0 { return fail(s, ERROR_BAD_LENGTH); } limits_in(s, from, size, peek(job + J_LIMITS))?; }
-        9 => { if size != sizes(s, from).1 { return fail(s, ERROR_BAD_LENGTH); } limits_in(s, from, size, peek(job + J_LIMITS))?; }
+        2 => { if size != sizes(s, from).0 { return fail(s, ERROR_BAD_LENGTH); } limits_in(s, from, size, limits(job))?; }
+        9 => { if size != sizes(s, from).1 { return fail(s, ERROR_BAD_LENGTH); } limits_in(s, from, size, limits(job))?; }
         // JobObjectAssociateCompletionPortInformation: the key and the port.
         7 => {
             let word = s.word(from);
@@ -208,96 +455,94 @@ pub fn SetInformationJobObject<S: Sys>(s: &S, h: u64, class: u64, from: u64, siz
             poke(o + COUNT, peek(o + COUNT) + 1);
             poke(job + J_PORT, o);
             poke(job + J_KEY, key);
+            watch(s, job);
         }
-        // The limits of the interface, of the end of the job's time, of its CPU rate and of its network: kept as
-        // asked and not enforced.
-        4 | 6 | 15 | 32 => { if size == 0 { return fail(s, ERROR_BAD_LENGTH); } }
-        _ => return fail(s, ERROR_INVALID_PARAMETER),
+        class => match kept(class) {
+            Some((at, need)) => { if size < need { return fail(s, ERROR_BAD_LENGTH); } copy(record(job) + at, s.span(from, need, READ)?, need); }
+            None => return fail(s, ERROR_INVALID_PARAMETER),
+        }
     }
     Ok(1)
 }
 
-/// QueryInformationJobObject. Partial: the accounting's times and page faults are 0, and only the classes that
-/// SetInformationJobObject keeps can be asked for.
+/// QueryInformationJobObject, without a handle of the innermost job that this process is in. Partial: page faults are 0, and
+/// nothing goes over a limit that isn't enforced.
 pub fn QueryInformationJobObject<S: Sys>(s: &S, h: u64, class: u64, to: u64, size: u64, got: u64) -> Answer {
-    let job = if h == 0 { s.p(OWN_JOB) } else { match object::get(s, h, JOB) { Ok(o) => o, Err(e) => return refuse(s, e) } };
+    let job = if h == 0 { look(s) } else { match object::get(s, h, JOB) { Ok(o) => o, Err(e) => return refuse(s, e) } };
     if job == 0 { return fail(s, ERROR_ACCESS_DENIED); }
     let size = size & 0xFFFFFFFF;
-    let (running, _) = counts(job);
+    settle(s, job);
+    let r = record(job);
     match class & 0xFFFFFFFF {
-        // JobObjectBasicAccountingInformation.
-        1 => {
-            if size < 48 { return fail(s, ERROR_BAD_LENGTH); }
-            s.clear(to, 48)?;
-            s.w32(to + 36, peek(job + J_TOTAL))?;
-            s.w32(to + 40, running)?;
-            s.w32(to + 44, peek(job + J_ENDED))?;
-            s.want32(got, 48)?;
+        // JobObjectBasicAccountingInformation and JobObjectBasicAndIoAccountingInformation: the times in the program's code
+        // and in the system's, of all and of this period, which is as long; the counts; and the bytes, with a transfer a page.
+        1 | 8 => {
+            let need = if class & 0xFFFFFFFF == 1 { 48 } else { 96 };
+            if size < need { return fail(s, ERROR_BAD_LENGTH); }
+            let mut sums = [0u64; 4];
+            for w in 0..4u64 { sums[w as usize] = peek(r + JR_SPENT + 8 * w); }
+            let room = scratch(s, 32);
+            for i in 0..JR_MOST {
+                let m = peek(r + JR_MEMBERS + 8 * i);
+                if m != 0 && spent(s, m >> 12, room) { for w in 0..4u64 { sums[w as usize] += peek(room + 8 * w); } }
+            }
+            s.clear(to, need)?;
+            for k in 0..2u64 { s.w64(to + 16 * k, sums[0] * 5 / 12)?; s.w64(to + 16 * k + 8, sums[1] * 5 / 12)?; }
+            s.w32(to + 36, peek(r + JR_TOTAL))?;
+            s.w32(to + 40, running(s, job))?;
+            s.w32(to + 44, peek(r + JR_ENDED))?;
+            if need == 96 { for k in 0..2u64 { let n = sums[2 + k as usize]; s.w64(to + 48 + 8 * k, (n + 4095) / 4096)?; s.w64(to + 72 + 8 * k, n)?; } }
+            s.want32(got, need)?;
         }
-        2 => { let n = sizes(s, to).0; if size < n { return fail(s, ERROR_BAD_LENGTH); } limits_out(s, peek(job + J_LIMITS), to, n)?; s.want32(got, n)?; }
-        9 => { let n = sizes(s, to).1; if size < n { return fail(s, ERROR_BAD_LENGTH); } limits_out(s, peek(job + J_LIMITS), to, n)?; s.want32(got, n)?; }
+        2 => { let n = sizes(s, to).0; if size < n { return fail(s, ERROR_BAD_LENGTH); } limits_out(s, limits(job), to, n)?; s.want32(got, n)?; }
+        9 => { let n = sizes(s, to).1; if size < n { return fail(s, ERROR_BAD_LENGTH); } limits_out(s, limits(job), to, n)?; s.want32(got, n)?; }
         // JobObjectBasicProcessIdList: how many there are, how many fit, and their numbers.
         3 => {
             let word = s.word(to);
             if size < 8 + word { return fail(s, ERROR_BAD_LENGTH); }
             let fit = (size - 8) / word;
-            let mut given = 0u64;
-            let mut i = 0u64;
-            while i < peek(job + J_COUNT) {
-                let p = peek(peek(job + J_LIST) + 8 * i);
-                if peek(p + SIGNAL) == 0 && given < fit { s.wp(to + 8 + word * given, number_of(s, p))?; given += 1; }
-                i += 1;
+            let (mut there, mut given) = (0u64, 0u64);
+            for i in 0..JR_MOST {
+                let m = peek(r + JR_MEMBERS + 8 * i);
+                if m == 0 || !runs(s, m) { continue; }
+                if given < fit { s.wp(to + 8 + word * given, m)?; given += 1; }
+                there += 1;
             }
-            s.w32(to, running)?;
+            s.w32(to, there)?;
             s.w32(to + 4, given)?;
             s.want32(got, 8 + word * given)?;
-            if given < running { return fail(s, ERROR_MORE_DATA); }
+            if given < there { return fail(s, ERROR_MORE_DATA); }
         }
-        _ => return fail(s, ERROR_INVALID_PARAMETER),
+        // JobObjectGroupInformation: the one group of processors there is, 0. JobObjectGroupInformationEx: that with all of them.
+        11 => { if size < 2 { return fail(s, ERROR_BAD_LENGTH); } s.w16(to, 0)?; s.want32(got, 2)?; }
+        14 => {
+            let word = s.word(to);
+            if size < word + 8 { return fail(s, ERROR_BAD_LENGTH); }
+            s.clear(to, word + 8)?;
+            s.wp(to, (1 << s.processors()) - 1)?;
+            s.want32(got, word + 8)?;
+        }
+        // JobObjectLimitViolationInformation: which notifications are set, and that none was needed.
+        13 => {
+            if size < 80 { return fail(s, ERROR_BAD_LENGTH); }
+            s.clear(to, 80)?;
+            s.w32(to, peek32(r + JR_NOTIFY + 40))?;
+            s.want32(got, 80)?;
+        }
+        class => match kept(class) {
+            Some((at, need)) => { if size < need { return fail(s, ERROR_BAD_LENGTH); } s.give(to, r + at, need)?; s.want32(got, need)?; }
+            None => return fail(s, ERROR_INVALID_PARAMETER),
+        }
     }
     Ok(1)
-}
-/// How many of the job's processes still run, and how many it had.
-fn counts(job: u64) -> (u64, u64) {
-    let mut running = 0u64;
-    let mut i = 0u64;
-    while i < peek(job + J_COUNT) { if peek(peek(peek(job + J_LIST) + 8 * i) + SIGNAL) == 0 { running += 1; } i += 1; }
-    (running, peek(job + J_COUNT))
 }
 
 /// IsProcessInJob: whether a process is in a job, or in any with none.
 pub fn IsProcessInJob<S: Sys>(s: &S, process: u64, h: u64, to: u64) -> Answer {
     let p = match object::get(s, process, PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
-    let inside = if h == 0 {
-        if is_self(p) { s.p(OWN_JOB) != 0 } else { in_any(s, p) }
-    } else {
-        match object::get(s, h, JOB) { Ok(job) => member(job, p), Err(e) => return refuse(s, e) }
-    };
+    let inside = if h == 0 { let at = jobs_at(s, p); at != 0 && peek(at) != 0 }
+        else { match object::get(s, h, JOB) { Ok(job) => member(s, job, p), Err(e) => return refuse(s, e) } };
     s.w32(to, if inside { 1 } else { 0 })?;
     set_last_error(s, 0);
     Ok(1)
-}
-/// Whether a job that this process has a handle to holds a process.
-fn in_any<S: Sys>(s: &S, p: u64) -> bool {
-    let mut i = 0u64;
-    while i < s.p(HANDLE_LIMIT) {
-        let o = peek(s.p(HANDLES) + 8 * i);
-        if o != 0 && peek(o + TYPE) == JOB && member(o, p) { return true; }
-        i += 1;
-    }
-    false
-}
-
-/// Tells the job's port that a process of it ended: JOB_OBJECT_MSG_EXIT_PROCESS, and when none is left,
-/// JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO.
-pub fn process_ended<S: Sys>(s: &S, p: u64) {
-    let mut i = 0u64;
-    while i < s.p(HANDLE_LIMIT) {
-        let o = peek(s.p(HANDLES) + 8 * i);
-        if o != 0 && peek(o + TYPE) == JOB && member(o, p) && peek(o + J_PORT) != 0 {
-            tell(s, o, if peek(p + CODE) == 0 { 7 } else { 8 }, peek(p + NUMBER));
-            if counts(o).0 == 0 { tell(s, o, 4, 0); }
-        }
-        i += 1;
-    }
 }

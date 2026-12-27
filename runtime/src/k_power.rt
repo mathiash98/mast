@@ -155,6 +155,22 @@ pub fn GetSystemTimes<S: Sys>(s: &S, idle: u64, kernel: u64, user: u64) -> Answe
     Ok(1)
 }
 
+/// SystemProcessorPerformanceInformation, for so many processors: the times of `GetSystemTimes` for each, 48 bytes long.
+pub fn processor_times<S: Sys>(s: &S, count: u64, b: &mut crate::own::Buffer<S>) {
+    let room = scratch(s, 16 * count);
+    fill(room, 0, 16 * count);
+    let known = s.processor_counts(room, count);
+    for i in 0..count {
+        // A program may be told of more processors than the Mac has.
+        let one = room + 16 * if known == 0 { 0 } else { i % known };
+        let unit = 100000;
+        b.u64(peek32(one + 8) * unit);
+        b.u64((peek32(one + 4) + peek32(one + 8)) * unit);
+        b.u64((peek32(one) + peek32(one + 12)) * unit);
+        b.u64(0); b.u64(0); b.u64(0);
+    }
+}
+
 /// The bytes of memory that nothing uses or that can be taken back at once, and those of the files' cache; from
 /// HOST_VM_INFO64, whose first words are the free, active, inactive and wired pages, and whose words 16 and 17 those
 /// that can go and those read ahead.
@@ -197,12 +213,13 @@ pub fn handle_count<S: Sys>(s: &S) -> u64 {
     while i < s.p(HANDLE_LIMIT) { if peek(s.p(HANDLES) + 8 * i) != 0 { n += 1; } i += 1; }
     n
 }
-/// GetProcessHandleCount. Partial: only this process's are known.
+/// GetProcessHandleCount. Another process tells its own number; one that has ended has none.
 pub fn GetProcessHandleCount<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) {
-        Ok(o) => if crate::child::other(o) { fail(s, 5) } else { s.w32(to, handle_count(s))?; Ok(1) },
-        Err(e) => refuse(s, e),
-    }
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    crate::peers::refresh(s, o);
+    let n = if !crate::child::other(o) { handle_count(s) } else if peek(o + object::SIGNAL) != 0 { 0 } else { match crate::door::handles(s, o) { Ok(n) => n, Err(e) => return refuse(s, e) } };
+    s.w32(to, n)?;
+    Ok(1)
 }
 
 /// GetPhysicallyInstalledSystemMemory: in kilobytes.

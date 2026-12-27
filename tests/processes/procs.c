@@ -184,6 +184,47 @@ static int child(int argc, char **argv) {
         if (WaitForSingleObject(go, 20000) != WAIT_OBJECT_0) return 1;
         return 42;
     }
+    if (!strcmp(what, "ended_by")) {
+        // Ends another process with a code, as a task manager does.
+        HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)atoi(argv[3]));
+        return p && TerminateProcess(p, 42) && WaitForSingleObject(p, 20000) == WAIT_OBJECT_0 ? 0 : 1;
+    }
+    if (!strcmp(what, "busy")) {
+        // Uses its processor for a while.
+        FILETIME a, b, c, d;
+        volatile double x = 1;
+        do { for (int i = 0; i < 100000; i++) x = x * 1.0000001 + 0.1; GetProcessTimes(GetCurrentProcess(), &a, &b, &c, &d); } while (d.dwLowDateTime < 1000000);
+        return 4;
+    }
+    if (!strcmp(what, "in_job")) {
+        // Starts a sleeper, in the way that its argument says, and gives its number; what a job says of a process that is in it.
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION own;
+        BOOL in = FALSE;
+        if (!IsProcessInJob(GetCurrentProcess(), NULL, &in) || !in) return 1;
+        if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &own, sizeof own, NULL) || !(own.BasicLimitInformation.LimitFlags & 0xFFFF)) return 2;
+        PROCESS_INFORMATION pi;
+        if (!start(L"sleep", (DWORD)atoi(argv[3]), NULL, FALSE, NULL, NULL, &pi)) return GetLastError() == ERROR_ACCESS_DENIED ? 3 : GetLastError() == ERROR_NOT_ENOUGH_QUOTA ? 5 : 4;
+        return (int)pi.dwProcessId;
+    }
+    if (!strcmp(what, "own_job")) {
+        // Puts itself in a job that ends with its last handle, starts a sleeper and leaves it.
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE };
+        HANDLE job = CreateJobObjectA(NULL, NULL);
+        PROCESS_INFORMATION pi;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof limits) || !AssignProcessToJobObject(job, GetCurrentProcess())) return 1;
+        return start(L"sleep", 0, NULL, FALSE, NULL, NULL, &pi) ? (int)pi.dwProcessId : 2;
+    }
+    if (!strcmp(what, "lender")) {
+        // Its inheritable event has the value that it says, and a child of its name gets it.
+        SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE };
+        HANDLE e = CreateEventA(&sa, TRUE, FALSE, NULL), lent = OpenEventA(EVENT_ALL_ACCESS, FALSE, "MastLent"), value = OpenFileMappingA(FILE_MAP_WRITE, FALSE, "MastLentValue");
+        DWORD *v = MapViewOfFile(value, FILE_MAP_WRITE, 0, 0, 4);
+        if (!v) return 1;
+        *v = (DWORD)(ULONG_PTR)e;
+        SetEvent(lent);
+        return WaitForSingleObject(e, 20000) == WAIT_OBJECT_0 ? 6 : 2;
+    }
+    if (!strcmp(what, "borrower")) return SetEvent((HANDLE)(ULONG_PTR)strtoul(argv[3], NULL, 0)) ? 8 : 9;
     if (!strcmp(what, "objects")) {
         HANDLE mutex = OpenMutexA(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, "MastTestMutex");
         if (!mutex) return 230;
@@ -506,6 +547,253 @@ static void termination(void) {
     CHECK(GetExitCodeProcess(again, &code) && code == 7);
     CloseHandle(again);
     CHECK(finish(&pi) == 7);
+}
+
+static LONGLONG units(FILETIME f) { return (LONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime; }
+// A process ended by another than the one that started it has the code that it was given, wherever one looks, and when it ended
+// and how long it ran stay known.
+static void ends(void) {
+    PROCESS_INFORMATION pi, by;
+    DWORD code = 0;
+    wchar_t line[60];
+    FILETIME made, ended, kernel, user, again;
+    CHECK(start(L"sleep", 0, NULL, FALSE, NULL, NULL, &pi));
+    Sleep(200);
+    swprintf(line, 60, L"ended_by %lu", pi.dwProcessId);
+    CHECK(start(line, 0, NULL, FALSE, NULL, NULL, &by));
+    CHECK(finish(&by) == 0);
+    CHECK(WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code));
+    if (code != 42) printf("  its code is %#lx\n", code);
+    CHECK(code == 42);
+    SetLastError(0);
+    CHECK(!TerminateProcess(pi.hProcess, 5) && GetLastError() == ERROR_ACCESS_DENIED);
+    CHECK(GetExitCodeProcess(pi.hProcess, &code) && code == 42);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    // This one ends its child, and another, which waits for that too, sees the code.
+    CHECK(start(L"spawner", 0, NULL, FALSE, NULL, NULL, &pi));
+    DWORD number = finish(&pi);
+    HANDLE one = OpenProcess(PROCESS_ALL_ACCESS, FALSE, number), two = OpenProcess(PROCESS_ALL_ACCESS, FALSE, number);
+    CHECK(one && two && TerminateProcess(one, 43));
+    CHECK(WaitForSingleObject(two, 20000) == WAIT_OBJECT_0 && GetExitCodeProcess(two, &code) && code == 43);
+    CloseHandle(one);
+    CloseHandle(two);
+    CHECK(start(L"busy", 0, NULL, FALSE, NULL, NULL, &pi));
+    CHECK(WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0);
+    CHECK(GetProcessTimes(pi.hProcess, &made, &ended, &kernel, &user));
+    if (units(user) < 1000000 || units(ended) - units(made) < 1000000) printf("  it ran %lld units, for %lld\n", units(ended) - units(made), units(user));
+    CHECK(units(user) >= 1000000 && units(ended) - units(made) >= 1000000);
+    CHECK(finish(&pi) == 4);
+    CHECK(GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user));
+    Sleep(20);
+    CHECK(GetProcessTimes(GetCurrentProcess(), &again, &ended, &kernel, &user) && units(again) == units(made));
+}
+
+static DWORD WINAPI begun(void *go) { WaitForSingleObject(go, 20000); return 0; }
+// What a program may ask of itself and of its child.
+static void queries(void) {
+    PROCESS_INFORMATION pi;
+    PROCESS_BASIC_INFORMATION basic;
+    DWORD_PTR port = 5;
+    ULONG flags = 5, got = 0;
+    HANDLE object = (HANDLE)5;
+    CHECK(start(L"sleep", 0, NULL, FALSE, NULL, NULL, &pi));
+    Sleep(200);
+    CHECK(!NtQueryInformationProcess(pi.hProcess, ProcessBasicInformation, &basic, sizeof basic, NULL) && (DWORD)(ULONG_PTR)basic.InheritedFromUniqueProcessId == GetCurrentProcessId());
+    CHECK(!NtQueryInformationProcess(pi.hProcess, ProcessDebugPort, &port, sizeof port, &got) && port == 0 && got == sizeof port);
+    CHECK(!NtQueryInformationProcess(pi.hProcess, (PROCESSINFOCLASS)31, &flags, sizeof flags, NULL) && flags == 1);
+    CHECK((DWORD)NtQueryInformationProcess(pi.hProcess, (PROCESSINFOCLASS)30, &object, sizeof object, NULL) == 0xC0000353 && object == NULL);
+    // Its name, its beginning and its line in one answer, for a child and for the process itself.
+    static BYTE room[4096];
+    for (int own = 0; own < 2; own++) {
+        FILETIME made, ended, kernel, user;
+        HANDLE p = own ? GetCurrentProcess() : pi.hProcess;
+        CHECK((DWORD)NtQueryInformationProcess(p, (PROCESSINFOCLASS)64, room, 90, &got) == 0xC0000004 && got > 96);
+        CHECK(!NtQueryInformationProcess(p, (PROCESSINFOCLASS)64, room, sizeof room, &got));
+        CHECK(*(DWORD *)room == 96 && *(DWORD *)(room + 4) == GetProcessId(p));
+        CHECK(GetProcessTimes(p, &made, &ended, &kernel, &user) && *(LONGLONG *)(room + 16) == units(made));
+        CHECK(IsValidSid(room + *(DWORD *)(room + 72)) && !wcsncmp((wchar_t *)(room + *(DWORD *)(room + 76)), L"\\Device\\", 8));
+        if (!own) CHECK(wcsstr((wchar_t *)(room + *(DWORD *)(room + 88)), L"child sleep"));
+    }
+    PROCESS_MEMORY_COUNTERS memory = { sizeof memory };
+    IO_COUNTERS io;
+    DWORD handles = 0;
+    CHECK(GetProcessMemoryInfo(pi.hProcess, &memory, sizeof memory) && memory.WorkingSetSize > 100000);
+    CHECK(GetProcessIoCounters(pi.hProcess, &io));
+    CHECK(GetProcessHandleCount(pi.hProcess, &handles) && handles > 0 && handles < 1000);
+    // A thread's beginning, and a thread of another process by its number.
+    HANDLE go = CreateEventA(NULL, TRUE, FALSE, NULL), t = CreateThread(NULL, 0, begun, go, 0, NULL), other = NULL;
+    void *from = NULL;
+    ULONG pending = 5;
+    CHECK(!NtQueryInformationThread(t, (THREADINFOCLASS)9, &from, sizeof from, NULL) && from == (void *)begun);
+    CHECK(!NtQueryInformationThread(t, (THREADINFOCLASS)16, &pending, sizeof pending, NULL) && pending == 0);
+    SetEvent(go);
+    WaitForSingleObject(t, 20000);
+    CloseHandle(t);
+    NTSTATUS (NTAPI *open_thread)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, CLIENT_ID *) = (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtOpenThread");
+    OBJECT_ATTRIBUTES none = { sizeof none };
+    CLIENT_ID id = { (HANDLE)(ULONG_PTR)pi.dwProcessId, (HANDLE)(ULONG_PTR)pi.dwThreadId };
+    CHECK(!open_thread(&other, THREAD_ALL_ACCESS, &none, &id) && GetThreadId(other) == pi.dwThreadId);
+    CloseHandle(other);
+    id.UniqueProcess = (HANDLE)(ULONG_PTR)GetCurrentProcessId();
+    CHECK((DWORD)open_thread(&other, THREAD_ALL_ACCESS, &none, &id) == 0xC000000B);
+    // How many handles an object has, and how long the answer is.
+    PUBLIC_OBJECT_BASIC_INFORMATION about;
+    HANDLE more = NULL;
+    CHECK(DuplicateHandle(GetCurrentProcess(), go, GetCurrentProcess(), &more, 0, FALSE, DUPLICATE_SAME_ACCESS));
+    CHECK((DWORD)NtQueryObject(go, ObjectBasicInformation, &about, 8, &got) == 0xC0000004 && got == 56);
+    CHECK(!NtQueryObject(go, ObjectBasicInformation, &about, 56, &got) && ((ULONG *)&about)[2] == 2);
+    CloseHandle(more);
+    CloseHandle(go);
+    // The times of each processor, of which the idle one is in the system's.
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    static BYTE each[48 * 256];
+    CHECK((DWORD)NtQuerySystemInformation(SystemProcessorPerformanceInformation, each, 8, &got) == 0xC0000004 && got == 48 * system.dwNumberOfProcessors);
+    CHECK(!NtQuerySystemInformation(SystemProcessorPerformanceInformation, each, sizeof each, &got) && got == 48 * system.dwNumberOfProcessors);
+    LONGLONG users = 0;
+    for (DWORD i = 0; i < system.dwNumberOfProcessors; i++) { LONGLONG *v = (LONGLONG *)(each + 48 * i); CHECK(v[0] > 0 && v[1] >= v[0]); users += v[2]; }
+    CHECK(users > 0);
+    CHECK(TerminateProcess(pi.hProcess, 7) && finish(&pi) == 7);
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    BYTE (NTAPI *shutdown)(void) = (void *)GetProcAddress(ntdll, "RtlDllShutdownInProgress");
+    DWORD (NTAPI *family)(DWORD *, DWORD *, wchar_t *, wchar_t *) = (void *)GetProcAddress(ntdll, "RtlConvertDeviceFamilyInfoToString");
+    CHECK(shutdown && !shutdown());
+    DWORD a = 0, b = 0;
+    wchar_t names[2][40];
+    CHECK(family && family(&a, &b, NULL, NULL) == ERROR_INSUFFICIENT_BUFFER && a == 32 && b == 16);
+    CHECK(!family(&a, &b, names[0], names[1]) && !wcscmp(names[0], L"Windows.Desktop") && !wcscmp(names[1], L"Desktop"));
+    const char *also[] = { "ZwQueryInformationProcess", "ZwQueryObject", "ZwQueryKey", "ZwSetTimerResolution", "NtPowerInformation" };
+    for (int i = 0; i < 5; i++) CHECK(GetProcAddress(ntdll, also[i]));
+}
+
+static BOOL gone(DWORD number) {
+    HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, number);
+    if (!p) return TRUE;
+    BOOL ended = WaitForSingleObject(p, 5000) == WAIT_OBJECT_0;
+    if (!ended) TerminateProcess(p, 1);
+    CloseHandle(p);
+    return ended;
+}
+static DWORD active(HANDLE job) { JOBOBJECT_BASIC_ACCOUNTING_INFORMATION a = { 0 }; return QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &a, sizeof a, NULL) ? a.ActiveProcesses : 999; }
+static BOOL allow(HANDLE job, DWORD flags, DWORD most) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION l = { .BasicLimitInformation = { .LimitFlags = flags, .ActiveProcessLimit = most } };
+    return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &l, sizeof l);
+}
+// A child of the test in a job, which starts another by CreateProcess's flags: the code is that one's number, or why there is none.
+static DWORD in_job(HANDLE job, DWORD flags) {
+    PROCESS_INFORMATION pi;
+    wchar_t line[40];
+    swprintf(line, 40, L"in_job %lu", flags);
+    if (!start(line, CREATE_SUSPENDED, NULL, FALSE, NULL, NULL, &pi) || !AssignProcessToJobObject(job, pi.hProcess)) return 900;
+    ResumeThread(pi.hThread);
+    return finish(&pi);
+}
+static void jobs(void) {
+    PROCESS_INFORMATION pi;
+    BOOL in = FALSE;
+    HANDLE job = CreateJobObjectA(NULL, NULL), port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT to = { (void *)77, port };
+    CHECK(SetInformationJobObject(job, JobObjectAssociateCompletionPortInformation, &to, sizeof to));
+    CHECK(allow(job, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, 0));
+    // What a process of the job starts is in it, and ends with it.
+    DWORD number = in_job(job, 0);
+    if (number < 1000) printf("  no process: %lu\n", number);
+    CHECK(number > 1000);
+    HANDLE p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, number);
+    CHECK(p && IsProcessInJob(p, job, &in) && in && active(job) == 1);
+    struct { DWORD all, there; ULONG_PTR numbers[4]; } list;
+    CHECK(QueryInformationJobObject(job, JobObjectBasicProcessIdList, &list, sizeof list, NULL) && list.all == 1 && list.numbers[0] == number);
+    CHECK(TerminateJobObject(job, 12));
+    DWORD code = 0;
+    CHECK(WaitForSingleObject(p, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(p, &code) && code == 12 && active(job) == 0);
+    CloseHandle(p);
+    // The port hears of both, and that none is left.
+    int came = 0, went = 0, none = 0;
+    DWORD message;
+    ULONG_PTR key;
+    OVERLAPPED *about;
+    while (GetQueuedCompletionStatus(port, &message, &key, &about, 500)) {
+        CHECK(key == 77);
+        if (message == JOB_OBJECT_MSG_NEW_PROCESS) came++;
+        if (message == JOB_OBJECT_MSG_EXIT_PROCESS || message == JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS) went++;
+        if (message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) none++;
+    }
+    if (came != 2 || went != 2 || !none) printf("  the port heard of %d, %d and %d\n", came, went, none);
+    CHECK(came == 2 && went == 2 && none);
+    // One may leave it only if the job lets it, or without being asked if the job lets go of all.
+    CHECK(in_job(job, CREATE_BREAKAWAY_FROM_JOB) == 3);
+    const DWORD ways[] = { JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK };
+    for (int i = 0; i < 2; i++) {
+        CHECK(allow(job, ways[i], 0));
+        number = in_job(job, i ? 0 : CREATE_BREAKAWAY_FROM_JOB);
+        p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, number);
+        CHECK(p && IsProcessInJob(p, job, &in) && !in && active(job) == 0);
+        CHECK(TerminateProcess(p, 0));
+        CloseHandle(p);
+    }
+    // No more processes than the job may have.
+    CHECK(allow(job, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, 1));
+    CHECK(in_job(job, 0) == 5);
+    CHECK(start(L"sleep", 0, NULL, FALSE, NULL, NULL, &pi) && AssignProcessToJobObject(job, pi.hProcess));
+    PROCESS_INFORMATION more;
+    CHECK(start(L"sleep", 0, NULL, FALSE, NULL, NULL, &more));
+    CHECK(!AssignProcessToJobObject(job, more.hProcess) && GetLastError() == ERROR_NOT_ENOUGH_QUOTA);
+    CHECK(WaitForSingleObject(more.hProcess, 5000) == WAIT_OBJECT_0);
+    finish(&more);
+    // What was set comes back.
+    DWORD ui = JOB_OBJECT_UILIMIT_DESKTOP, had = 0, got = 0;
+    CHECK(SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui));
+    CHECK(QueryInformationJobObject(job, JobObjectBasicUIRestrictions, &had, sizeof had, &got) && had == ui && got == 4);
+    DWORD rate[2] = { 1, 2000 }, was[2] = { 0, 0 };
+    CHECK(SetInformationJobObject(job, (JOBOBJECTINFOCLASS)15, rate, sizeof rate) && QueryInformationJobObject(job, (JOBOBJECTINFOCLASS)15, was, sizeof was, NULL) && was[1] == 2000);
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION all;
+    CHECK(QueryInformationJobObject(job, JobObjectBasicAndIoAccountingInformation, &all, sizeof all, &got) && got == 96 && sizeof all == 96);
+    CHECK(all.BasicInfo.ActiveProcesses == 1 && all.BasicInfo.TotalProcesses == 7 && all.BasicInfo.TotalUserTime.QuadPart > 0);
+    // Its processes end with its last handle, if it asks for that, also those that a member started.
+    CHECK(allow(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0));
+    number = in_job(job, 0);
+    CHECK(number > 1000 && active(job) == 2);
+    CloseHandle(job);
+    CHECK(gone(number));
+    CHECK(WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0);
+    finish(&pi);
+    CloseHandle(port);
+    CHECK(start(L"own_job", 0, NULL, FALSE, NULL, NULL, &pi));
+    number = finish(&pi);
+    CHECK(number > 1000 && gone(number));
+}
+
+// Another process stands for the one that starts a third: its handles, its job and its number.
+static void other_parent(void) {
+    PROCESS_INFORMATION one, two;
+    HANDLE ready = CreateEventA(NULL, TRUE, FALSE, "MastLent"), map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4, "MastLentValue"), job = CreateJobObjectA(NULL, NULL);
+    DWORD *value = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 4);
+    CHECK(start(L"lender", CREATE_SUSPENDED, NULL, FALSE, NULL, NULL, &one) && AssignProcessToJobObject(job, one.hProcess));
+    ResumeThread(one.hThread);
+    CHECK(WaitForSingleObject(ready, 20000) == WAIT_OBJECT_0);
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    si.lpAttributeList = malloc(size);
+    CHECK(InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size));
+    CHECK(UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &one.hProcess, sizeof(HANDLE), NULL, NULL));
+    wchar_t line[60];
+    swprintf(line, 60, L"borrower %#lx", *value);
+    CHECK(start(line, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, &si.StartupInfo, TRUE, NULL, NULL, &two));
+    PROCESS_BASIC_INFORMATION basic;
+    BOOL in = FALSE;
+    CHECK(!NtQueryInformationProcess(two.hProcess, ProcessBasicInformation, &basic, sizeof basic, NULL) && (DWORD)(ULONG_PTR)basic.InheritedFromUniqueProcessId == one.dwProcessId);
+    CHECK(IsProcessInJob(two.hProcess, job, &in) && in);
+    ResumeThread(two.hThread);
+    CHECK(finish(&two) == 8);
+    CHECK(finish(&one) == 6);
+    CloseHandle(ready);
+    UnmapViewOfFile(value);
+    CloseHandle(map);
+    CloseHandle(job);
 }
 
 static DWORD WINAPI lent(void *more) { return 2 + (DWORD)(ULONG_PTR)more; }
@@ -1298,7 +1586,7 @@ static void registry_news(void) {
 static struct { const char *name; void (*run)(void); } checks[] = {
     { "exit_codes", exit_codes }, { "pipes", pipes }, { "environments", environments }, { "folders", folders },
     { "arguments", arguments }, { "inherited", inherited }, { "modes", modes }, { "named_keys", named_keys }, { "handle_lists", handle_lists },
-    { "termination", termination }, { "suspended", suspended }, { "temporary", temporary }, { "missing", missing }, { "many", many },
+    { "termination", termination }, { "ends", ends }, { "queries", queries }, { "jobs", jobs }, { "other_parent", other_parent }, { "suspended", suspended }, { "temporary", temporary }, { "missing", missing }, { "many", many },
     { "crt_spawn", crt_spawn }, { "shell", shell }, { "batches", batches }, { "shell_names", shell_names },
     { "named_pipes", named_pipes }, { "pipe_overlapped", pipe_overlapped }, { "call_pipe", call_pipe }, { "sections", sections }, { "shared_objects", shared_objects }, { "places", places }, { "peers", peers }, { "file_ex", file_ex }, { "writes", writes }, { "registry_news", registry_news },
 };

@@ -280,6 +280,9 @@ pub trait Machine: Place {
     fn usage_of(&self, _id: u64, _to: u64) -> bool { false }
     /// The host's statistics of this kind, as host_statistics64 gives them: so many words of 32 bits at `to`.
     fn host_counts(&self, _kind: u64, _to: u64, _words: u64) -> bool { false }
+    /// The ticks of 10 ms that each processor ran programs, the system, nothing, and programs of low priority, four words of
+    /// 32 bits for each of at most so many: how many there are.
+    fn processor_counts(&self, _to: u64, _most: u64) -> u64 { 0 }
     /// A digest of bytes in the runtime's memory: MD5 1, SHA-1 2, SHA-256 3, SHA-384 4, SHA-512 5; with a key,
     /// their HMAC. Its size, or 0 for a kind it doesn't know.
     /// The certificates the Mac trusts as roots: the system's anchors, and those the user and the administrator

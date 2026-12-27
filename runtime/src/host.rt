@@ -58,6 +58,7 @@ pub fn getenv(a: u64) -> u64 { 0 }
 pub fn strlen(a: u64) -> u64 { 0 }
 pub fn mach_host_self() -> u64 { 0 }
 pub fn host_statistics64(a: u64, b: u64, c: u64, d: u64) -> u64 { 0 }
+pub fn processor_counts(a: u64, b: u64) -> u64 { 0 }
 pub fn x86_forget(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn x86_breaks(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn x86_plain(a: u64, b: u64, c: u64) -> u64 { 0 }

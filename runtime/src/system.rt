@@ -191,10 +191,12 @@ fn cache_relation(e: u64, level: u64, size: u64, line: u64, kind: u64, mask: u64
 
 // What the process has used.
 
-/// The host's account of this process, or None.
-fn used<S: Sys>(s: &S) -> Option<u64> {
+/// The host's account of the process of an object, or None. Of one that has ended it knows nothing.
+fn account<S: Sys>(s: &S, o: u64) -> Option<u64> {
     let u = scratch(s, 176);
-    if s.usage(u) { Some(u) } else { None }
+    fill(u, 0, 176);
+    let known = if crate::child::other(o) { s.usage_of(peek(o + crate::child::HOST_ID), u) } else { s.usage(u) };
+    if known { Some(u) } else { None }
 }
 /// Only this process's own handle, or the pseudo-handle, may be asked about.
 fn this_process<S: Sys>(s: &S, h: u64) -> Result<(), u64> {
@@ -204,10 +206,10 @@ fn this_process<S: Sys>(s: &S, h: u64) -> Result<(), u64> {
 
 /// GetProcessIoCounters: the bytes that the process read and wrote of disks, as the host counts them.
 pub fn GetProcessIoCounters<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if let Err(e) = this_process(s, h) { return refuse(s, e); }
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let p = s.span(to, 48, WRITE)?;
     fill(p, 0, 48);
-    if let Some(u) = used(s) {
+    if let Some(u) = account(s, o) {
         // ri_diskio_bytesread and ri_diskio_byteswritten; the counts are of the transfers, which the host doesn't
         // keep, so each byte counts once a page.
         poke(p + 24, peek(u + 144));
@@ -219,13 +221,13 @@ pub fn GetProcessIoCounters<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
 }
 
 /// The same for a 32-bit program, whose sizes have 4 bytes: 40 bytes, and 44 of the EX form.
-fn small_counters<S: Sys>(s: &S, to: u64, size: u64) -> Answer {
+fn small_counters<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Answer {
     if size < 40 { return fail(s, ERROR_INSUFFICIENT_BUFFER); }
     let n = if size >= 44 { 44 } else { 40 };
     let p = s.span(to, n, WRITE)?;
     fill(p, 0, n);
     poke32(p, n);
-    if let Some(u) = used(s) {
+    if let Some(u) = account(s, o) {
         let top = |v: u64| -> u64 { least(v, 0xFFFFFFFF) };
         let (resident, footprint) = (peek(u + 64), peek(u + 72));
         poke32(p + 4, peek(u + 168));
@@ -239,15 +241,15 @@ fn small_counters<S: Sys>(s: &S, to: u64, size: u64) -> Answer {
 }
 /// K32GetProcessMemoryInfo: PROCESS_MEMORY_COUNTERS or its EX form, from what is resident and the footprint.
 pub fn K32GetProcessMemoryInfo<S: Sys>(s: &S, h: u64, to: u64, size: u64) -> Answer {
-    if let Err(e) = this_process(s, h) { return refuse(s, e); }
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let size = size & 0xFFFFFFFF;
-    if s.small(to) { return small_counters(s, to, size); }
+    if s.small(to) { return small_counters(s, o, to, size); }
     if size < 72 { return fail(s, ERROR_INSUFFICIENT_BUFFER); }
     let n = if size >= 80 { 80 } else { 72 };
     let p = s.span(to, n, WRITE)?;
     fill(p, 0, n);
     poke32(p, n);
-    if let Some(u) = used(s) {
+    if let Some(u) = account(s, o) {
         let (resident, footprint) = (peek(u + 64), peek(u + 72));
         poke32(p + 4, peek(u + 168));
         poke(p + 8, most(peek(u + 160), resident));
