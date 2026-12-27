@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=$PWD/tests/ole out=$PWD/build/tests/ole${BITS:-}
-[ "${BITS:-64}" = 32 ] && compiler=i686-w64-mingw32-g++ || compiler=x86_64-w64-mingw32-g++
+# With --kill-at a function that a 32-bit program exports has its plain name, by which it is asked for, without the size of its arguments.
+[ "${BITS:-64}" = 32 ] && compiler="i686-w64-mingw32-g++ -Wl,--kill-at" || compiler=x86_64-w64-mingw32-g++
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 rm -rf "$out" && mkdir -p "$out"
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches" MAST_AUDIO=null
