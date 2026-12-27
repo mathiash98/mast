@@ -196,7 +196,8 @@ fn create<S: Sys>(s: &S, instance: u64, template: u64, owner_h: u64, proc: u64, 
         let (title, next) = sz_or_ord(s, p)?; p = next;
         let extra_count = s.r16(p)?;
         let data = if extra_count > 0 { p } else { 0 };
-        p += 2 + extra_count;
+        // The old form's count has itself in it.
+        p += if extended || extra_count < 2 { 2 + if extended { extra_count } else { 0 } } else { extra_count };
         if record(s, h) == 0 { return Ok(0); }
         let cs = (cstyle | WS_CHILD) & 0xFFFFFFFF;
         let cx2 = (dx(d, ix) as u64) & 0xFFFFFFFF;
@@ -364,13 +365,23 @@ fn dialog_of<S: Sys>(s: &S, c: u64) -> u64 {
     while d != 0 && controlparent(d) && peek(d + W_STYLE) & WS_CHILD != 0 && peek(d + W_PARENT) != window::desktop(s) { d = peek(d + W_PARENT); }
     d
 }
+/// The control of the dialog `d` that `c` is or is in: the focus of a combo box is in the edit inside of it.
+fn control_of(d: u64, c: u64) -> u64 {
+    let mut x = c;
+    while x != 0 {
+        let p = peek(x + W_PARENT);
+        if p == d || (p != 0 && controlparent(p)) { return x; }
+        x = p;
+    }
+    c
+}
 pub fn GetNextDlgTabItem<S: Sys>(s: &S, h: u64, from: u64, previous: u64) -> Answer {
     let d = record(s, h);
     if d == 0 { return crate::k_base::fail(s, 1400); }
     let out = keep(8 * 1024);
     let mut n = 0u64;
     flatten(d, out, &mut n, 0);
-    let c = record(s, from);
+    let c = control_of(d, record(s, from));
     let mut at = n;
     let mut i = 0u64;
     while i < n { if peek(out + 8 * i) == c { at = i; break; } i += 1; }
@@ -397,6 +408,7 @@ pub fn GetNextDlgGroupItem<S: Sys>(s: &S, h: u64, from: u64, previous: u64) -> A
     if d == 0 { return crate::k_base::fail(s, 1400); }
     let c = record(s, from);
     if c == 0 { return GetNextDlgTabItem(s, h, 0, previous); }
+    let c = control_of(d, c);
     let start = group_start(s, d, c);
     // The group: from its start to before the next WS_GROUP.
     let out = keep(8 * 1024);

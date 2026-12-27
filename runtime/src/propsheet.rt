@@ -166,7 +166,7 @@ fn template_size<S: Sys>(s: &S, t: u64) -> Result<u64, Fault> {
         p += sz_or_ord_size(s, p)?;
         p += sz_or_ord_size(s, p)?;
         let extra = s.r16(p)?;
-        p += 2 + extra;
+        p += if extended { 2 + extra } else if extra > 2 { extra } else { 2 };
         i += 1;
     }
     Ok(p - t)
