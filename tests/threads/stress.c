@@ -19,7 +19,11 @@
 #elif defined __x86_64__
 #define WHERE Rip
 #define STACK Rsp
+#ifdef __arm64ec__
+#define LANDING 0x100 // The function is ARM64 code.
+#else
 #define LANDING 0x108 // As a call leaves it.
+#endif
 #endif
 
 static int failures;

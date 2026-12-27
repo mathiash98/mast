@@ -23,7 +23,7 @@ CHANGES = [
     ('runtime/src/mac.rt', '        // Translated code looks at a table of its own first.\n        if !self.arm() { host::x86_plain(self.thread, at, size); }\n        // The Mac\'s own rights are for code that nothing translates.\n        if !self.arm() && !self.mixed() { return; }\n        // PROT_READ and PROT_WRITE. What may run is made to when it does.\n', '        // PROT_READ, PROT_WRITE and PROT_EXEC.\n'),
     ('runtime/src/mac.rt', 'else if value & WRITE != 0 { READ_WRITE } else { 1 };', 'else { 1 | if value & WRITE != 0 { 2 } else { 0 } | if value & vm::EXECUTE != 0 { 4 } else { 0 } };'),
     # A bridge writes its stubs without asking.
-    ('runtime/src/bridge.rt', 'if s.arm() { 0x40 } else { 0x20 }', '0x40'),
+    ('runtime/src/bridge.rt', 'if s.arm() || s.mixed() { 0x40 } else { 0x20 }', '0x40'),
     # The shared page is read as it is, and the runtime has a view of its own.
     ('runtime/src/effects.rt', 'if self.arm() { self.p(ARM_SHARED) } else { crate::vm::SHARED.wrapping_add(self.p(SHARED_MOVED)) }', 'self.p(ARM_SHARED)'),
     ('runtime/src/process.rt', '    if !s.arm() { vm::shared(s); }\n', ''),

@@ -90,6 +90,7 @@ static uint64_t service;            // records for calls to the runtime from thr
 uint8_t **bridge_pages;             // the guest's page table
 static mbi_host services;
 int bridge_level = MBI_LOG_WARNING, bridge_narrow, bridge_arm;
+static int bridge_mixed;               // an x86-64 program with ARM64EC code
 __thread uint64_t bridge_current;   // the records of this thread
 static __thread Bridge *attaching;
 static pthread_key_t attached_key;
@@ -1872,8 +1873,15 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
     }
-    // In an ARM64 program's process it may be such a function itself that wants its TEB, which is no jump.
-    if (guests(pc) && page_of(pc) & PAGE_EXECUTE && (!bridge_arm || (uint64_t)info->si_addr == pc)) {
+#ifdef __arm64__
+    // The same of an ARM64EC function, whose calls of other code go by a helper.
+    if (pc == (uint64_t)mast_ec_call && (uint64_t)info->si_addr == TEB_THREAD) {
+        arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_ec_from_native);
+        return;
+    }
+#endif
+    // Where a program has ARM64 code it may be such a function itself that wants its TEB, which is no jump.
+    if (guests(pc) && page_of(pc) & PAGE_EXECUTE && (!(bridge_arm || bridge_mixed) || (uint64_t)info->si_addr == pc)) {
         u->uc_mcontext->__ss.__x[16] = pc;
         arm_thread_state64_set_pc_fptr(u->uc_mcontext->__ss, mast_guest_entry);
         return;
@@ -2666,7 +2674,9 @@ uint64_t mast_bridge(uint64_t t, uint64_t what, uint64_t a, uint64_t b, uint64_t
     // The records of bridges' own threads don't have it. The process says it, not what the thread runs now: a 64-bit program can have some
     // 32-bit code, as AION 2's protection does.
     if (t && FIELD(t, THREAD_PROCESS) && FIELD(FIELD(t, THREAD_PROCESS), PROCESS_NARROW)) bridge_narrow = 1;
-    if (t && FIELD(t, THREAD_ARM)) bridge_arm = 1;
+    // Not of an x86-64 program with ARM64EC code, ARM_MIXED: to its functions it is as any other for x86-64.
+    if (t && FIELD(t, THREAD_ARM) == 1) bridge_arm = 1;
+    if (t && FIELD(t, THREAD_ARM) == ARM_MIXED) bridge_mixed = 1;
     switch (what) {
     case BRIDGE_HAS:
         pthread_once(&scanned, scan);

@@ -32,7 +32,7 @@ extern uint32_t *mast_arm_unfit(uint32_t *w, uint32_t *p, uint32_t *end, uint32_
 extern char mast_ec_enters[], mast_ec_filled[], mast_ec_entered[], mast_ec_helpers[], mast_ec_looks[], mast_ec_looked[], mast_ec_plain[],
     mast_ec_again[], mast_ec_left[], mast_ec_end[];
 extern char mast_ec_thunk_begins[], mast_ec_thunk_returns[], mast_ec_thunk_ends[];
-extern char mast_ec_check[], mast_ec_call[], mast_ec_return[], mast_ec_information[];
+extern char mast_ec_check[], mast_ec_return[], mast_ec_information[];
 
 // A bit for each page of 4 KB that has ARM64EC code, 1 for those of the lowest addresses.
 uint8_t *mast_ec_map;

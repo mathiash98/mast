@@ -41,4 +41,7 @@
 #include <signal.h>
 // Whether a signal was about ARM64EC code, and what follows from it is done.
 int mast_ec_signal(int number, siginfo_t *info, void *context);
+// The helper that calls, and where it goes on for a function that native code called.
+extern char mast_ec_call[];
+void mast_ec_from_native(void);
 #endif

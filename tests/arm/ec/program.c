@@ -204,6 +204,22 @@ static void windows(void) {
     DestroyWindow(h);
 }
 
+// A function of Windows that begins with x86-64 instructions of its own before it calls Mast, and calls back. And one of a DLL whose
+// functions are the Mac's.
+static BOOL CALLBACK once(PINIT_ONCE o, void *p, void **c) { (void)o; *c = p; return TRUE; }
+static void through_translated(void) {
+    int bad = 0;
+    for (int i = 0; i < 200; i++) {
+        INIT_ONCE o = INIT_ONCE_STATIC_INIT; void *c = 0;
+        if (!InitOnceExecuteOnce(&o, once, (void *)0x1230, &c) || c != (void *)0x1230) bad++;
+    }
+    CHECK("InitOnceExecuteOnce", !bad);
+    BOOL(WINAPI *next)(HANDLE, DWORD, void *) = (BOOL(WINAPI *)(HANDLE, DWORD, void *))(void *)GetProcAddress(LoadLibraryA("setupapi.dll"), "SetupDiEnumDeviceInfo");
+    struct { DWORD size; GUID class; DWORD number; ULONG_PTR more; } device = { sizeof device };
+    SetLastError(77);
+    CHECK("a function of the Mac's", next && !next(INVALID_HANDLE_VALUE, 0, &device) && GetLastError() == ERROR_INVALID_HANDLE);
+}
+
 static void system_says(void) {
     SYSTEM_INFO i; GetNativeSystemInfo(&i);
     USHORT process = 1, native = 1;
@@ -248,6 +264,7 @@ int main(int argc, char **argv) {
     threads(); puts("threads");
     stack(); puts("stack");
     windows(); puts("windows");
+    through_translated();
     system_says();
     printf("%d wrong\n", failed);
     return failed;

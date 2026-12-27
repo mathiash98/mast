@@ -34,12 +34,14 @@ _mast_ec_run:
     ldr x9, [x19, #E_READY]
     cbnz x9, 1f
     bl _mast_ec_ready
-1:  mov x9, sp
-    str x9, [x19, #E_HOST]
+1:
 Lnext:
     mov x0, x19
     bl _mast_ec_next
     cbnz x0, Lout
+    // Each time: translated code may have called the API since, and that a function of the program's, whose run set its own.
+    mov x9, sp
+    str x9, [x19, #E_HOST]
     mov w0, #1
     bl _os_set_custom_x18_abi_enabled
     ldr x18, [x19, #0x308]
@@ -280,3 +282,26 @@ Lout:
     ret
 .globl _mast_ec_end
 _mast_ec_end:
+
+// Native code called such a function by its own address, so it runs as native code does, without a TEB. What it calls comes here from
+// the handler of the fault that mast_ec_call made, with everything as at that call: the arguments past the fourth are where x86-64
+// has them, and go to where native code has them.
+.globl _mast_ec_from_native
+_mast_ec_from_native:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #64
+    add x10, x29, #(16 + 32)
+    ldp x4, x5, [x10]
+    ldp x6, x7, [x10, #16]
+    ldp q16, q17, [x10, #32]
+    ldp q18, q19, [x10, #64]
+    stp q16, q17, [sp]
+    stp q18, q19, [sp, #32]
+    mov x16, x9
+    bl _mast_guest_entry
+    // Its thunk has the result of x86-64 code in x8.
+    mov x8, x0
+    mov sp, x29
+    ldp x29, x30, [sp], #16
+    ret
