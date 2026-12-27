@@ -14,12 +14,14 @@ struct Class { GUID id; HRESULT (*make)(const GUID &iid, mbi::any out); };
 IMFByteStream *new_byte_stream(std::shared_ptr<media::Bytes> bytes);
 // A path of the program's from a URL of a file or a path; empty for another scheme.
 std::u16string path_of(const WCHAR *url);
+std::string mac_path_of(const std::u16string &path);
 
+HRESULT make_writer(mbi::wide url, IMFByteStream *stream, IMFAttributes *attributes, IMFSinkWriter **out);
 HRESULT make_read_write(const GUID &iid, mbi::any out);
 HRESULT make_engine_factory(const GUID &iid, mbi::any out);
 std::vector<Class> transform_classes(), show_classes(), device_classes();
 Ref<IMFSample> packed_sample(const AVPacket *p);
-extern const std::vector<mbi_export> platform_exports, source_exports, reader_exports, transform_exports, session_exports, play_exports, show_exports;
+extern const std::vector<mbi_export> platform_exports, source_exports, reader_exports, writer_exports, transform_exports, session_exports, play_exports, show_exports, allocator_exports;
 
 // The player's lines for a source: which tracks a program chose of it goes by the ids of its streams.
 int track_of(IMFMediaSource *source, IMFStreamDescriptor *stream);

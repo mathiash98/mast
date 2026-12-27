@@ -41,6 +41,7 @@ MBI_FORWARD(IMFMediaSession) MBI_FORWARD(IMFMediaSink) MBI_FORWARD(IMFStreamSink
 MBI_FORWARD(IMFClockStateSink) MBI_FORWARD(IMFGetService) MBI_FORWARD(IMFRateControl) MBI_FORWARD(IMFRateSupport) MBI_FORWARD(IMFSimpleAudioVolume) MBI_FORWARD(IMFAudioStreamVolume)
 MBI_FORWARD(IMFVideoDisplayControl) MBI_FORWARD(IMFSampleGrabberSinkCallback) MBI_FORWARD(IMFTransform) MBI_FORWARD(IMFSourceReader) MBI_FORWARD(IMFSourceReaderEx)
 MBI_FORWARD(IMFSourceReaderCallback) MBI_FORWARD(IMFReadWriteClassFactory) MBI_FORWARD(IMFDXGIDeviceManager)
+MBI_FORWARD(IMFVideoSampleAllocator) MBI_FORWARD(IMFVideoSampleAllocatorEx) MBI_FORWARD(IMFVideoSampleAllocatorNotify) MBI_FORWARD(IMFVideoSampleAllocatorCallback)
 MBI_FORWARD(IMFShutdown) MBI_FORWARD(ISequentialStream) MBI_FORWARD(IStream) MBI_FORWARD(IMFVideoMediaType) MBI_FORWARD(IMFAudioMediaType)
 
 struct ISequentialStream : IUnknown {
@@ -400,6 +401,20 @@ struct IMFSampleGrabberSinkCallback : IMFClockStateSink {
     virtual HRESULT OnProcessSample(const GUID &major, DWORD flags, int64_t time, int64_t duration, const BYTE *data, DWORD size) = 0;
     virtual HRESULT OnShutdown() = 0;
 };
+struct IMFVideoSampleAllocator : IUnknown {
+    virtual HRESULT SetDirectXManager(IUnknown *manager) = 0;
+    virtual HRESULT UninitializeSampleAllocator() = 0;
+    virtual HRESULT InitializeSampleAllocator(DWORD frames, IMFMediaType *type) = 0;
+    virtual HRESULT AllocateSample(IMFSample **out) = 0;
+};
+struct IMFVideoSampleAllocatorEx : IMFVideoSampleAllocator {
+    virtual HRESULT InitializeSampleAllocatorEx(DWORD first, DWORD most, IMFAttributes *attributes, IMFMediaType *type) = 0;
+};
+struct IMFVideoSampleAllocatorNotify : IUnknown { virtual HRESULT NotifyRelease() = 0; };
+struct IMFVideoSampleAllocatorCallback : IUnknown {
+    virtual HRESULT SetCallback(IMFVideoSampleAllocatorNotify *notify) = 0;
+    virtual HRESULT GetFreeSampleCount(Out<LONG> count) = 0;
+};
 struct IMFShutdown : IUnknown {
     virtual HRESULT Shutdown() = 0;
     virtual HRESULT GetShutdownStatus(Out<DWORD> status) = 0;
@@ -426,6 +441,10 @@ MBI_INTERFACE(IMFRateControl, IUnknown, "88DDCD21-03C3-4275-91ED-55EE3929328F", 
 MBI_INTERFACE(IMFRateSupport, IUnknown, "0A9CCDBC-D797-4563-9667-94EC5D79292D", GetSlowestRate, GetFastestRate, IsRateSupported)
 MBI_INTERFACE(IMFSimpleAudioVolume, IUnknown, "089EDF13-CF71-4338-8D13-9E569DBDC319", SetMasterVolume, GetMasterVolume, SetMute, GetMute)
 MBI_INTERFACE(IMFAudioStreamVolume, IUnknown, "76B1BBDB-4EC8-4F36-B106-70A9316DF593", GetChannelCount, SetChannelVolume, GetChannelVolume, SetAllVolumes, GetAllVolumes)
+MBI_INTERFACE(IMFVideoSampleAllocator, IUnknown, "86CBC910-E533-4751-8E3B-F19B5B806A03", SetDirectXManager, UninitializeSampleAllocator, InitializeSampleAllocator, AllocateSample)
+MBI_INTERFACE(IMFVideoSampleAllocatorEx, IMFVideoSampleAllocator, "545B3A48-3283-4F62-866F-A62D8F598F9F", InitializeSampleAllocatorEx)
+MBI_INTERFACE(IMFVideoSampleAllocatorNotify, IUnknown, "A792CDBE-C374-4E89-8335-278E7B9956A4", NotifyRelease)
+MBI_INTERFACE(IMFVideoSampleAllocatorCallback, IUnknown, "992388B4-3372-4F67-8B6F-C84C071F4751", SetCallback, GetFreeSampleCount)
 MBI_INTERFACE(IMFSampleGrabberSinkCallback, IMFClockStateSink, "8C7B80BF-EE42-4B59-B1DF-55668E1BDCA8", OnSetPresentationClock, OnProcessSample, OnShutdown)
 
 // evr.h
@@ -509,6 +528,33 @@ struct IMFSourceReaderCallback : IUnknown {
     virtual HRESULT OnFlush(DWORD stream) = 0;
     virtual HRESULT OnEvent(DWORD stream, IMFMediaEvent *event) = 0;
 };
+struct SinkWriterStatistics {
+    DWORD size;
+    int64_t last_received, last_encoded, last_processed, last_tick, last_request;
+    uint64_t received, encoded, processed, ticks;
+    DWORD queued;
+    uint64_t bytes;
+    DWORD requests, rate_received, rate_encoded, rate_processed;
+};
+static_assert(sizeof(SinkWriterStatistics) == 112);
+MBI_FORWARD(IMFSinkWriter) MBI_FORWARD(IMFSinkWriterCallback)
+struct IMFSinkWriter : IUnknown {
+    virtual HRESULT AddStream(IMFMediaType *type, DWORD *index) = 0;
+    virtual HRESULT SetInputMediaType(DWORD stream, IMFMediaType *type, IMFAttributes *encoding) = 0;
+    virtual HRESULT BeginWriting() = 0;
+    virtual HRESULT WriteSample(DWORD stream, IMFSample *sample) = 0;
+    virtual HRESULT SendStreamTick(DWORD stream, int64_t time) = 0;
+    virtual HRESULT PlaceMarker(DWORD stream, void *context) = 0;
+    virtual HRESULT NotifyEndOfSegment(DWORD stream) = 0;
+    virtual HRESULT Flush(DWORD stream) = 0;
+    virtual HRESULT Finalize() = 0;
+    virtual HRESULT GetServiceForStream(DWORD stream, const GUID &service, const GUID &iid, mbi::any out) = 0;
+    virtual HRESULT GetStatistics(DWORD stream, SinkWriterStatistics *out) = 0;
+};
+struct IMFSinkWriterCallback : IUnknown {
+    virtual HRESULT OnFinalize(HRESULT status) = 0;
+    virtual HRESULT OnMarker(DWORD stream, void *context) = 0;
+};
 struct IMFReadWriteClassFactory : IUnknown {
     virtual HRESULT CreateInstanceFromURL(const GUID &id, mbi::wide url, IMFAttributes *attributes, const GUID &iid, mbi::any out) = 0;
     virtual HRESULT CreateInstanceFromObject(const GUID &id, IUnknown *object, IMFAttributes *attributes, const GUID &iid, mbi::any out) = 0;
@@ -516,6 +562,8 @@ struct IMFReadWriteClassFactory : IUnknown {
 MBI_INTERFACE(IMFSourceReader, IUnknown, "70AE66F2-C809-4E4F-8915-BDCB406B7993", GetStreamSelection, SetStreamSelection, GetNativeMediaType, GetCurrentMediaType, SetCurrentMediaType, SetCurrentPosition, ReadSample, Flush, GetServiceForStream, GetPresentationAttribute)
 MBI_INTERFACE(IMFSourceReaderEx, IMFSourceReader, "7B981CF0-560E-4116-9875-B099895F23D7", SetNativeMediaType, AddTransformForStream, RemoveAllTransformsForStream, GetTransformForStream)
 MBI_INTERFACE(IMFSourceReaderCallback, IUnknown, "DEEC8D99-FA1D-4D82-84C2-2C8969944867", OnReadSample, OnFlush, OnEvent)
+MBI_INTERFACE(IMFSinkWriter, IUnknown, "3137F1CD-FE5E-4805-A5D8-FB477448CB3D", AddStream, SetInputMediaType, BeginWriting, WriteSample, SendStreamTick, PlaceMarker, NotifyEndOfSegment, Flush, Finalize, GetServiceForStream, GetStatistics)
+MBI_INTERFACE(IMFSinkWriterCallback, IUnknown, "666F76DE-33D2-41B9-A458-29ED0A972C58", OnFinalize, OnMarker)
 MBI_INTERFACE(IMFReadWriteClassFactory, IUnknown, "E7FE2E12-661C-40DA-92F9-4F002AB67627", CreateInstanceFromURL, CreateInstanceFromObject)
 
 // wmcodecdsp.h

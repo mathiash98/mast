@@ -521,6 +521,20 @@ Ref<IMFMediaBuffer> picture_buffer(const media::Picture &p, uint8_t *&data, cons
     return Ref<IMFMediaBuffer>(shown(static_cast<IMFMediaBuffer *>(b)));
 }
 constexpr GUID ID3D11Texture2D_ = mbi::guid_of("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
+HRESULT surface_buffer(const std::shared_ptr<Gpu> &gpu, const media::Picture &p, const Surface &how, Ref<IMFMediaBuffer> &out) {
+    // A staging texture is bound to nothing, and one for the processor can be reached by it: ID3D11Device::CreateTexture2D's rules.
+    const UINT cpu = how.usage == 3 ? 0x30000 : how.usage == 2 ? 0x10000 : 0;
+    TextureDesc d = { static_cast<UINT>(p.width), static_cast<UINT>(p.height), 1, 1, dxgi_format(p.format), 1, 0, how.usage, how.usage == 3 ? 0 : how.bind, cpu, how.mutex ? 0x100u : how.shared ? 2u : 0u };
+    if (!d.format) return MF_E_INVALIDMEDIATYPE;
+    void *made = nullptr;
+    HRESULT r = method<HRESULT>(gpu->device.get(), 5, &d, static_cast<const void *>(nullptr), &made);
+    if (failed(r) || !made) { say(MBI_LOG_WARNING, "no texture of format %u for a sample, binding %X, usage %u: %08X", d.format, d.bind, d.usage, static_cast<unsigned>(r)); return failed(r) ? r : E_FAIL; }
+    Ref<IUnknown> texture(static_cast<IUnknown *>(made));
+    IMFMediaBuffer *b = nullptr;
+    r = mfplat("MFCreateDXGISurfaceBuffer", "iq{by:IUnknown}Ii{out:IMFMediaBuffer}", &ID3D11Texture2D_, texture.get(), 0, 0, &b);
+    out = Ref<IMFMediaBuffer>(b);
+    return failed(r) ? r : b ? S_OK : E_FAIL;
+}
 HRESULT draw_into(IUnknown *to, const media::Frame &f, const NormalizedRect *from, const RECT *where, const DWORD *border) {
     void *p = nullptr;
     if (failed(to->QueryInterface(ID3D11Texture2D_, { &p })) || !p) return E_NOINTERFACE;
