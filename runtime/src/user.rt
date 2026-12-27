@@ -256,7 +256,8 @@ pub fn kinds<S: Sys>(s: &S) -> u64 {
         m = peek(m + M_NEXT);
     }
     if peek(q + Q_QUIT) != 0 { f |= 0x108; }
-    if peek(q + Q_SENT) != 0 || crate::winevents::waiting(s) { f |= 0x40; }
+    // A new size, activation and the like come from AppKit without a message, and are told as the thread looks for one.
+    if peek(q + Q_SENT) != 0 || crate::winevents::waiting(s) || crate::window::any_pending(s) { f |= 0x40; }
     if crate::paint::needs_paint(s, 0) != 0 { f |= 0x20; }
     if crate::timers::any_due(s) { f |= 0x10; }
     f
@@ -296,6 +297,8 @@ fn message_wait<S: Sys>(s: &S, q: u64, list: u64, count: u64, time: u64, mask: u
     let start = s.ticks();
     loop {
         crate::window::serve_sent(s, q)?;
+        // Who waits for some kinds only, without those that are sent, isn't woken for what AppKit changed: it is told here.
+        if mask != 0 && mask & 0x40 == 0 { crate::window::pending(s)?; }
         if !all && count != 0 {
             // The objects come before messages.
             let r = crate::sync::wait(s, list, count, false, 0, alertable)?;

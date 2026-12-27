@@ -2910,27 +2910,33 @@ pub fn set_active<S: Sys>(s: &S, w: u64) -> Answer {
     s.set_p(ACTIVE, w);
     crate::foreign::active(s, if w != 0 { w } else { old }, w != 0);
     crate::bridge::windows_changed(s);
-    if old != 0 && record(s, handle(old)) != 0 {
-        let _ = send(s, old, WM_NCACTIVATE, 0, handle(w))?;
-        let _ = send(s, old, WM_ACTIVATE, 0, handle(w))?;
+    // Each procedure that is called may destroy either window, as menus and tips that programs make themselves do.
+    let (h, was) = (handle(w), handle(old));
+    let there = |h: u64, w: u64| -> bool { h != 0 && record(s, h) == w };
+    if there(was, old) {
+        let _ = send(s, old, WM_NCACTIVATE, 0, h)?;
+        if there(was, old) { let _ = send(s, old, WM_ACTIVATE, 0, h)?; }
         let f = s.p(FOCUS);
-        if f != 0 && top_of(s, f) == old { blur(s, f)?; }
+        if there(was, old) && f != 0 && top_of(s, f) == old { blur(s, f)?; }
     }
-    if w == 0 { return Ok(handle(old)); }
+    if !there(h, w) { return Ok(was); }
     let sc = screen(s);
     if peek(sc + S_ACTIVE_APP) == 0 {
         poke(sc + S_ACTIVE_APP, 1);
         let _ = send(s, w, WM_ACTIVATEAPP, 1, 0)?;
+        if !there(h, w) { return Ok(was); }
     }
-    let _ = send(s, w, WM_NCACTIVATE, 1, handle(old))?;
+    let _ = send(s, w, WM_NCACTIVATE, 1, was)?;
+    if !there(h, w) { return Ok(was); }
     let minimized = if peek(w + W_STYLE) & WS_MINIMIZE != 0 { 1u64 << 16 } else { 0 };
-    let _ = send(s, w, WM_ACTIVATE, 1 | minimized, handle(old))?;
-    if minimized == 0 && s.p(ACTIVE) == w && record(s, handle(w)) == w { focus_inside(s, w)?; }
+    let _ = send(s, w, WM_ACTIVATE, 1 | minimized, was)?;
+    if minimized == 0 && s.p(ACTIVE) == w && there(h, w) { focus_inside(s, w)?; }
+    if !there(h, w) { return Ok(was); }
     let slot = peek(w + W_SLOT);
     if slot != 0 { s.ui(UI_ACTIVATE, slot, 0, 0, 0, 0, 0); }
     shell_hook(s, w, 4)?;
-    crate::winevents::tell(s, crate::winevents::FOREGROUND, handle(w), 0, 0)?;
-    Ok(handle(old))
+    crate::winevents::tell(s, crate::winevents::FOREGROUND, h, 0, 0)?;
+    Ok(was)
 }
 pub fn SetActiveWindow<S: Sys>(s: &S, h: u64) -> Answer {
     let w = record(s, h);
@@ -3072,11 +3078,28 @@ pub fn present_now_and_then<S: Sys>(s: &S) {
     if s.ticks() - peek(screen(s) + S_LAST_PRESENT) > 160000 { present(s); }
 }
 
-/// AppKit's changes to this thread's top-level windows: moves, sizes, activation, minimizing.
-fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
-    let mut t = peek(desktop(s) + W_CHILD);
-    while t != 0 {
-        let next_window = peek(t + W_NEXT);
+/// Whether AppKit has changed any of this thread's top-level windows and the program hasn't heard of it.
+pub fn any_pending<S: Sys>(s: &S) -> bool {
+    if s.p(SCREEN) == 0 { return false; }
+    let mut t = peek(peek(s.p(SCREEN) + S_DESKTOP) + W_CHILD);
+    while t != 0 { if peek(t + W_FLAGS) & F_PENDING != 0 && peek(t + W_THREAD) == s.thread() { return true; } t = peek(t + W_NEXT); }
+    false
+}
+/// AppKit's changes to this thread's top-level windows: moves, sizes, activation, minimizing. The program hears of each, and may
+/// destroy any window then.
+pub fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
+    if !any_pending(s) { return Ok(()); }
+    let list = top_levels(s);
+    let mut n = 0u64;
+    while peek(list + 8 * n) != 0 { poke(list + 8 * n, handle(peek(list + 8 * n))); n += 1; }
+    let (mut i, mut r) = (0u64, Ok(()));
+    while i < n && r.is_ok() { r = pending_of(s, peek(list + 8 * i)); i += 1; }
+    give_back(list);
+    r
+}
+fn pending_of<S: Sys>(s: &S, h: u64) -> Result<(), Fault> {
+        let t = record(s, h);
+        if t == 0 { return Ok(()); }
         let f = peek(t + W_FLAGS);
         if f & F_PENDING != 0 && peek(t + W_THREAD) == s.thread() {
             poke(t + W_FLAGS, f & !F_PENDING);
@@ -3086,46 +3109,53 @@ fn pending<S: Sys>(s: &S) -> Result<(), Fault> {
                 let (x, y, ww, wh) = (peek(t + W_HOST_X) as i64, peek(t + W_HOST_Y) as i64 - ti, peek(t + W_HOST_W) as i64, peek(t + W_HOST_H) as i64 + ti);
                 let flags = SWP_NOZORDER | SWP_NOACTIVATE | if f & F_SIZE == 0 { SWP_NOSIZE } else { 0 } | if f & F_MOVE == 0 { SWP_NOMOVE } else { 0 };
                 set_pos(s, t, 0, x, y, ww, wh, flags, true)?;
-                if f & F_SIZE != 0 { crate::paint::update_now(s, t)?; }
+                if record(s, h) == 0 { return Ok(()); }
+                if f & F_SIZE != 0 { crate::paint::update_now(s, t)?; if record(s, h) == 0 { return Ok(()); } }
             }
             if f & F_MINIMIZE != 0 {
                 poke(t + W_STYLE, peek(t + W_STYLE) | WS_MINIMIZE);
                 poke(t + W_FLAGS, peek(t + W_FLAGS) | F_MINIMIZED);
                 crate::foreign::publish(s, t);
-                if f & F_MINIMIZED == 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_START, handle(t), 0, 0)?; }
+                if f & F_MINIMIZED == 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_START, h, 0, 0)?; }
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_SIZE, 1, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
             }
             if f & F_RESTORE != 0 {
                 poke(t + W_STYLE, peek(t + W_STYLE) & !WS_MINIMIZE);
                 poke(t + W_FLAGS, peek(t + W_FLAGS) & !F_MINIMIZED);
                 crate::foreign::publish(s, t);
-                if f & F_MINIMIZED != 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_END, handle(t), 0, 0)?; }
+                if f & F_MINIMIZED != 0 { crate::winevents::tell(s, crate::winevents::MINIMIZE_END, h, 0, 0)?; }
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_SIZE, 0, client_size_lparam(t))?;
+                if record(s, h) == 0 { return Ok(()); }
                 crate::paint::invalidate_all(s, t, true);
             }
-            if f & F_ACTIVATE != 0 && record(s, handle(t)) != 0 {
+            if f & F_ACTIVATE != 0 {
                 set_active(s, t)?;
+                if record(s, h) == 0 { return Ok(()); }
             }
             if f & F_DEACTIVATE != 0 && s.p(ACTIVE) == t {
                 crate::icons::unclip(s);
                 // Another of this process's windows may be the one that became active.
                 let _ = send(s, t, WM_NCACTIVATE, 0, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
                 let _ = send(s, t, WM_ACTIVATE, 0, 0)?;
+                if record(s, h) == 0 { return Ok(()); }
                 let fo = s.p(FOCUS);
                 if fo != 0 && top_of(s, fo) == t { blur(s, fo)?; }
-                s.set_p(ACTIVE, 0);
+                if s.p(ACTIVE) == t { s.set_p(ACTIVE, 0); }
+                if record(s, h) == 0 { return Ok(()); }
                 crate::foreign::active(s, t, false);
                 if s.p(CAPTURE) != 0 { let c = s.p(CAPTURE); s.set_p(CAPTURE, 0); let _ = send(s, c, WM_CAPTURECHANGED, 0, 0)?; }
             }
             let sc = screen(s);
-            if f & F_BEHIND != 0 && peek(sc + S_ACTIVE_APP) != 0 && record(s, handle(t)) == t {
+            if f & F_BEHIND != 0 && peek(sc + S_ACTIVE_APP) != 0 && record(s, h) == t {
                 poke(sc + S_ACTIVE_APP, 0);
                 let _ = send(s, t, WM_ACTIVATEAPP, 0, 0)?;
             }
         }
-        t = next_window;
-    }
-    Ok(())
+        Ok(())
 }
 
 /// Makes Windows' message of raw input in place: the mouse's to the window under it or with the capture, in its
@@ -3223,7 +3253,7 @@ pub fn GetInputState<S: Sys>(s: &S) -> Answer { Ok(if crate::user::kinds(s) & 5 
 pub fn WaitMessage<S: Sys>(s: &S) -> Answer {
     let q = queue_of(s.thread());
     serve_sent(s, q)?;
-    if peek(q + crate::user::Q_HEAD) != 0 || crate::paint::needs_paint(s, 0) != 0 { return Ok(1); }
+    if crate::user::kinds(s) != 0 { return Ok(1); }
     present(s);
     let e = peek(q + crate::user::Q_EVENT);
     poke(e + crate::object::SIGNAL, 0);
