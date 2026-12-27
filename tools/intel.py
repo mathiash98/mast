@@ -46,6 +46,10 @@ CHANGES = [
     ('runtime/src/vm.rt', '(0x8000000000, 0x10000000000)', '(0x7000000000, 0x10000000000)'),
     # A call that is made again: at the stub's own instruction, or at one like it, see mast_arm_start in host/intel/signals.c.
     ('runtime/src/dispatch.rt', 'else { s.set_t(RIP, s.t(RIP) - 2); }', 'else { s.set_t(RIP, if peek16(s.t(RIP) - 2) == 0x050F { s.t(RIP) - 2 } else { 0x7FFE2000 }); }'),
+    # A callback's end leaves another address in RCX than the one that the call goes on at, and then the way back is IRETQ, see Lgeneral
+    # in host/intel/dispatch.s.
+    ('runtime/src/mac.rt', '        let frame = top.wrapping_sub(8);\n        poke(frame, stub);\n', '        let rcx = self.t(RCX);\n        let frame = top.wrapping_sub(8);\n        poke(frame, stub);\n'),
+    ('runtime/src/mac.rt', '        host::run_guest(self.thread);\n        self.set_t(RIP, rip);\n', '        host::run_guest(self.thread);\n        self.set_t(RCX, rcx);\n        self.set_t(RIP, rip);\n'),
     # What a CONTEXT gives is all of the registers.
     ('runtime/src/exception.rt', '    let flags = peek32(from + C_FLAGS);\n    if flags & 1 != 0 {\n        poke(t + RIP,', '    let flags = peek32(from + C_FLAGS);\n    poke(t + ARM_HOW, 2);\n    if flags & 1 != 0 {\n        poke(t + RIP,'),
     ('runtime/src/exception.rt', '        3 => access(s, s.t(FAULT_AT), s.t(FAULT_KIND)),\n', '        3 => unlike(s, s.t(FAULT_AT), s.t(FAULT_KIND)),\n'),

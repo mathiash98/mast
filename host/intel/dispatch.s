@@ -122,17 +122,35 @@ Lentering:
 .endr
     // Where a call goes on, which SYSCALL leaves in rcx: a jump goes there. Under Rosetta threads wait for each other at IRETQ, which takes
     // 8 ns in one thread and 110 in each of four. A program that steps needs it, as its step begins behind it.
-    mov rax, [rbx + RIP]
-    cmp rax, [rbx + RCX]
-    jne Lgeneral
     test dword ptr [rbx + CPU_FLAGS], 0x100
     jnz Lgeneral
+    mov rax, [rbx + RIP]
+    cmp rax, [rbx + RCX]
+    jne Lelsewhere
     add rsp, 16
     general
     popfq
     mov rsp, [rbx + RSP]
     mov rbx, [rbx + RBX]
     jmp rcx
+// A function of the program's that Mast calls: where it is goes below the stack pointer, where Windows lets nobody keep anything, and
+// into the same page as the return address, which was just written.
+Lelsewhere:
+    mov rcx, [rbx + RSP]
+    test ecx, 0xFFF
+    jz Lgeneral
+    sub rcx, 8
+    cmp rcx, [rbx + THREAD_STACK]
+    jb Lgeneral
+    cmp rcx, [rbx + THREAD_STACK + 8]
+    jae Lgeneral
+    mov [rcx], rax
+    add rsp, 16
+    general
+    popfq
+    mov rsp, [rbx + RSP]
+    mov rbx, [rbx + RBX]
+    jmp qword ptr [rsp - 8]
 Lgeneral:
     general
     mov rbx, [rbx + RBX]
