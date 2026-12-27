@@ -16,7 +16,7 @@ static void test_classes() {
     // It isn't made without an argument, and other classes aren't there.
     P o; CHECK(FAILED(make(L"Windows.Foundation.Uri", o))); CHECK(!o.p);
     IS(factory(L"Windows.Foundation.Nothing", FACTORY, f), REGDB_E_CLASSNOTREG); CHECK(!f.p);
-    IS(factory(L"Windows.UI.ViewManagement.UIViewSettings", FACTORY, f), REGDB_E_CLASSNOTREG);
+    IS(factory(L"Windows.UI.ViewManagement.ApplicationView", FACTORY, f), REGDB_E_CLASSNOTREG);
     IS(factory(L"Windows.System.DispatcherQueueTimer", FACTORY, f), REGDB_E_CLASSNOTREG);
     IS(factory(L"Windows.Foundation.Uri", I_VALUES, f), E_NOINTERFACE);
     // The DLL's own way.
