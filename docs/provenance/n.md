@@ -323,6 +323,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `NtOpenThreadToken` | ntdll.dll, ntdll.dll | implemented | `runtime/src/token.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntopenthreadtoken) | – | Waits | Waits |
 | `NtOpenThreadTokenEx` | ntdll.dll, ntdll.dll | implemented | `runtime/src/token.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntopenthreadtokenex) | – | Waits | Waits |
 | `NtOpenTimer` | ntdll.dll, ntdll.dll | implemented | `runtime/src/timer.rt` | no page of its own | – | Waits | Waits |
+| `NtPowerInformation` | ntdll.dll, ntdll.dll | partial | `runtime/src/nt.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntpoapi/nf-ntpoapi-ntpowerinformation) | – | Waits | Waits |
 | `NtProtectVirtualMemory` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | no page of its own | – | Waits | Waits |
 | `NtPulseEvent` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | no page of its own | – | Waits | Waits |
 | `NtQueryAttributesFile` | ntdll.dll, ntdll.dll | implemented | `runtime/src/nt.rt` | no page of its own | – | Waits | Waits |

@@ -67,6 +67,7 @@ mast_nt_NtEnumerateKey runtime::api::nt_NtEnumerateKey iiiiiii>i
 mast_nt_NtEnumerateValueKey runtime::api::nt_NtEnumerateValueKey iiiiiii>i
 mast_nt_NtQueryKey runtime::api::nt_NtQueryKey iiiiii>i
 mast_nt_NtFlushKey runtime::api::nt_NtFlushKey ii>i
+mast_nt_NtPowerInformation runtime::api::nt_NtPowerInformation iiiiii>i
 mast_nt_NtQueryInformationProcess runtime::api::nt_NtQueryInformationProcess iiiiii>i
 mast_nt_NtQueryInformationThread runtime::api::nt_NtQueryInformationThread iiiiii>i
 mast_nt_NtSetInformationThread runtime::api::nt_NtSetInformationThread iiiii>i
@@ -123,6 +124,8 @@ mast_rtl_RtlGetVersion runtime::api::rtl_RtlGetVersion ii>i
 mast_rtl_RtlVerifyVersionInfo runtime::api::rtl_RtlVerifyVersionInfo iiii>i
 mast_rtl_RtlQueryElevationFlags runtime::api::rtl_RtlQueryElevationFlags ii>i
 mast_rtl_RtlGetDeviceFamilyInfoEnum runtime::api::rtl_RtlGetDeviceFamilyInfoEnum iiii>i
+mast_rtl_RtlConvertDeviceFamilyInfoToString runtime::api::rtl_RtlConvertDeviceFamilyInfoToString iiiii>i
+mast_rtl_RtlDllShutdownInProgress runtime::api::rtl_RtlDllShutdownInProgress i>i
 mast_rtl_RtlGetNtVersionNumbers runtime::api::rtl_RtlGetNtVersionNumbers iiii>i
 mast_rtl_RtlGetLastWin32Error runtime::api::rtl_RtlGetLastWin32Error i>i
 mast_rtl_RtlSetLastWin32Error runtime::api::rtl_RtlSetLastWin32Error ii>i
