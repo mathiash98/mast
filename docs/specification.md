@@ -1147,6 +1147,11 @@ take several with commas between them. A run with `MAST_INPUT_SCRIPT` has the US
 | `msi_ui.rt` | The packages' dialogs, with user32's windows, and the small progress window |
 | `msi_product.rt`, `msi_main.rt` | Installed products, and msiexec itself |
 
+Names in cabinets, archives and packages can't lead out of the folder that they are unpacked to: such a package isn't installed.
+One installation at a time changes a container, by the mutex `Global\_MSIExecute`: another gets 1618, and a process that dies
+gives it back. The folders that a person chose are kept with the product, for its repair and removal. An upgrade that fails leaves
+the old version as it was, where the package removes that one inside of the installation.
+
 `cabinet.dll` has FDI, `rstrtmgr.dll` answers that nothing is in the way, and `icacls.exe` and `taskkill.exe` are there because
 installers start them.
 
@@ -1162,8 +1167,10 @@ Not there or open:
   Only small ones of the tests' own were tried. The installer of Epic Online Services, whose actions are in .NET, ended with
   1603 before there was a CLR, and hasn't been tried again.
 - An MSI package's Win32 assemblies go where their files go, without the policy files of Windows' store.
-- JScript actions, patches (.msp), administrative installs with dialogs, and billboards. A feature tree is a list whose lines
-  switch with a double click. A file that goes on from one cabinet to the next fails in FDI.
+- JScript actions, patches (.msp), transforms (.mst), administrative installs with dialogs, and billboards. A transform that isn't
+  there ends the installation with 1624; one that is there isn't applied, and the log says so. A feature tree is a list whose lines
+  switch with a double click.
+- Nothing restarts Windows: a package that asks for a restart in its middle goes on without one, and msiexec ends with 3010.
 - After the launcher's service restarts it, its main process ended at once in one of about five runs. Why isn't known. It
   worked when started again.
 
