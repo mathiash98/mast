@@ -3529,6 +3529,14 @@ fn within(cpu: Cpu, t: &mut T, insn: &Insn) -> u64 {
     if t.fixed { if target < t.image || target.wrapping_add(INNER_BYTES) > t.image_end { return 0; } }
     // From now on a write there drops something, so what is read now is what counts.
     else if t.inner == 0 && !crate::jit::watch(cpu, target, target.wrapping_add(INNER_BYTES), t.unlocked) { return 0; }
+    // The bytes are kept before any of them is decoded, so that a change after that is seen when the block is done.
+    let mut bytes = [0u64; 4];
+    let mut k = 0u64;
+    while t.inner == 0 && k < INNER_BYTES {
+        let byte = unsafe { core::operations::load(target.wrapping_add(k) as usize as *const u8) } as u64;
+        bytes[(k >> 3) as usize] |= byte << (((k & 7) << 3) as u32);
+        k = k.wrapping_add(1);
+    }
     let mut pc = target;
     let mut n = 0u64;
     let mut pure = 3u64;
@@ -3542,8 +3550,8 @@ fn within(cpu: Cpu, t: &mut T, insn: &Insn) -> u64 {
                 t.inner_end = next.next;
                 let mut k = 0u64;
                 while target.wrapping_add(k) < next.next {
-                    let byte = unsafe { core::operations::load(target.wrapping_add(k) as usize as *const u8) } as u64;
-                    t.inner_bytes[(k >> 3) as usize] |= byte << (((k & 7) << 3) as u32);
+                    let place = ((k & 7) << 3) as u32;
+                    t.inner_bytes[(k >> 3) as usize] |= bytes[(k >> 3) as usize] & (0xFFu64 << place);
                     k = k.wrapping_add(1);
                 }
             }

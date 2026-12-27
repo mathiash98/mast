@@ -103,7 +103,11 @@ pub fn renew(cpu: Cpu, table: u64, at: u64, size: u64) {
 /// x86_plain(state, address, size): what the runtime says after it changed the table of pages.
 pub fn plain(state: u64, address: u64, size: u64) -> u64 {
     let cpu = Cpu { at: state };
-    renew(cpu, plain_table(cpu), address, size);
+    let table = plain_table(cpu);
+    // With the lock no page has CODE set meanwhile, which this would call plain for a moment.
+    crate::host::lock();
+    renew(cpu, table, address, size);
+    crate::host::unlock();
     0
 }
 
