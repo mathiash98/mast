@@ -11,6 +11,7 @@
 #import <IOKit/hid/IOHIDDevice.h>
 #import <Metal/Metal.h>
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -105,6 +106,7 @@ std::mutex lock;
 Pad all[MOST];
 std::map<uint64_t, Listener> listeners;
 uint64_t next_listener = 1;
+std::atomic<bool> begun;         // the program asked for controllers
 dispatch_queue_t queue;         // where the controllers' changes and the motors are handled, in order
 dispatch_source_t poll;
 std::string fake;
@@ -249,6 +251,7 @@ void read_file() {
 void start() {
     static std::once_flag once;
     std::call_once(once, [] {
+        begun = true;
         queue = dispatch_queue_create("mast.pads", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         if (const char *f = getenv("MAST_PADS")) {
             fake = f;
@@ -334,6 +337,7 @@ uint64_t listen(Listener listener) { start(); std::lock_guard g(lock); listeners
 void unlisten(uint64_t number) { std::lock_guard g(lock); listeners.erase(number); }
 bool handles(void *device) { return [GCController supportsHIDDevice:static_cast<IOHIDDeviceRef>(device)]; }
 std::string gpu() { id<MTLDevice> d = MTLCreateSystemDefaultDevice(); return d ? d.name.UTF8String : "Apple GPU"; }
-void leave() { for (uint32_t i = 0; i < MOST; i++) rumble(i, 0, 0); if (queue) dispatch_sync(queue, ^{}); sdl::leave(); }
+// Nothing is to be stopped, and no controller to be looked for, if the program asked for none: its DLLs are there for many that use none.
+void leave() { if (!begun) return; for (uint32_t i = 0; i < MOST; i++) rumble(i, 0, 0); if (queue) dispatch_sync(queue, ^{}); sdl::leave(); }
 
 } // namespace pads
