@@ -38,7 +38,8 @@ fn kinds<S: Sys>(s: &S) -> (u64, u64) {
 /// The caches: level, size, line and whether it is shared by all, for the first-level data and code caches and
 /// the second level, as the fastest kind of processor has them.
 fn caches<S: Sys>(s: &S) -> [(u64, u64, u64); 3] {
-    let line = most(s.fact(b"hw.cachelinesize") & 0xFFFFFFFF, 64);
+    // For a program of x86 what CPUID says, by which such programs lay out what they share between threads.
+    let line = if s.arm() { most(s.fact(b"hw.cachelinesize") & 0xFFFFFFFF, 64) } else { 64 };
     let data = s.fact(b"hw.perflevel0.l1dcachesize") & 0xFFFFFFFF;
     let code = s.fact(b"hw.perflevel0.l1icachesize") & 0xFFFFFFFF;
     let second = s.fact(b"hw.perflevel0.l2cachesize") & 0xFFFFFFFF;

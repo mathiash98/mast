@@ -24,6 +24,7 @@
 #define CPU_X87_CONTROL 0x200
 #define CPU_X87_STATUS 0x208
 #define CPU_X87_TAGS 0x210
+// 0x218 is the translator's own.
 #define CPU_X87 0x220
 #define CPU_SHADOW_EPOCH 0x2C0
 #define CPU_DIRECT 0x2C8

@@ -1960,13 +1960,21 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             true
         }
         ops::RDTSC => {
-            if crate::host::taped() != 0 { return false; }
+            if crate::host::taped() != 0 || (insn.sub == 1 && insn.modrm != 0xF9) { return false; }
             t.put(WAIT);
             t.put(read_counter(T3));
             let ahead = crate::integer::stamp_shift();
             if ahead != 0 { t.put(lsl_imm(true, T3, T3, ahead)); }
+            // At least STAMP_STEP more than the last, see `integer::stamp`, without a flag: the least and what it is less, or 0.
+            t.put(memory(3, LOAD, T1, STATE, crate::state::STAMP));
+            t.put(add_sub_imm(true, false, false, T1, T1, crate::integer::STAMP_STEP, false));
+            t.put(add_sub(true, true, false, T3, T3, T1, LSL, 0));
+            t.put(logic(true, AND, true, T3, T3, T3, ASR, 63));
+            t.put(add_sub(true, false, false, T3, T3, T1, LSL, 0));
+            t.put(memory(3, STORE, T3, STATE, crate::state::STAMP));
             t.put(mov(false, host(0), T3));
             t.put(lsr_imm(true, host(2), T3, 32));
+            if insn.sub == 1 { t.put(movz(false, false, host(1), 0, 0)); }
             true
         }
         ops::LDMXCSR => {

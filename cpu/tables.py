@@ -164,6 +164,7 @@ PLAIN = """
 2 0 - m F1 MOVBE x=1 b=2 size=w
 2 1 - m F1 MOVBE x=1 b=2 size=w
 1 0 2 r 01 XGETBV
+1 0 7 r 01 RDTSC sub=1
 1 0 4 m AE XSAVE size=w
 1 0 5 m AE XRSTOR size=w
 2 1 - - DB AES sub=4
@@ -483,6 +484,8 @@ def operation(text, map, opcode):
             return dict(op="SEG_STORE", size=size, a=RM)
         if name == "movToSeg":
             return dict(op="SEG_LOAD", a=RM)
+        if name in ("pushSeg", "popSeg"):
+            return dict(op="NARROW", sub=NARROW.index("PUSH_SEG" if name == "pushSeg" else "POP_SEG"), size=size, x=SEGMENTS.index(first(r"Seg\.(\w+)\)", text)))
         return dict(op="UNSUPPORTED", sub=2)
     if family == "cache":
         return dict(op="CLFLUSH") if name == "clflush" else dict(op="NOP")

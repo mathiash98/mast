@@ -599,6 +599,17 @@ pub fn stamp_shift() -> u64 {
     while shift < 8 && rate << (shift as u32) <= 2000000000 { shift = shift.wrapping_add(1); }
     shift
 }
+/// The Mac's counter moves every 41 ns, but every rdtsc of a processor of x86 gives another number, and programs divide by what they
+/// count between two. So each is at least this much more than the thread's last one, which is less than an rdtsc takes: the
+/// thread is never ahead of the counter by more than one of its turns. In its place are the same words in `translate`.
+pub const STAMP_STEP: u64 = 16;
+fn stamp(cpu: Cpu) -> u64 {
+    let least = cpu.get(crate::state::STAMP).wrapping_add(STAMP_STEP);
+    let now = crate::host::stamp() << (stamp_shift() as u32);
+    let time = if now.wrapping_sub(least) >> 63 != 0 { least } else { now };
+    cpu.set(crate::state::STAMP, time);
+    time
+}
 /// Eight characters of "Mast processor @ 4.00GHz", with zeros after it, from the one with the number `at`, as two registers.
 fn brand(at: u64) -> (u64, u64) {
     let hundredths = (crate::host::rate() << (stamp_shift() as u32)) / 10000000;
@@ -641,6 +652,9 @@ fn cpuid(cpu: Cpu) {
                 _ => (0, 0, 0, 0),
             }
         }
+        // MONITOR's lines, which those who ask here for the size of a line divide by. 6 and 0xA stay 0: no sensor of heat, and no
+        // counters of events, version 0, which is what a program has to look at before it uses their number.
+        5 => (0x40, 0x40, 0, 0),
         // BMI1, AVX2 and BMI2.
         7 => if part == 0 { (0, 0x128, 0, 0) } else { (0, 0, 0, 0) },
         // The levels that the numbers of processors have: one thread in each core, then the cores of the package, with by how many
@@ -665,8 +679,8 @@ fn cpuid(cpu: Cpu) {
         0x15 => (1, 1u64 << (stamp_shift() as u32), crate::host::rate(), 0),
         0x16 => { let speed = (crate::host::rate() << (stamp_shift() as u32)) / 1000000; (speed, speed, 100, 0) }
         0x80000000 => (0x80000008, 0, 0, 0),
-        // LAHF and LZCNT, and SYSCALL, NX and long mode.
-        0x80000001 => (0, 0, 0x21, if cpu.narrow() { 0x20100000 } else { 0x20100800 }),
+        // LAHF and LZCNT, and SYSCALL, NX, RDTSCP and long mode.
+        0x80000001 => (0, 0, 0x21, if cpu.narrow() { 0x28100000 } else { 0x28100800 }),
         // "Mast processor @ 4.00GHz"
         0x80000002 => { let ((a, b), (c, d)) = (brand(0), brand(8)); (a, b, c, d) }
         0x80000003 => { let (a, b) = brand(16); (a, b, 0, 0) }
@@ -691,10 +705,12 @@ fn selector(cpu: Cpu, number: u64) -> u64 {
 /// The selector of 32-bit code.
 const NARROW_CODE: u64 = 0x23;
 
-/// Loads a segment register. It takes what is there already, and in 32-bit code also 0, but for SS, and the
-/// selector of the code for one of the data, which covers the same memory. The register doesn't change by that.
+/// Loads a segment register. It takes what is there already, and also 0, but for SS, and in 32-bit code the
+/// selector of the code for one of the data, which covers the same memory. The register doesn't change by that. In 64-bit code
+/// DS, ES and FS add nothing to an address, so 0 there changes nothing either (SDM 2, MOV). GS would lose the TEB, and isn't let.
 fn load_selector(cpu: Cpu, number: u64, x: u64) -> Result<(), Stop> {
-    let good = x == selector(cpu, number) || (cpu.narrow() && number != 2 && (x == 0 || (number != 4 && x == NARROW_CODE)));
+    let good = x == selector(cpu, number) || (cpu.narrow() && number != 2 && (x == 0 || (number != 4 && x == NARROW_CODE)))
+        || (!cpu.narrow() && x == 0 && number != 2 && number != 5);
     if good { Ok(()) } else { Err(PROTECTION) }
 }
 
@@ -751,7 +767,7 @@ fn decimal(cpu: Cpu, insn: &Insn) -> Result<(), Stop> {
     Ok(())
 }
 
-/// The instructions that only 32-bit code has, and those that change segments. It gives where the next one is.
+/// The instructions that only 32-bit code has, and those that change segments, of which 64-bit code has `push` and `pop`. It gives where the next one is.
 fn narrow(cpu: Cpu, insn: &Insn) -> Result<u64, Stop> {
     let size = insn.size;
     let width = 1u64 << (size as u32);
@@ -795,9 +811,9 @@ fn narrow(cpu: Cpu, insn: &Insn) -> Result<u64, Stop> {
             if cpu.flags() & OF != 0 { cpu.set(RIP, next); cpu.set(FAULT_AT, 4); return Err(INTERRUPT); }
         }
         ops::PUSH_SEG => {
-            // Of the four bytes a processor writes only the selector's two.
+            // Of four bytes a processor writes only the selector's two, and of eight all.
             let at = cpu.wrap(cpu.reg(RSP).wrapping_sub(width));
-            write(cpu, at, 1, selector(cpu, insn.x))?;
+            write(cpu, at, if size == 3 { 3 } else { 1 }, selector(cpu, insn.x))?;
             cpu.set_reg(RSP, at);
         }
         ops::POP_SEG => {
@@ -980,6 +996,8 @@ pub fn execute(cpu: Cpu, insn: &Insn, paged: bool) -> Result<Option<u64>, Stop> 
             bits_of_vex(cpu, insn)?;
         }
         ops::XGETBV => {
+            // Others have the same opcode: `xsetbv`, which is the kernel's, and those of features that CPUID doesn't tell of.
+            if insn.modrm != 0xD0 { return Err(if insn.modrm == 0xD1 { PRIVILEGED_CODE } else { ILLEGAL }); }
             // XCR0 is the only one.
             if cpu.reg(RCX) & 0xFFFFFFFF != 0 { return Err(PROTECTION); }
             cpu.set_reg(RAX, crate::vector::FEATURES);
@@ -1006,9 +1024,12 @@ pub fn execute(cpu: Cpu, insn: &Insn, paged: bool) -> Result<Option<u64>, Stop> 
         ops::CLFLUSH => { check(cpu, insn.address, 1, READ)?; }
         ops::CPUID => cpuid(cpu),
         ops::RDTSC => {
-            let time = crate::host::stamp() << (stamp_shift() as u32);
+            // rdtscp is F9. It also gives the number of the processor, which GetCurrentProcessorNumber says is 0. F8 is `swapgs`.
+            if insn.sub == 1 && insn.modrm != 0xF9 { return Err(if insn.modrm == 0xF8 { PRIVILEGED_CODE } else { ILLEGAL }); }
+            let time = stamp(cpu);
             cpu.set_reg(RAX, time & 0xFFFFFFFF);
             cpu.set_reg(RDX, time >> 32);
+            if insn.sub == 1 { cpu.set_reg(RCX, 0); }
         }
         ops::XLAT => {
             let x = read(cpu, insn.place(cpu.reg(RBX).wrapping_add(cpu.reg(RAX) & 0xFF)), 0)?;

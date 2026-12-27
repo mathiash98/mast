@@ -65,6 +65,8 @@ pub const X87_CONTROL: u64 = 0x200;
 pub const X87_STATUS: u64 = 0x208;
 /// A bit for each physical register that isn't empty.
 pub const X87_TAGS: u64 = 0x210;
+/// What this thread's `rdtsc` gave last, see `integer::STAMP_STEP`.
+pub const STAMP: u64 = 0x218;
 /// The eight physical registers of x87, each 16 bytes.
 pub const X87: u64 = 0x220;
 /// Where the last instruction of x87 was, its operand in memory, and its opcode.
