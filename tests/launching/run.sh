@@ -93,6 +93,24 @@ heard installed "^addon 3010 "; heard installed "^ended 0 "; runs installed 2
 touch -t 202601010103 "$own"; MAST_ADDON_ANSWER=install opens "$own"; heard "there already" "^ended 0 "; runs "there already" 2
 [ ! -e "$MAST_CONTAINERS/shared/Windows/System32/OpenAL32.dll" ] || fail "an installer that nobody signed got to every program"
 
+# Its app in the Trash: what it saved stays unless the person says so, then it can be put back, and not while a program uses it.
+id=$("$mast" inspect "$own" | awk '/^container/ {print $2}'); place=$MAST_CONTAINERS/$id; echo mine > "$place/saved.txt"
+mkdir -p "$MAST_TRASH/Folder.app/Contents"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.folder</string><key>CFBundleName</key><string>Folder</string><key>MastKind</key><string>own</string><key>MastProgram</key><string>%s</string><key>MastContainer</key><string>%s</string></dict></plist>\n' "$own" "$id" > "$MAST_TRASH/Folder.app/Contents/Info.plist"
+cp "$place/.mast.bundles" "$out/list" 2> /dev/null || : > "$out/list"
+printf 'app\t%s\ttest.other\t1\town\n' "$MAST_TRASH/Folder.app" > "$place/.mast.bundles"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard "another app is there" "^kept 1 $id"; [ -e "$place/saved.txt" ] || fail "another app's files went"
+grep "^gone" "$out/list" > "$place/.mast.bundles"
+perl -e 'use Fcntl ":flock"; open F, "<", shift or die; flock F, LOCK_SH; sleep 60' "$place/.mast.registry" & holder=$!
+sleep 1; MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard "a container in use" "^kept 2 $id"; [ -e "$place/saved.txt" ] || fail "a container in use went"
+kill $holder; wait $holder 2> /dev/null
+cp -R "$place" "$out/kept-container"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard trashed "^trashed 0 $id"; [ -e "$MAST_TRASH/$id/saved.txt" ] && [ ! -e "$place" ] || fail "not in the Trash"
+rm -r "$MAST_TRASH/$id"; mv "$out/kept-container" "$place"
+MAST_TRASH_ANSWER=keep opens "$out/setup.exe"; heard kept "^kept 0 $id"; [ -e "$place/saved.txt" ] || fail "kept, but gone"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; ! grep -q "$id" "$MAST_APP_LOG" || fail "asked about the Trash twice"
+rm -r "$MAST_TRASH/Folder.app"
+
 # The app starts it.
 rm -f "$game.log" "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Test Game.app/Contents/MacOS/mast-stub"
 [ "$(tr -d '\r' < "$game.log")" = "[]" ] || fail "the app didn't start the program: $(cat "$MAST_APP_LOG")"

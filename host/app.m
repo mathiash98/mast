@@ -16,7 +16,7 @@
 // see host/addons.m. If a program still can't start, an alert says what is missing: it never just doesn't open. Programs that this one's
 // program starts tell so too, by the file that MAST_CANNOT_START names. What a launcher installed is left to the launcher.
 //
-// Both ask once, for an app of ~/Applications/Mast that is now in the Trash, whether to delete its container too.
+// Both ask once, for an app of ~/Applications/Mast that is now in the Trash, whether its container goes there too.
 //
 // MAST_APP_LOG, for tests, names a file that gets a line for each program started, each that ended and each
 // failure, and turns the alerts off; MAST_TRASH_ANSWER answers the question about the Trash, and MAST_OPEN_ANSWER the one about a
@@ -25,6 +25,9 @@
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/sysctl.h>
 #include <sys/xattr.h>
 #include <mast.h>
@@ -35,7 +38,6 @@ static struct {
     void (*release)(mast_process *);
     const char *(*strerror)(mast_status);
     mast_status (*container_open)(const char *, mast_container **);
-    mast_status (*container_delete)(mast_container *);
     void (*container_free)(mast_container *);
     mast_status (*container_grant)(mast_container *, const char *, mast_access, char *, size_t);
     const char *(*container_path)(mast_container *);
@@ -77,7 +79,6 @@ static BOOL load_framework(void) {
     mast.release = dlsym(h, "mast_release");
     mast.strerror = dlsym(h, "mast_strerror");
     mast.container_open = dlsym(h, "mast_container_open");
-    mast.container_delete = dlsym(h, "mast_container_delete");
     mast.container_free = dlsym(h, "mast_container_free");
     mast.container_grant = dlsym(h, "mast_container_grant");
     mast.container_path = dlsym(h, "mast_container_path");
@@ -92,7 +93,7 @@ static BOOL load_framework(void) {
     mast.lacks_answer = dlsym(h, "mast_lacks_answer");
     mast.lack_install = dlsym(h, "mast_lack_install");
     if (!mast.lacks_free || !mast.lacks_answer || !mast.lack_install) mast.lacks = NULL;
-    return mast.launch && mast.wait_async && mast.release && mast.strerror && mast.container_open && mast.container_delete
+    return mast.launch && mast.wait_async && mast.release && mast.strerror && mast.container_open
         && mast.container_free && mast.container_grant && mast.container_path && mast.container_for && mast.signer && mast.is_addon && mast.app_add && mast.apps_update;
 }
 
@@ -610,6 +611,27 @@ static NSString *joined(NSArray<NSString *> *words) {
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible { [self choose]; return NO; }
 #endif
 
+// Adds a line to a container's list of apps, as host/bundles.m does under the same lock: a program that ends there may write it now.
+static void add_to_list(NSString *place, NSString *line) {
+    int lock = open([[place stringByAppendingPathComponent:@".mast.bundles.lock"] fileSystemRepresentation], O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock >= 0) flock(lock, LOCK_EX);
+    int f = open([[place stringByAppendingPathComponent:@".mast.bundles"] fileSystemRepresentation], O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    const char *text = [[line stringByAppendingString:@"\n"] UTF8String];
+    if (f >= 0) { if (write(f, text, strlen(text)) < 0) note("noask", [place fileSystemRepresentation], errno); close(f); }
+    if (lock >= 0) close(lock);
+}
+
+// A container into the Trash, from where it can be put back, unless a program runs in it. Each has its registry's file locked.
+static BOOL into_trash(NSString *place, NSString *trash) {
+    int f = open([[place stringByAppendingPathComponent:@".mast.registry"] fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
+    if (f >= 0 && flock(f, LOCK_EX | LOCK_NB) != 0) { close(f); return NO; }
+    NSFileManager *files = [NSFileManager defaultManager];
+    BOOL gone = getenv("MAST_TRASH") ? [files moveItemAtPath:place toPath:[trash stringByAppendingPathComponent:[place lastPathComponent]] error:nil]
+        : [files trashItemAtURL:[NSURL fileURLWithPath:place] resultingItemURL:nil error:nil];
+    if (f >= 0) close(f);
+    return gone;
+}
+
 // Apps of ~/Applications/Mast in the Trash: asked once each whether their container goes too, unless another of
 // the container's apps is still in place.
 - (void)askAboutTrash {
@@ -625,30 +647,26 @@ static NSString *joined(NSArray<NSString *> *words) {
         if (!id || !info[@"MastProgram"] || [info[@"MastKind"] isEqual:@"game"]) continue;
         mast_container *c = NULL;
         if (mast.container_open([id UTF8String], &c) != MAST_OK) continue;
-        NSString *manifest = [[NSString stringWithUTF8String:mast.container_path(c)] stringByAppendingPathComponent:@".mast.bundles"];
+        NSString *place = [NSString stringWithUTF8String:mast.container_path(c)], *manifest = [place stringByAppendingPathComponent:@".mast.bundles"];
         NSString *list = [NSString stringWithContentsOfFile:manifest encoding:NSUTF8StringEncoding error:nil] ?: @"";
         NSString *mark = [NSString stringWithFormat:@"asked\t%@", info[@"CFBundleIdentifier"]];
         if ([list containsString:mark]) { mast.container_free(c); continue; }
         BOOL others = NO;
         for (NSString *line in [list componentsSeparatedByString:@"\n"])
             if ([line hasPrefix:@"app\t"] && [files fileExistsAtPath:[line componentsSeparatedByString:@"\t"][1]]) others = YES;
-        [[NSString stringWithFormat:@"%@%@\n", list, mark] writeToFile:manifest atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        // Not written down yet: once the other apps are in the Trash too, it is time to ask.
         if (others) { note("kept", [id UTF8String], 1); mast.container_free(c); continue; }
-        NSInteger answer = NSAlertSecondButtonReturn;
+        // Return and Escape keep it: saved games may be nowhere else.
         const char *given = getenv("MAST_TRASH_ANSWER");
-        if (given) answer = !strcmp(given, "delete") ? NSAlertFirstButtonReturn : NSAlertSecondButtonReturn;
-        else {
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:[NSString stringWithFormat:@"Delete the files of “%@” too?", info[@"CFBundleName"]]];
-            [alert setInformativeText:@"Its app is in the Trash. Its Windows files and settings, and documents saved inside them, are still on this Mac. Deleting them can't be undone."];
-            [alert addButtonWithTitle:@"Delete"];
-            [alert addButtonWithTitle:@"Keep"];
-            [NSApp activateIgnoringOtherApps:YES];
-            answer = [alert runModal];
-            [alert release];
-        }
-        if (answer == NSAlertFirstButtonReturn) note(mast.container_delete(c) == MAST_OK ? "deleted" : "kept", [id UTF8String], 0);
-        else note("kept", [id UTF8String], 0);
+        BOOL remove = NO;
+        if (given) remove = !strcmp(given, "trash");
+        else if (!quiet()) remove = [self ask:[NSString stringWithFormat:@"Move the saved games and files of “%@” to the Trash too?", info[@"CFBundleName"]]
+            text:@"Its app is in the Trash. What it saved and installed is still in its container on this Mac, also what other programs left in there. If you may play it again, keep them. You can put them back until you empty the Trash."
+            buttons:@[@"Keep", @"Move to Trash"]] == 1;
+        if (!remove) { add_to_list(place, mark); note("kept", [id UTF8String], 0); }
+        // One that is in use is asked about again the next time.
+        else if (into_trash(place, trash)) note("trashed", [id UTF8String], 0);
+        else { note("kept", [id UTF8String], 2); if (!quiet()) [self ask:@"The files are still there" text:@"A program in the container is running, or the Mac didn't let Mast move it. Quit the program, then open Mast again." buttons:@[@"Close"]]; }
         mast.container_free(c);
     }
 }
