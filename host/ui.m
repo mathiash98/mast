@@ -2537,9 +2537,12 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         }
         __block int begun = 0;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        uint64_t id = slots[i].id;
         on_main(^{
-            NSView *v = slots[i].view;
-            NSEvent *press = slots[i].last_press;
+            // Without the lock, below, the window may have gone meanwhile.
+            BOOL there = slots[i].used && slots[i].id == id;
+            NSView *v = there ? slots[i].view : nil;
+            NSEvent *press = there ? slots[i].last_press : nil;
             if (v && press && [NSEvent pressedMouseButtons]) {
                 NSMutableArray *items = [NSMutableArray array];
                 NSPoint at = [v convertPoint:[press locationInWindow] fromView:nil];
@@ -2570,7 +2573,11 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
             }
             dispatch_semaphore_signal(done);
         });
+        // The main thread takes the runtime's lock for each event, and the mouse is moving: with the lock held here it would wait for that and
+        // never get to the block. The runtime keeps the payload until this returns.
+        mast_runtime_unlock();
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        mast_runtime_lock();
         dispatch_release(done);
         return begun;
     }
