@@ -197,6 +197,16 @@ static void devices() {
     drop(all);
     all = ask(L"SELECT * FROM Win32_DiskDrive");
     if (number(all.size(), 1, "one disk")) { check(!get(all[0], L"Model").empty() && get(all[0], L"Model") != L"(null)", "Model"); check(_wcstoui64(get(all[0], L"Size").c_str(), nullptr, 10) > 1000000000, "the disk's size"); }
+    // Its partition and its medium, which Steam asks for with it.
+    auto parts = ask(L"SELECT * FROM Win32_DiskPartition"), media = ask(L"SELECT * FROM Win32_PhysicalMedia");
+    if (all.size() == 1 && number(parts.size(), 1, "one partition") && number(media.size(), 1, "one medium")) {
+        auto big = [](IWbemClassObject *o, const wchar_t *name) { return _wcstoui64(get(o, name).c_str(), nullptr, 10); };
+        same_text(parts[0], L"DeviceID", L"Disk #0, Partition #0"); same_text(parts[0], L"DiskIndex", get(all[0], L"Index"));
+        check(big(parts[0], L"Size") && big(parts[0], L"Size") + big(parts[0], L"StartingOffset") <= big(all[0], L"Size"), "the partition is on the disk");
+        check(big(parts[0], L"NumberOfBlocks") * big(parts[0], L"BlockSize") <= big(parts[0], L"Size"), "its blocks");
+        same_text(media[0], L"Tag", get(all[0], L"DeviceID")); same_text(media[0], L"SerialNumber", get(all[0], L"SerialNumber"));
+    }
+    drop(parts); drop(media);
     drop(all);
     // The adapters as GetAdaptersAddresses has them.
     std::vector<BYTE> room(65536);
