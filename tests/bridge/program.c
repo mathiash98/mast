@@ -45,6 +45,8 @@ IMPORT int32_t MakeThing(int32_t, const GUID *, void **);
 IMPORT Thing *GiveThing(int32_t);
 IMPORT int32_t UseFolded(Guest *, Guest *);
 IMPORT int32_t MakeNewer(int32_t, Thing **);
+IMPORT int32_t MakePatched(int32_t, Thing **);
+IMPORT void Patch(void);
 IMPORT double CallTyped(Typed, int32_t);
 IMPORT int64_t CallPlain(Plain, void *, int64_t);
 IMPORT int64_t CallOnThread(Plain, void *);
@@ -170,6 +172,12 @@ int main(void) {
     // A newer interface's method on an object that came as the older one, without asking: on Windows both are one object.
     t = 0;
     CHECK(MakeNewer(6, &t) == 0 && t && ((int32_t (**)(Thing *, int32_t))t->v)[8](t, 7) == 42 && t->v->Release(t) == 0);
+    // The bridge writes other functions into a table that the program knows: they are called from then on.
+    Thing *old = 0, *fresh = 0, *copy = 0;
+    CHECK(MakePatched(7, &old) == 0 && old->v->Get(old) == 7);
+    Patch();
+    CHECK(MakePatched(8, &fresh) == 0 && fresh->v->Get(fresh) == -8 && old->v->Get(old) == -7);
+    CHECK(old->v->Clone(old, &copy) == 0 && copy->v->Get(copy) == 1007 && copy->v->Release(copy) == 0 && old->v->Release(old) == 0 && fresh->v->Release(fresh) == 0);
     t = GiveThing(5);
     CHECK(t && t->v->Get(t) == 5 && t->v->Release(t) == 0);
 
