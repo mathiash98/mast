@@ -33,6 +33,16 @@ int64_t mast_confine(const char *container, const char *resources, const char *p
 }
 NO(mast_offline)
 int64_t mast_interfaces(struct ifaddrs **list) { return getifaddrs(list); }
+// Whoever starts a program names its container, so its folder says nothing: each is by itself.
+int64_t mast_is_loose(const char *program) { return 1; }
+NO(mast_game_folder)
+
+// host/addons.m, for packages that a program lacks, and host/sockets.c's settings of the network.
+NO(mast_dll_at) NO(mast_lacks_say)
+uint64_t mast_network(void *to, uint64_t most, char *domain, uint64_t room) {
+    if (room) memset(domain, 0, room);
+    return 0;
+}
 
 // host/ui.m has these for MAST_TRACE_LATER, and host/bridge.c has the text.
 volatile int mast_trace_waits;
@@ -43,7 +53,7 @@ uint64_t mast_ios_low;
 
 // There is no screen of the Mac's kind, and none of its lists of certificates.
 NO(CGMainDisplayID) NO(CGDisplayPixelsWide) NO(CGDisplayPixelsHigh)
-FAILS(SecTrustCopyAnchorCertificates) FAILS(SecTrustSettingsCopyCertificates)
+FAILS(mast_trusted)
 
 // The Mac's kernel gives a thread x86's memory ordering, and iOS doesn't: see ios/jit.c.
 kern_return_t thread_set_x86_64_compat(uint32_t on) { return KERN_SUCCESS; }
