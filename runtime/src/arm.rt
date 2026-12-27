@@ -150,8 +150,25 @@ pub fn capture_at(t: u64, to: u64) {
     poke32(to + C_FPSR, peek(t + A_FPSR));
     fill(to + 0x318, 0, 0x78);
 }
+/// A thread that stopped before the first instruction of a function that Mast calls: its registers are where x64's would be, and go
+/// to where the program's own are. It goes on with those.
+fn at_first(t: u64) {
+    if peek(t + ARM_HOW) != BEGINS { return; }
+    let rsp = peek(t + RSP);
+    poke(t + A_X, peek(t + RCX));
+    poke(t + A_X + 8, peek(t + RDX));
+    poke(t + A_X + 16, peek(t + R8));
+    poke(t + A_X + 24, peek(t + R9));
+    copy(t + A_X + 32, rsp + 40, 32);
+    poke(t + A_X + 8 * 30, peek(rsp));
+    copy(t + A_V, t + VECTORS, 64);
+    poke(t + A_SP, rsp + BELOW);
+    poke(t + A_PC, peek(t + RIP));
+    poke(t + ARM_HOW, WHOLE);
+}
 /// The same of another thread. One that waits in a call is about to return from it.
 pub fn capture_other(t: u64, to: u64) {
+    at_first(t);
     capture_at(t, to);
     if peek(t + ARM_HOW) == CALLED { returned(to); }
     if peek(t + ARM_HOW) != WHOLE { poke(to + C_X, peek(t + RAX)); }
@@ -178,6 +195,7 @@ pub fn restore_at(t: u64, from: u64) {
 }
 /// The same for another thread. What the call that it waits in gives is still to come.
 pub fn restore_other(t: u64, from: u64) {
+    at_first(t);
     let how = peek(t + ARM_HOW);
     if how == CALLED && peek32(from + C_FLAGS) & 1 == 0 { poke(t + A_PC, peek(t + A_X + 8 * 30)); }
     let (rip, rsp) = (peek(t + RIP), peek(t + RSP));
