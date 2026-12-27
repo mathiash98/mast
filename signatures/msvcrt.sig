@@ -11,8 +11,8 @@ __p___initenv ptr() implemented -
 __p___winitenv ptr() implemented -
 _onexit ptr(ptr) implemented -
 __dllonexit ptr(ptr,ptr,ptr) partial -
-_lock void(i32) partial -
-_unlock void(i32) partial -
+_lock void(i32) implemented -
+_unlock void(i32) implemented -
 _XcptFilter i32(u32,ptr) partial -
 _amsg_exit void(i32) implemented -
 __set_app_type = ucrtbase._set_app_type

@@ -489,8 +489,8 @@ _putws i32(wstr) implemented
 fread u64(ptr,u64,u64,ptr) implemented
 fwrite u64(ptr,u64,u64,ptr) implemented
 fread_s u64(ptr,u64,u64,u64,ptr) implemented
-_lock_file void(ptr) partial
-_unlock_file void(ptr) partial
+_lock_file void(ptr) implemented
+_unlock_file void(ptr) implemented
 _setmaxstdio i32(i32) partial
 __stdio_common_vfprintf i32(u64,ptr,str,ptr,ptr) partial
 __stdio_common_vfprintf_s i32(u64,ptr,str,ptr,ptr) partial

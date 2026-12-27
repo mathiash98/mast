@@ -478,6 +478,41 @@ static void threads(void) {
     done("threads");
 }
 
+// What a thread does between _lock_file and _unlock_file, or _lock and _unlock, no other gets into.
+static FILE *together;
+static void (__cdecl *lock_file)(FILE *), (__cdecl *unlock_file)(FILE *), (__cdecl *lock)(int), (__cdecl *unlock)(int);
+static volatile LONG inside, wrong_inside;
+static unsigned __stdcall locks_file(void *unused) {
+    for (int i = 0; i < 300; i++) {
+        lock_file(together); lock_file(together);
+        fputs("[", together); if (i % 50 == 0) Sleep(1); fputs("x", together);
+        unlock_file(together);
+        fputs("]\n", together);
+        unlock_file(together);
+        if (lock) { lock(20); if (++inside != 1) wrong_inside++; if (i % 100 == 0) Sleep(1); inside--; unlock(20); }
+    }
+    return 0;
+}
+static void locks(void) {
+    HMODULE m = GetModuleHandleA(strcmp(RUNTIME, "ucrt.dll") ? RUNTIME : "ucrtbase.dll");
+    lock_file = (void *)GetProcAddress(m, "_lock_file"), unlock_file = (void *)GetProcAddress(m, "_unlock_file");
+    lock = (void *)GetProcAddress(m, "_lock"), unlock = (void *)GetProcAddress(m, "_unlock");
+    CHECK(lock_file && unlock_file && (together = fopen("locks.txt", "w")));
+    HANDLE t[4];
+    for (int i = 0; i < 4; i++) t[i] = (HANDLE)_beginthreadex(0, 0, locks_file, 0, 0, 0);
+    CHECK(WaitForMultipleObjects(4, t, TRUE, 60000) == 0);
+    for (int i = 0; i < 4; i++) CloseHandle(t[i]);
+    // One that is closed while it is locked, by the thread that has it.
+    lock_file(together); fclose(together);
+    char line[16];
+    int lines = 0, broken = 0;
+    CHECK((together = fopen("locks.txt", "r")) != 0);
+    while (fgets(line, sizeof line, together)) { lines++; broken += strcmp(line, "[x]\n") != 0; }
+    fclose(together); remove("locks.txt");
+    CHECK(lines == 1200 && !broken && !wrong_inside);
+    done("locks");
+}
+
 // A program that puts an allocator of its own into the runtime's malloc and free, as mimalloc does, gets from it all that it will free.
 static char pool[1 << 16];
 static size_t used;
@@ -555,6 +590,7 @@ int main(int argc, char **argv) {
     places();
     real();
     threads();
+    locks();
     // The same program again, by the runtime's functions with a list of arguments.
     CHECK(_spawnl(_P_WAIT, argv[0], "crt", "42", (char *)0) == 42);
     const char *again[] = {"crt", "43", 0};

@@ -13,6 +13,7 @@ use crate::own::{Buffer, Wide, ascii, copy, fill, keep, scratch};
 use crate::process;
 use crate::state::*;
 use crate::status::*;
+use crate::sync;
 use crate::text;
 
 // The runtime's record.
@@ -47,6 +48,8 @@ pub const OUTPUT_FORMAT: u64 = 0x190;
 /// The DLL of Mast's whose function used the program's memory last, and the one whose malloc it uses, see `replaced`. Neither ever goes.
 const CALLED: u64 = 0x198;
 const ITS_RUNTIME: u64 = 0x1A0;
+/// The critical sections of `_lock`, by their numbers, once there is one.
+const LOCKS: u64 = 0x1A8;
 
 // The guest's block.
 pub const ERRNO: u64 = 0x00;
@@ -532,9 +535,32 @@ pub fn __dllonexit<S: Sys>(s: &S, f: u64, begin_at: u64, end_at: u64) -> Answer 
     s.wp(end_at, end + w)?;
     Ok(f)
 }
-/// Partial: the runtime's own locks. No thread of the guest runs beside another before threads come.
-pub fn _lock<S: Sys>(_s: &S, _which: u64) -> Answer { Ok(0) }
-pub fn _unlock<S: Sys>(_s: &S, _which: u64) -> Answer { Ok(0) }
+/// The runtime's own locks by their numbers, which a program enters around several calls. Mast's functions need none of them themselves.
+const LOCK_COUNT: u64 = 64;
+/// The number that `_lock_locales` has, which no program names.
+pub const LOCALES: u64 = 63;
+/// A critical section of the runtime's, in the program's memory, or 0.
+pub fn new_lock<S: Sys>(s: &S) -> Answer {
+    let at = guest(s, 40);
+    if at != 0 { sync::section_new(s, at, 0)?; }
+    Ok(at)
+}
+pub fn _lock<S: Sys>(s: &S, which: u64) -> Answer {
+    let i = which & 0xFFFFFFFF;
+    if i >= LOCK_COUNT || s.p(EXITING) != 0 { return Ok(0); }
+    if c(s, LOCKS) == 0 { set_c(s, LOCKS, keep(8 * LOCK_COUNT)); }
+    let place = c(s, LOCKS) + 8 * i;
+    if peek(place) == 0 { poke(place, new_lock(s)?); }
+    if peek(place) != 0 { sync::section_enter(s, peek(place), false)?; }
+    Ok(0)
+}
+pub fn _unlock<S: Sys>(s: &S, which: u64) -> Answer {
+    let i = which & 0xFFFFFFFF;
+    if i >= LOCK_COUNT || c(s, LOCKS) == 0 { return Ok(0); }
+    let lock = peek(c(s, LOCKS) + 8 * i);
+    if lock != 0 && sync::section_owner(s, lock)? == s.t(THREAD_ID) { sync::section_leave(s, lock)?; }
+    Ok(0)
+}
 /// Partial: the filter of the old runtime's start. It doesn't turn exceptions into signals; it lets the search go on.
 pub fn _XcptFilter<S: Sys>(_s: &S, _code: u64, _pointers: u64) -> Answer { Ok(0) }
 /// A fatal error of the runtime: its number is told, and the process ends with 255.

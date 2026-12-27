@@ -16,6 +16,7 @@ use crate::own::{Buffer, Wide, copy, give_back, keep, scratch};
 use crate::rtl::{last_error, set_last_error};
 use crate::state::*;
 use crate::status::*;
+use crate::sync;
 use crate::text;
 
 const END: u64 = 0xFFFFFFFFFFFFFFFF;
@@ -266,7 +267,9 @@ const BUFFERING: u64 = 0x48;
 const NEXT: u64 = 0x50;
 /// The program's FILE that shows how the stream stands, or 0: old 32-bit programs look at it themselves.
 const SHOWN: u64 = 0x58;
-const STREAM_SIZE: u64 = 0x60;
+/// The critical section that _lock_file enters, once it was called for the stream.
+const LOCK: u64 = 0x60;
+const STREAM_SIZE: u64 = 0x68;
 
 const READS: u64 = 1;
 const WRITES: u64 = 2;
@@ -301,7 +304,19 @@ fn state_shown(f: u64) {
     poke32(at + 12, (state & (READS | WRITES)) | (state & (AT_END | FAILED)) << 2);
     poke32(at + 16, peek(f + FD));
 }
+/// The stream of a FILE, when no other thread has it to itself by _lock_file.
 fn of<S: Sys>(s: &S, place: u64) -> Option<u64> {
+    loop {
+        let f = named(s, place)?;
+        let lock = peek(f + LOCK);
+        // Nobody gives it back once the process ends and the other threads with it.
+        if lock == 0 || s.p(EXITING) != 0 { return Some(f); }
+        match sync::section_owner(s, lock) { Ok(who) => if who == 0 || who == s.t(THREAD_ID) { return Some(f); }, Err(_) => return Some(f) }
+        // It may be closed when the wait is over, so it is looked for again.
+        if sync::section_enter(s, lock, false).is_err() || sync::section_leave(s, lock).is_err() { return named(s, place); }
+    }
+}
+fn named<S: Sys>(s: &S, place: u64) -> Option<u64> {
     // The old runtime's three, 0x30 bytes apart or 0x20 in a 32-bit program, are the same streams as the Universal one's.
     let old = old_files(s);
     let one = if s.narrow() { 0x20 } else { 0x30 };
@@ -510,6 +525,9 @@ pub fn fclose<S: Sys>(s: &S, at: u64) -> Answer {
         let mut link = crt::record(s) + crt::STREAMS;
         while peek(link) != f { link = peek(link) + NEXT; }
         poke(link, peek(f + NEXT));
+        let lock = peek(f + LOCK);
+        // One that another thread is about to get stays in memory.
+        if lock != 0 && !sync::section_wanted(s, lock)? { crt::guest_free(s, lock); }
         give_back(f);
         crt::guest_free(s, at);
     }
@@ -705,8 +723,19 @@ pub fn fwrite<S: Sys>(s: &S, from: u64, size: u64, count: u64, at: u64) -> Answe
 }
 /// For `perror`.
 pub fn put_error<S: Sys>(s: &S, at: u64, n: u64) { match of(s, shared(s) + crt::STANDARD_FILES + 0x80) { Some(f) => { put_bytes(s, f, at, n); settle(s, f); } None => {} } }
-pub fn _lock_file<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(0) }
-pub fn _unlock_file<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(0) }
+/// The stream is this thread's alone until as many _unlock_file: a function of another's that names the stream waits, see `of`.
+pub fn _lock_file<S: Sys>(s: &S, at: u64) -> Answer {
+    let Some(f) = of(s, at) else { return Ok(0); };
+    if peek(f + LOCK) == 0 { let lock = crt::new_lock(s)?; poke(f + LOCK, lock); }
+    if peek(f + LOCK) != 0 { sync::section_enter(s, peek(f + LOCK), false)?; }
+    Ok(0)
+}
+pub fn _unlock_file<S: Sys>(s: &S, at: u64) -> Answer {
+    let Some(f) = named(s, at) else { return Ok(0); };
+    let lock = peek(f + LOCK);
+    if lock != 0 && sync::section_owner(s, lock)? == s.t(THREAD_ID) { sync::section_leave(s, lock)?; }
+    Ok(0)
+}
 pub fn _setmaxstdio<S: Sys>(s: &S, n: u64) -> Answer { let n = n & 0xFFFFFFFF; if n < 3 || n > 8192 { return invalid(s, EINVAL, END); } Ok(n) }
 pub fn _getmaxstdio<S: Sys>(_s: &S) -> Answer { Ok(512) }
 pub fn _fgetchar<S: Sys>(s: &S) -> Answer { getchar(s) }

@@ -281,8 +281,8 @@ pub fn _Gettnames<S: Sys>(s: &S) -> Answer { let to = crt::given(s, 0x400)?; if 
 pub fn _W_Gettnames<S: Sys>(s: &S) -> Answer { _Gettnames(s) }
 pub fn _Strftime<S: Sys>(s: &S, to: u64, room: u64, f: u64, at: u64, _data: u64) -> Answer { crate::crt_time::strftime(s, to, room, f, at) }
 pub fn _Wcsftime<S: Sys>(s: &S, to: u64, room: u64, f: u64, at: u64, _data: u64) -> Answer { crate::crt_time::wcsftime(s, to, room, f, at) }
-pub fn _lock_locales<S: Sys>(_s: &S) -> Answer { Ok(0) }
-pub fn _unlock_locales<S: Sys>(_s: &S) -> Answer { Ok(0) }
+pub fn _lock_locales<S: Sys>(s: &S) -> Answer { crt::_lock(s, crt::LOCALES) }
+pub fn _unlock_locales<S: Sys>(s: &S) -> Answer { crt::_unlock(s, crt::LOCALES) }
 /// __strncnt: the characters of a text, up to a number.
 pub fn __strncnt<S: Sys>(s: &S, at: u64, most: u64) -> Answer {
     let mut n = 0u64;
