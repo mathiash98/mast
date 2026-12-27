@@ -218,7 +218,7 @@ pub fn wait<S: Sys>(s: &S, list: u64, count: u64, all: bool, limit: u64, alertab
 }
 /// A wait for any of the objects until `end`, which also ends, with CHANGED, once the word at `word` isn't 0.
 pub fn wait_or_change<S: Sys>(s: &S, list: u64, count: u64, end: u64, word: u64) -> u64 { wait_in(s, list, count, false, end, false, word, false) }
-/// `wait` for one port, whose first packet the caller takes if this gives 0.
+/// `wait` for one port, whose first packet the caller takes if this gives 0. ABANDONED once the port's last handle closed.
 pub fn wait_packet<S: Sys>(s: &S, o: u64, limit: u64, alertable: bool) -> Answer {
     let result = wait_in(s, one(s, o), 1, false, deadline(s, limit), alertable, 0, true);
     if result == USER_APC { run_apcs(s)?; }
@@ -244,6 +244,7 @@ fn wait_in<S: Sys>(s: &S, list: u64, count: u64, all: bool, end: u64, alertable:
         // It has what it waited for already, so nothing else counts.
         if peek(w + W_RESULT) != 0 { break peek(w + W_RESULT) - 1; }
         if alertable && s.t(APCS) != 0 { break USER_APC; }
+        if packet && crate::port::gone(peek(list)) { break ABANDONED; }
         if let Some(r) = ended(s, list, count, all, s.t(THREAD_ID)) { break r; }
         if word != 0 && peek(word) != 0 { break CHANGED; }
         let mut units = least(left(s, end), crate::timer::soonest(s, list, count, alertable));

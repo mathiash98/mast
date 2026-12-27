@@ -130,6 +130,7 @@ fn put<S: Sys>(s: &S, i: u64, object: u64) {
     poke(s.p(HANDLES) + 8 * i, object);
     poke(s.p(HANDLE_FLAGS) + 8 * i, 0);
     poke(object + COUNT, peek(object + COUNT) + 1);
+    if peek(object + TYPE) == PORT { crate::port::opened(object); }
 }
 /// Makes the table hold at least so many handles.
 fn grow<S: Sys>(s: &S, least: u64) {
@@ -205,6 +206,7 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     let i = (handle >> 2) - 1;
     if i < s.p(HANDLE_FREE) { s.set_p(HANDLE_FREE, i); }
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
+    if peek(object + TYPE) == PORT { crate::port::handle_closed(s, object); }
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
     SUCCESS
