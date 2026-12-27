@@ -42,7 +42,36 @@ pub fn node<S: Sys>(s: &S, h: u64, path: Wide, need: u64) -> Result<u64, u64> {
         0x80000002 => under(s, b"\\Registry\\Machine", b""),
         0x80000003 => under(s, b"\\Registry\\User", b""),
         0x80000005 => under(s, b"\\Registry\\Machine\\System\\CurrentControlSet\\Hardware Profiles\\Current", b""),
-        _ => registry::behind(s, h, need),
+        _ => {
+            let k = registry::behind(s, h, need)?;
+            // Below HKEY_CLASSES_ROOT: the machine's key if the user's hasn't what `path` names.
+            let below = if path.count == 0 { 0 } else { registry::below(s, h) };
+            if below != 0 && registry::open(s, k, path) == Err(OBJECT_NAME_NOT_FOUND) && registry::open(s, below, path).is_ok() { return Ok(below); }
+            Ok(k)
+        }
+    }
+}
+/// The key that a handle stands for, and for one of HKEY_CLASSES_ROOT or below it, where the user and the machine both have the key, the
+/// machine's as the second, or 0: https://learn.microsoft.com/en-us/windows/win32/sysinfo/merged-view-of-hkey-classes-root
+fn both<S: Sys>(s: &S, h: u64, need: u64) -> Result<(u64, u64), u64> {
+    if h & 0xFFFFFFFF == 0x80000000 && peek(crate::k_process::kept(s, OVERRIDDEN)) == 0 {
+        let machine = under(s, b"\\Registry\\Machine\\Software\\Classes", b"")?;
+        return Ok(match under(s, USER, b"\\Software\\Classes") { Ok(user) => (user, machine), Err(_) => (machine, 0) });
+    }
+    let k = node(s, h, NOTHING, need)?;
+    Ok((k, if h & 0xFFFFFFF0 == 0x80000000 { 0 } else { registry::below(s, h) }))
+}
+/// A key below those of a handle: the first's, and the second's too if there are both.
+fn open_both<S: Sys>(s: &S, h: u64, path: Wide, need: u64) -> Result<(u64, u64), u64> {
+    let (one, other) = both(s, h, need)?;
+    if path.count == 0 { return Ok((one, other)); }
+    let first = registry::open(s, one, path);
+    if other == 0 { return first.map(|k| (k, 0)); }
+    match (first, registry::open(s, other, path)) {
+        (Ok(a), Ok(b)) => Ok((a, if a == b { 0 } else { b })),
+        (Err(OBJECT_NAME_NOT_FOUND), Ok(b)) => Ok((b, 0)),
+        (Ok(a), Err(_)) => Ok((a, 0)),
+        (Err(e), _) => Err(e),
     }
 }
 /// Six handles of the process: the keys that stand for HKEY_CLASSES_ROOT to HKEY_CURRENT_CONFIG instead, or 0.
@@ -84,9 +113,9 @@ fn open_key<S: Sys>(s: &S, h: u64, path: Wide, access: u64, to: u64) -> Answer {
     put_voices(s, h, path)?;
     if path.count == 0 && h & 0xFFFFFFF0 == 0x80000000 { s.w64(to, signed32(h))?; return Ok(0); }
     s.set_t(KEY_VIEW, access & 0x300);
-    let found = match node(s, h, path, 0) { Ok(base) => registry::open(s, base, path), Err(e) => Err(e) };
+    let found = open_both(s, h, path, 0);
     s.set_t(KEY_VIEW, 0);
-    match found { Ok(k) => { let h = registry::handle(s, k, access)?; s.w64(to, h)?; Ok(0) } Err(e) => Ok(code(e)) }
+    match found { Ok((k, below)) => { let h = registry::handle(s, k, access)?; if below != 0 { registry::set_below(s, h, below); } s.w64(to, h)?; Ok(0) } Err(e) => Ok(code(e)) }
 }
 pub fn RegOpenKeyExW<S: Sys>(s: &S, h: u64, path: u64, _options: u64, access: u64, to: u64) -> Answer { let w = name_of(s, path, false)?; open_key(s, h, w, access, to) }
 pub fn RegOpenKeyExA<S: Sys>(s: &S, h: u64, path: u64, _options: u64, access: u64, to: u64) -> Answer { let w = name_of(s, path, true)?; open_key(s, h, w, access, to) }
@@ -180,9 +209,13 @@ fn give_data<S: Sys>(s: &S, at: u64, n: u64, to: u64, size: u64) -> Answer {
     s.give(to, at, n)?;
     Ok(0)
 }
+/// A value of a key, or of the one below it.
+fn value_of(keys: Result<(u64, u64), u64>, name: Wide) -> Result<u64, u64> {
+    let (k, below) = keys?;
+    match registry::get(k, name) { Err(OBJECT_NAME_NOT_FOUND) if below != 0 => registry::get(below, name), r => r }
+}
 fn query<S: Sys>(s: &S, h: u64, name: Wide, kind: u64, to: u64, size: u64, narrow: bool) -> Answer {
-    let k = match node(s, h, NOTHING, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
-    let v = match registry::get(k, name) { Ok(v) => v, Err(e) => return Ok(code(e)) };
+    let v = match value_of(both(s, h, MAY_QUERY), name) { Ok(v) => v, Err(e) => return Ok(code(e)) };
     s.want32(kind, peek(v + registry::KIND))?;
     let (at, n) = data_of(s, v, narrow);
     give_data(s, at, n, to, size)
@@ -195,9 +228,12 @@ fn get_value<S: Sys>(s: &S, h: u64, path: Wide, name: Wide, flags: u64, kind: u6
     if flags & 0xFFFF == 0 || (to != 0 && size == 0) { return Ok(ERROR_BAD_PARAMETER); }
     // RRF_RT_REG_EXPAND_SZ needs RRF_NOEXPAND, unless any type will do.
     if flags & 4 != 0 && flags & 0x10000000 == 0 && flags & 0xFFFF != 0xFFFF { return Ok(ERROR_BAD_PARAMETER); }
-    let base = match node(s, h, path, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
-    let k = match registry::open(s, base, path) { Ok(k) => k, Err(e) => return Ok(code(e)) };
-    let v = match registry::get(k, name) { Ok(v) => v, Err(e) => return Ok(code(e)) };
+    // RRF_SUBKEY_WOW6464KEY and _WOW6432KEY: the key as programs of that width see it. Both can't be.
+    if flags & 0x30000 == 0x30000 { return Ok(ERROR_BAD_PARAMETER); }
+    s.set_t(KEY_VIEW, if flags & 0x10000 != 0 { 0x100 } else if flags & 0x20000 != 0 { 0x200 } else { 0 });
+    let k = open_both(s, h, path, MAY_QUERY);
+    s.set_t(KEY_VIEW, 0);
+    let v = match value_of(k, name) { Ok(v) => v, Err(e) => return Ok(code(e)) };
     let (mut at, mut n, mut what) = (peek(v + registry::DATA), peek(v + registry::SIZE), peek(v + registry::KIND));
     if what == EXPAND && flags & 0x10000000 == 0 {
         let w = crate::k_base::expand(s, Wide { at, count: n / 2 }.trim());
@@ -237,8 +273,15 @@ fn delete_key<S: Sys>(s: &S, h: u64, path: Wide) -> Answer {
 }
 pub fn RegDeleteKeyW<S: Sys>(s: &S, h: u64, path: u64) -> Answer { let w = name_of(s, path, false)?; delete_key(s, h, w) }
 pub fn RegDeleteKeyA<S: Sys>(s: &S, h: u64, path: u64) -> Answer { let w = name_of(s, path, true)?; delete_key(s, h, w) }
-pub fn RegDeleteKeyExW<S: Sys>(s: &S, h: u64, path: u64, _access: u64, _zero: u64) -> Answer { RegDeleteKeyW(s, h, path) }
-pub fn RegDeleteKeyExA<S: Sys>(s: &S, h: u64, path: u64, _access: u64, _zero: u64) -> Answer { RegDeleteKeyA(s, h, path) }
+/// KEY_WOW64_32KEY or _64KEY in the access say whose view of the machine's software the key is in.
+fn delete_seen<S: Sys>(s: &S, h: u64, path: Wide, access: u64) -> Answer {
+    s.set_t(KEY_VIEW, access & 0x300);
+    let r = delete_key(s, h, path);
+    s.set_t(KEY_VIEW, 0);
+    r
+}
+pub fn RegDeleteKeyExW<S: Sys>(s: &S, h: u64, path: u64, access: u64, _zero: u64) -> Answer { let w = name_of(s, path, false)?; delete_seen(s, h, w, access) }
+pub fn RegDeleteKeyExA<S: Sys>(s: &S, h: u64, path: u64, access: u64, _zero: u64) -> Answer { let w = name_of(s, path, true)?; delete_seen(s, h, w, access) }
 /// Takes away all that is in a key.
 pub fn clear<S: Sys>(s: &S, k: u64) -> Result<(), u64> {
     loop { match registry::nth_key(k, 0) { Ok(inner) => { clear(s, inner)?; registry::delete(s, inner)?; } Err(NO_MORE_ENTRIES) => break, Err(e) => return Err(e) } }
@@ -271,8 +314,8 @@ fn give_name<S: Sys>(s: &S, w: Wide, to: u64, size: u64, narrow: bool) -> Result
     Ok(true)
 }
 fn enum_key<S: Sys>(s: &S, h: u64, number: u64, to: u64, size: u64, time: u64, narrow: bool) -> Answer {
-    let k = match node(s, h, NOTHING, MAY_LIST) { Ok(k) => k, Err(e) => return Ok(code(e)) };
-    let inner = match registry::nth_key(k, number) { Ok(k) => k, Err(e) => return Ok(code(e)) };
+    let (k, below) = match both(s, h, MAY_LIST) { Ok(k) => k, Err(e) => return Ok(code(e)) };
+    let inner = match if below != 0 { registry::nth_of_both(k, below, number, false) } else { registry::nth_key(k, number) } { Ok(k) => k, Err(e) => return Ok(code(e)) };
     s.want64(time, peek(inner + registry::TIME))?;
     Ok(if give_name(s, registry::name_of(inner), to, size, narrow)? { 0 } else { ERROR_MORE_DATA })
 }
@@ -280,8 +323,8 @@ fn no_class<S: Sys>(s: &S, class: u64, size: u64, narrow: bool) -> Result<(), Fa
 pub fn RegEnumKeyExW<S: Sys>(s: &S, h: u64, number: u64, to: u64, size: u64, _zero: u64, class: u64, class_size: u64, time: u64) -> Answer { no_class(s, class, class_size, false)?; enum_key(s, h, number, to, size, time, false) }
 pub fn RegEnumKeyExA<S: Sys>(s: &S, h: u64, number: u64, to: u64, size: u64, _zero: u64, class: u64, class_size: u64, time: u64) -> Answer { no_class(s, class, class_size, true)?; enum_key(s, h, number, to, size, time, true) }
 fn enum_value<S: Sys>(s: &S, h: u64, number: u64, to: u64, room: u64, kind: u64, data: u64, size: u64, narrow: bool) -> Answer {
-    let k = match node(s, h, NOTHING, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
-    let v = match registry::nth_value(k, number) { Ok(v) => v, Err(e) => return Ok(code(e)) };
+    let (k, below) = match both(s, h, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
+    let v = match if below != 0 { registry::nth_of_both(k, below, number, true) } else { registry::nth_value(k, number) } { Ok(v) => v, Err(e) => return Ok(code(e)) };
     if !give_name(s, registry::name_of(v), to, room, narrow)? { return Ok(ERROR_MORE_DATA); }
     s.want32(kind, peek(v + registry::KIND))?;
     let (at, n) = data_of(s, v, narrow);
@@ -290,9 +333,9 @@ fn enum_value<S: Sys>(s: &S, h: u64, number: u64, to: u64, room: u64, kind: u64,
 pub fn RegEnumValueW<S: Sys>(s: &S, h: u64, number: u64, to: u64, room: u64, _zero: u64, kind: u64, data: u64, size: u64) -> Answer { enum_value(s, h, number, to, room, kind, data, size, false) }
 pub fn RegEnumValueA<S: Sys>(s: &S, h: u64, number: u64, to: u64, room: u64, _zero: u64, kind: u64, data: u64, size: u64) -> Answer { enum_value(s, h, number, to, room, kind, data, size, true) }
 fn key_info<S: Sys>(s: &S, h: u64, class: u64, class_size: u64, keys: u64, longest: u64, class_longest: u64, values: u64, name: u64, data: u64, security: u64, time: u64, narrow: bool) -> Answer {
-    let k = match node(s, h, NOTHING, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
+    let (k, below) = match both(s, h, MAY_QUERY) { Ok(k) => k, Err(e) => return Ok(code(e)) };
     no_class(s, class, class_size, narrow)?;
-    let (a, b, c, d, e) = registry::measure(k);
+    let (a, b, c, d, e) = if below != 0 { registry::measure_both(k, below) } else { registry::measure(k) };
     s.want32(keys, a)?;
     s.want32(longest, b)?;
     s.want32(class_longest, 0)?;

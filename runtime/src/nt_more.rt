@@ -100,14 +100,17 @@ pub fn NtQueryObject<S: Sys>(s: &S, h: u64, class: u64, to: u64, room: u64, got:
     let o = match object::any(s, h) { Ok(o) => o, Err(e) => return Ok(e) };
     match class & 0xFFFFFFFF {
         0 => {
+            // How long it is, also for one who asks with another length.
+            s.want32(got, 56)?;
             if room & 0xFFFFFFFF != 56 { return Ok(INFO_LENGTH_MISMATCH); }
+            let mut handles = 0u64;
+            for i in 0..s.p(HANDLE_LIMIT) { if peek(s.p(HANDLES) + 8 * i) == o { handles += 1; } }
             s.clear(to, 56)?;
             // The attributes, the access that was given, the handles and the references.
             s.w32(to, object::flags(s, h).unwrap_or(0) << 1 & 2)?;
             s.w32(to + 4, access_of(s, h, o))?;
-            s.w32(to + 8, 1)?;
+            s.w32(to + 8, if handles == 0 { 1 } else { handles })?;
             s.w32(to + 12, peek(o + object::COUNT) + 1)?;
-            s.want32(got, 56)?;
             Ok(SUCCESS)
         }
         1 => {

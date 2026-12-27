@@ -6,7 +6,7 @@
 //! allocations, contexts and shared resources, says that it isn't supported: the bridges draw without a kernel's help.
 
 use crate::effects::*;
-use crate::own::fill;
+use crate::own::{ascii, fill};
 use crate::state::*;
 
 const SUCCESS: u64 = 0;
@@ -17,21 +17,66 @@ const HANDLE: u64 = 0x40000000;
 
 fn luid<S: Sys>(s: &S) -> u64 { crate::display::adapter(s) }
 
-/// D3DKMT_ENUMADAPTERS2: how many, and where D3DKMT_ADAPTERINFOs of 20 bytes go, or 0 to ask for the number.
-pub fn D3DKMTEnumAdapters2<S: Sys>(s: &S, at: u64) -> Answer {
-    if at == 0 { return Ok(INVALID_PARAMETER); }
-    let (room, to) = (s.r32(at)?, s.rp(at + s.word(at))?);
-    if to == 0 { s.w32(at, 1)?; return Ok(SUCCESS); }
-    // STATUS_BUFFER_TOO_SMALL.
-    if room == 0 { return Ok(0xC0000023); }
+/// The adapter's D3DKMT_ADAPTERINFO of 20 bytes: its handle, its LUID, and how many displays it has.
+fn adapter_info<S: Sys>(s: &S, to: u64) -> Result<(), Fault> {
     let b = s.span(to, 20, WRITE)?;
     fill(b, 0, 20);
     poke32(b, HANDLE);
     let l = luid(s);
     poke32(b + 4, l & 0xFFFFFFFF);
     poke32(b + 8, l >> 32);
-    poke32(b + 12, 1);
+    poke32(b + 12, displays(s));
+    Ok(())
+}
+fn displays<S: Sys>(s: &S) -> u64 { let n = crate::monitors::places(s, 0).2; if n == 0 { 1 } else { n } }
+/// The list that the second and the third of these fill: where the number is, and where the list, or 0 to ask for the number.
+fn list<S: Sys>(s: &S, count: u64, to: u64) -> Answer {
+    if to == 0 { s.w32(count, 1)?; return Ok(SUCCESS); }
+    // STATUS_BUFFER_TOO_SMALL.
+    if s.r32(count)? == 0 { return Ok(0xC0000023); }
+    adapter_info(s, to)?;
+    s.w32(count, 1)?;
+    Ok(SUCCESS)
+}
+/// D3DKMT_ENUMADAPTERS: how many, and room for 16 of them.
+pub fn D3DKMTEnumAdapters<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 { return Ok(INVALID_PARAMETER); }
+    s.clear(at, 4 + 16 * 20)?;
+    adapter_info(s, at + 4)?;
     s.w32(at, 1)?;
+    Ok(SUCCESS)
+}
+/// D3DKMT_ENUMADAPTERS2: how many, and where they go.
+pub fn D3DKMTEnumAdapters2<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 { return Ok(INVALID_PARAMETER); }
+    let to = s.rp(at + s.word(at))?;
+    list(s, at, to)
+}
+/// D3DKMT_ENUMADAPTERS3: a filter of 8 bytes first. This adapter renders and has the displays, so no filter leaves it out.
+pub fn D3DKMTEnumAdapters3<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 { return Ok(INVALID_PARAMETER); }
+    let to = s.rp(s.part(at, 16, 12))?;
+    list(s, at + 8, to)
+}
+/// D3DKMT_OPENADAPTERFROMDEVICENAME: the path of the adapter's device interface, as setupapi, cfgmgr32 and
+/// DisplayConfigGetDeviceInfo give it, whatever its class; then the handle and the LUID go behind the pointer.
+pub fn D3DKMTOpenAdapterFromDeviceName<S: Sys>(s: &S, at: u64) -> Answer {
+    if at == 0 { return Ok(INVALID_PARAMETER); }
+    let name = s.rp(at)?;
+    if name == 0 { return Ok(INVALID_PARAMETER); }
+    let name = s.wide(name)?;
+    if !name.starts(b"\\\\?\\") && !name.starts(b"\\\\.\\") { return Ok(INVALID_PARAMETER); }
+    let own = ascii(s, b"PCI#VEN_10DE&DEV_2704&SUBSYS_16EB10DE&REV_A1#4&1a2b3c4&0&0008");
+    let path = name.from(4);
+    if path.count < own.count || !crate::text::same(path.first(own.count), own) { return Ok(INVALID_PARAMETER); }
+    let class = path.from(own.count);
+    if class.count != 0 && !class.starts(b"#{") { return Ok(INVALID_PARAMETER); }
+    let to = s.part(at, 8, 4);
+    let l = luid(s);
+    s.span(to, 12, WRITE)?;
+    s.w32(to, HANDLE)?;
+    s.w32(to + 4, l & 0xFFFFFFFF)?;
+    s.w32(to + 8, l >> 32)?;
     Ok(SUCCESS)
 }
 pub fn D3DKMTOpenAdapterFromLuid<S: Sys>(s: &S, at: u64) -> Answer {
@@ -67,6 +112,18 @@ pub fn D3DKMTQueryAdapterInfo<S: Sys>(s: &S, at: u64) -> Answer {
     if at == 0 || s.r32(at)? != HANDLE { return Ok(INVALID_PARAMETER); }
     let (kind, to, size) = (s.r32(at + 4)?, s.rp(at + 8)?, s.r32(at + 8 + s.word(at))?);
     let one = match kind {
+        // D3DKMT_SEGMENTSIZEINFO: its own memory as the registry and DXGI have it, none of the system's set aside, and half
+        // of the system's to share.
+        3 => {
+            if to == 0 || size < 24 { return Ok(INVALID_PARAMETER); }
+            s.w64(to, 16 << 30)?;
+            s.w64(to + 8, 0)?;
+            s.w64(to + 16, s.memory() / 2)?;
+            return Ok(SUCCESS);
+        }
+        // XBOX: no. PHYSICALADAPTERCOUNT: one.
+        27 => 0,
+        30 => 1,
         // KMTQAITYPE_DRIVERVERSION: WDDM 3.1.
         13 => 3100,
         // ADAPTERTYPE: it renders, it has the display, and it is a discrete GPU.
@@ -100,6 +157,22 @@ pub fn D3DKMTQueryAdapterInfo<S: Sys>(s: &S, at: u64) -> Answer {
 pub fn D3DKMTWaitForVerticalBlankEvent<S: Sys>(s: &S, at: u64) -> Answer {
     if at == 0 || s.r32(at)? != HANDLE { return Ok(INVALID_PARAMETER); }
     crate::theme::DwmFlush(s)?;
+    Ok(SUCCESS)
+}
+/// The adapter and the display that a structure begins with: whether both are there.
+fn source<S: Sys>(s: &S, at: u64) -> Result<bool, Fault> { Ok(at != 0 && s.r32(at)? == HANDLE && s.r32(at + 4)? < displays(s)) }
+/// D3DKMTCheckVidPnExclusiveOwnership: on the Mac no program has a display for itself alone.
+pub fn D3DKMTCheckVidPnExclusiveOwnership<S: Sys>(s: &S, at: u64) -> Answer { Ok(if source(s, at)? { SUCCESS } else { INVALID_PARAMETER }) }
+pub fn D3DKMTCheckExclusiveOwnership<S: Sys>(_s: &S) -> Answer { Ok(0) }
+/// D3DKMT_GET_MULTIPLANE_OVERLAY_CAPS: the one plane that there always is, for RGB, neither stretched nor shrunk.
+pub fn D3DKMTGetMultiPlaneOverlayCaps<S: Sys>(s: &S, at: u64) -> Answer {
+    if !source(s, at)? { return Ok(INVALID_PARAMETER); }
+    s.clear(at + 8, 24)?;
+    s.w32(at + 8, 1)?;
+    s.w32(at + 12, 1)?;
+    // 1.0 twice.
+    s.w32(at + 24, 0x3F800000)?;
+    s.w32(at + 28, 0x3F800000)?;
     Ok(SUCCESS)
 }
 
@@ -148,10 +221,22 @@ pub fn D3DKMTWaitForSynchronizationObject<S: Sys>(_s: &S, _at: u64) -> Answer { 
 pub fn D3DKMTWaitForSynchronizationObject2<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTQueryVideoMemoryInfo<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTQueryStatistics<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
-pub fn D3DKMTCheckVidPnExclusiveOwnership<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTSetVidPnSourceOwner<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTGetScanLine<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTSetVidPnSourceOwner1<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTInvalidateActiveVidPn<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
-pub fn D3DKMTSetProcessSchedulingPriorityClass<S: Sys>(_s: &S, _process: u64, _class: u64) -> Answer { Ok(SUCCESS) }
-pub fn D3DKMTGetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, to: u64) -> Answer { if to == 0 { return Ok(INVALID_PARAMETER); } s.w32(to, 2)?; Ok(SUCCESS) }
+/// Among the settings of `k_process`: the scheduling class, from idle 0 to realtime 5, and 1; 0 for the normal one, 2. It is kept,
+/// as the Mac's GPU has no such classes.
+const CLASS: u64 = 2272;
+pub fn D3DKMTSetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, class: u64) -> Answer {
+    let class = class & 0xFFFFFFFF;
+    if class > 5 { return Ok(INVALID_PARAMETER); }
+    poke(crate::k_process::kept(s, CLASS), class + 1);
+    Ok(SUCCESS)
+}
+pub fn D3DKMTGetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(INVALID_PARAMETER); }
+    let had = peek(crate::k_process::kept(s, CLASS));
+    s.w32(to, if had == 0 { 2 } else { had - 1 })?;
+    Ok(SUCCESS)
+}

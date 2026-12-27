@@ -236,7 +236,7 @@ pub const ATTACH: u64 = 19;
 pub const DETACH: u64 = 20;
 pub const BREAK: u64 = 21;
 const FORGET: u64 = 22;
-/// Its modules, or with 1 its threads' numbers.
+/// Its modules, or with 1 its threads' numbers, with 2 how many handles it has, or with 3 the handles that a new process inherits.
 const LIST: u64 = 23;
 const REQUEST: u64 = 72;
 pub const ANSWER: u64 = 48;
@@ -450,6 +450,16 @@ fn answer<S: Sys>(s: &S, q: u64, extra: u64, fd: u64, b: &mut Buffer<S>) -> Resu
         LIST => if one == 1 {
             let mut t = s.p(THREADS);
             while t != 0 { b.u64(peek(t + THREAD_ID)); t = peek(t + NEXT_THREAD); }
+        } else if one == 2 {
+            b.u64(crate::k_power::handle_count(s));
+        } else if one == 3 {
+            let mut i = 0u64;
+            loop {
+                let (h, o) = object::nth_handle(s, i);
+                if h == 0 { break; }
+                if o != 0 && object::flags(s, h).unwrap_or(0) & 1 != 0 { b.u64(h); }
+                i += 1;
+            }
         } else {
             let mut i = 0u64;
             while i < s.p(MODULE_COUNT) {
@@ -501,7 +511,7 @@ fn ask<S: Sys>(s: &S, p: u64, what: u64, words: [u64; 5], from: u64, size: u64, 
     let host = peek(p + crate::child::HOST_ID);
     // It may still be starting. One that this process didn't start may have no door.
     // A list of all the threads there are asks everybody, and doesn't wait for those.
-    let mut tries = if peek(p + crate::child::MAIN_THREAD) != 0 { 20000u64 } else if what == LIST && words[0] == 1 { 10 } else { 1000 };
+    let mut tries = if peek(p + crate::child::MAIN_THREAD) != 0 { 20000u64 } else if (what == LIST || what == TELL) && words[0] == 1 { 10 } else { 1000 };
     let c = loop {
         if peek(p + SIGNAL) != 0 || !s.alive(host) { return Err(PROCESS_IS_TERMINATING); }
         let mark = s.t(crate::own::SCRATCH);
@@ -528,8 +538,8 @@ fn ask<S: Sys>(s: &S, p: u64, what: u64, words: [u64; 5], from: u64, size: u64, 
 
 /// The same for `far` and `debug`, which send no descriptor: where the answer is, in scratch memory.
 pub fn ask_with<S: Sys>(s: &S, p: u64, what: u64, words: [u64; 5], from: u64, size: u64) -> Result<u64, u64> { ask(s, p, what, words, from, size, NO_FD).map(|a| a.at) }
-/// Whether another process has a debugger.
-pub fn debugged<S: Sys>(s: &S, p: u64) -> bool { match ask_with(s, p, TELL, [0, 0, 0, 0, 0], 0, 0) { Ok(at) => peek(at + 40) != 0, Err(_) => false } }
+/// Whether another process has a debugger. One without a door has none, as that comes through it.
+pub fn debugged<S: Sys>(s: &S, p: u64) -> bool { match ask_with(s, p, TELL, [1, 0, 0, 0, 0], 0, 0) { Ok(at) => peek(at + 40) != 0, Err(_) => false } }
 /// A module of another process, as `modules` has it: its base, its size, its entry and its path's length, and the path.
 pub const M_BASE: u64 = 0;
 pub const M_SIZE: u64 = 8;
@@ -540,6 +550,10 @@ pub fn next_module(m: u64) -> u64 { m + 32 + (2 * peek(m + 24) + 7 & !7) }
 pub fn modules<S: Sys>(s: &S, p: u64) -> Result<(u64, u64), u64> { let a = ask(s, p, LIST, [0, 0, 0, 0, 0], 0, 0, NO_FD)?; Ok((a.at + ANSWER, a.at + ANSWER + a.size)) }
 /// Its threads' numbers, as words.
 pub fn threads<S: Sys>(s: &S, p: u64) -> Result<(u64, u64), u64> { let a = ask(s, p, LIST, [1, 0, 0, 0, 0], 0, 0, NO_FD)?; Ok((a.at + ANSWER, a.size / 8)) }
+/// How many handles it has.
+pub fn handles<S: Sys>(s: &S, p: u64) -> Result<u64, u64> { let a = ask(s, p, LIST, [2, 0, 0, 0, 0], 0, 0, NO_FD)?; if a.size == 8 { Ok(peek(a.at + ANSWER)) } else { Err(ACCESS_DENIED) } }
+/// The handles of another process that one it starts inherits: where, and how many.
+pub fn inheritable<S: Sys>(s: &S, p: u64) -> Result<(u64, u64), u64> { let a = ask(s, p, LIST, [3, 0, 0, 0, 0], 0, 0, NO_FD)?; Ok((a.at + ANSWER, a.size / 8)) }
 /// FlushInstructionCache on another process.
 pub fn forget<S: Sys>(s: &S, p: u64, at: u64, size: u64) { let _ = ask_with(s, p, FORGET, [at, size, 0, 0, 0], 0, 0); }
 

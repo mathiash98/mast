@@ -25,6 +25,12 @@ const R_BORN: u64 = 48;
 const R_PATH_COUNT: u64 = 56;
 const R_PATH: u64 = 64;
 const MOST_PATH: u64 = 1000;
+/// When it ended, and with it what `spent` says; then the numbers of the jobs that it is in, the outermost first, or zeros.
+const R_WHEN: u64 = 2064;
+const R_SPENT: u64 = 2072;
+const R_JOBS: u64 = 2112;
+/// Of so many jobs a process can be, one in the other.
+pub const JOBS_MOST: u64 = 8;
 const RECORD_MAGIC: u64 = 0x4352505453414D; // "MASTPRC"
 const RECORD_SIZE: u64 = 4096;
 
@@ -78,6 +84,7 @@ fn fill<S: Sys>(s: &S, r: u64, host: u64, number: u64, parent: u64, path: Wide) 
     poke(r + R_ENDED, 0);
     poke(r + R_CODE, 0);
     poke(r + R_BORN, s.now());
+    crate::own::fill(r + R_WHEN, 0, R_JOBS + 8 * JOBS_MOST - R_WHEN);
     let count = if path.count > MOST_PATH { MOST_PATH } else { path.count };
     crate::own::copy(r + R_PATH, path.at, 2 * count);
     poke(r + R_PATH_COUNT, count);
@@ -86,7 +93,7 @@ fn fill<S: Sys>(s: &S, r: u64, host: u64, number: u64, parent: u64, path: Wide) 
 
 /// CreateProcess is about to start a process: its record, under a name of its own until the process has a number.
 /// The descriptor, where it is mapped, and the name.
-pub fn prepare<S: Sys>(s: &S, image: Wide) -> Option<(u64, u64, u64)> {
+pub fn prepare<S: Sys>(s: &S, image: Wide, parent: u64) -> Option<(u64, u64, u64)> {
     let n = s.p(RECORDS_MADE);
     s.set_p(RECORDS_MADE, n + 1);
     let name = scratch(s, 24);
@@ -97,7 +104,7 @@ pub fn prepare<S: Sys>(s: &S, image: Wide) -> Option<(u64, u64, u64)> {
     let Ok((fd, _, size)) = s.share(name, RECORD_SIZE) else { return None; };
     if size < RECORD_SIZE && s.resize(fd, RECORD_SIZE).is_err() { s.unshare(name, fd); return None; }
     let Ok(r) = s.map_shared(fd, RECORD_SIZE) else { s.unshare(name, fd); return None; };
-    fill(s, r, 0, 0, s.id() & !3, image);
+    fill(s, r, 0, 0, parent, image);
     let kept = keep(24);
     crate::own::copy(kept, name, 18);
     Some((fd, r, kept))
@@ -131,12 +138,44 @@ pub fn ending<S: Sys>(s: &S, code: u64) {
     crate::door::shut(s);
     let r = own_record(s);
     if r == 0 { return; }
-    if peek(r + R_ENDED) == 0 { poke(r + R_CODE, code & 0xFFFFFFFF); }
-    poke(r + R_ENDED, 1);
+    ends(s, r, s.host_id(), code);
     // Gone with this process unless another holds it. One that its parent made shares its parent's lock, which
     // tells nothing, and goes when the last process that has it ends or closes it.
     if crate::child::record_fd(s) == 0 { s.unshare(record_name(s, s.host_id()), s.p(OWN_RECORD_FD) - 1); }
     s.set_p(OWN_RECORD, 0);
+}
+
+/// A process is about to end, by itself or by another: its record gets the code, unless it has one, and what the host won't
+/// tell of it any more.
+fn ends<S: Sys>(s: &S, r: u64, host: u64, code: u64) {
+    if peek(r + R_ENDED) != 0 { return; }
+    spent(s, host, r + R_SPENT);
+    poke(r + R_WHEN, s.now());
+    poke(r + R_CODE, code & 0xFFFFFFFF);
+    poke(r + R_ENDED, 1);
+}
+/// What the host counted of a process that runs: its time in its own code and in the system's, in units of 125/3 ns, and the
+/// bytes it read and wrote.
+pub fn spent<S: Sys>(s: &S, host: u64, to: u64) -> bool {
+    let u = scratch(s, 176);
+    if !(if host == s.host_id() { s.usage(u) } else { s.usage_of(host, u) }) { return false; }
+    poke(to, peek(u + 16));
+    poke(to + 8, peek(u + 24));
+    poke(to + 16, peek(u + 144));
+    poke(to + 24, peek(u + 152));
+    true
+}
+/// The same of one that ended, where its record has it, or 0.
+pub fn spent_by<S: Sys>(_s: &S, o: u64) -> u64 { let r = peek(o + PEER_RECORD); if r != 0 && peek(r + R_ENDED) != 0 { r + R_SPENT } else { 0 } }
+/// Where the record of a process, this one's or another's, has its jobs, or 0.
+pub fn jobs_at<S: Sys>(s: &S, o: u64) -> u64 { let r = if crate::child::other(o) { peek(o + PEER_RECORD) } else { own_record(s) }; if r == 0 { 0 } else { r + R_JOBS } }
+/// The code that a process ended with, if its record says it, and when.
+pub fn said(o: u64) -> Option<(u64, u64)> { let r = peek(o + PEER_RECORD); if r != 0 && peek(r + R_ENDED) != 0 { Some((peek(r + R_CODE), peek(r + R_WHEN))) } else { None } }
+/// This process ends another: its record has the code first, as the host's kill gives none.
+pub fn kill<S: Sys>(s: &S, o: u64, code: u64) {
+    let r = peek(o + PEER_RECORD);
+    if r != 0 { ends(s, r, peek(o + crate::child::HOST_ID), code); }
+    s.kill(peek(o + crate::child::HOST_ID));
 }
 
 /// OpenProcess on a process of the session that this one didn't start: a new object for it.
@@ -169,25 +208,22 @@ pub fn peer(o: u64) -> bool { peek(o + TYPE) == PROCESS_OBJECT && peek(o + PEER_
 /// What the record says of the process now: whether it ended, and its code.
 pub fn refresh<S: Sys>(s: &S, o: u64) {
     if !peer(o) || peek(o + SIGNAL) != 0 { return; }
-    let r = peek(o + PEER_RECORD);
     // Ended once the host's process is gone, as a wait on Windows ends when nothing of the process runs.
     let gone = !s.alive(peek(o + crate::child::HOST_ID));
     if !gone { return; }
     // One that ended without saying so was ended by a fault of its own.
-    let code = if peek(r + R_ENDED) != 0 { peek(r + R_CODE) } else { ACCESS_VIOLATION };
+    let (code, when) = said(o).unwrap_or((ACCESS_VIOLATION, 0));
     poke(o + CODE, code & 0xFFFFFFFF);
-    poke(o + ENDED, s.now());
+    poke(o + ENDED, if when != 0 { when } else { s.now() });
     poke(o + SIGNAL, 1);
 }
 
-/// TerminateProcess on it: its record has the code first, as the host's kill gives none.
+/// Whether another process has ended: nobody can end it again.
+pub fn over<S: Sys>(s: &S, o: u64) -> bool { refresh(s, o); crate::child::other(o) && peek(o + SIGNAL) != 0 }
+/// TerminateProcess on it.
 pub fn terminate<S: Sys>(s: &S, o: u64, code: u64) {
     refresh(s, o);
-    if peek(o + SIGNAL) != 0 { return; }
-    let r = peek(o + PEER_RECORD);
-    poke(r + R_CODE, code & 0xFFFFFFFF);
-    poke(r + R_ENDED, 1);
-    s.kill(peek(o + crate::child::HOST_ID));
+    if peek(o + SIGNAL) == 0 { kill(s, o, code); }
 }
 
 pub fn closed<S: Sys>(s: &S, o: u64) {
@@ -426,7 +462,7 @@ pub fn end_program<S: Sys>(s: &S, all: u64, count: u64) {
     let mut i = 1u64;
     while i < count { end(s, peek(all + 8 * i)); i += 1; }
     let r = own_record(s);
-    if r != 0 { poke(r + R_CODE, 1); poke(r + R_ENDED, 1); }
+    if r != 0 { ends(s, r, s.host_id(), 1); }
     s.kill(s.host_id());
 }
 fn hex_of(at: u64, digits: u64) -> u64 {
@@ -435,8 +471,16 @@ fn hex_of(at: u64, digits: u64) -> u64 {
     while k < digits { let c = peek8(at + k); v = (v << 4) | if c >= 97 { c - 87 } else { c - 48 }; k += 1; }
     v
 }
+/// The path of another process's program by its record, and of this one's: the ImagePathName of its parameters.
+pub fn path_of(o: u64) -> Wide { let r = peek(o + PEER_RECORD); if r == 0 { Wide { at: 0, count: 0 } } else { Wide { at: r + R_PATH, count: peek(r + R_PATH_COUNT) } } }
+pub fn path_here<S: Sys>(s: &S) -> Wide { let p = s.p(PARAMETERS); Wide { at: peek(p + 0x68), count: peek16(p + 0x60) / 2 } }
 /// When the process of an object started, or 0 if nothing tells.
 pub fn born(o: u64) -> u64 { let r = peek(o + PEER_RECORD); if r != 0 { peek(r + R_BORN) } else { 0 } }
+/// The same of this process, each time the same.
+pub fn born_here<S: Sys>(s: &S) -> u64 { let r = own_record(s); if r != 0 { peek(r + R_BORN) } else { s.now() - (s.ticks() - s.p(START_TICKS)) } }
+
+/// The number of the process that started the one of an object, or 0.
+pub fn parent(o: u64) -> u64 { let r = peek(o + PEER_RECORD); if r != 0 { peek(r + R_PARENT) } else { 0 } }
 
 /// NtQuerySystemInformation's SystemProcessInformation: the processes of the session one behind the other, each a
 /// SYSTEM_PROCESS_INFORMATION of 256 bytes, 184 of 32 bits', its threads as SYSTEM_THREAD_INFORMATION of 80 or 64, and its name. The times of
@@ -490,6 +534,12 @@ pub fn system_processes<S: Sys>(s: &S, to: u64, size: u64, got: u64) -> Answer {
             let t = list + ENTRY_SIZE * k;
             if peek(t + E_KIND) != KIND_THREAD || peek(t + E_OWNER) != number { continue; }
             let q = p + head + each * threads;
+            // Where it began: of this process's own threads alone.
+            if number == me {
+                let mut its = s.p(THREADS);
+                while its != 0 && peek(its + THREAD_ID) != peek(t + E_NUMBER) { its = peek(its + NEXT_THREAD); }
+                word(q + 24 + w, crate::threads::start_of(s, its));
+            }
             word(q + 24 + 2 * w, number);
             word(q + 24 + 3 * w, peek(t + E_NUMBER));
             poke32(q + 24 + 4 * w, 8);
@@ -637,12 +687,8 @@ pub fn K32EnumProcesses<S: Sys>(s: &S, to: u64, room: u64, got: u64) -> Answer {
 /// QueryFullProcessImageNameW and A: a path of Windows, as flags 0 asks.
 pub fn image_of<S: Sys>(s: &S, h: u64) -> Option<Wide> {
     let Ok(o) = object::get(s, h, PROCESS_OBJECT) else { return None; };
-    if peer(o) { let r = peek(o + PEER_RECORD); return Some(Wide { at: r + R_PATH, count: peek(r + R_PATH_COUNT) }); }
-    if !crate::child::other(o) {
-        // The ImagePathName of the process's parameters.
-        let p = s.p(PARAMETERS);
-        return Some(Wide { at: peek(p + 0x68), count: peek16(p + 0x60) / 2 });
-    }
+    if peer(o) { return Some(path_of(o)); }
+    if !crate::child::other(o) { return Some(path_here(s)); }
     // A child's record, which its object holds.
     let r = peek(o + PEER_RECORD);
     if r == 0 { return None; }

@@ -444,6 +444,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `RtlClearBits` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtlclearbits) | – | Waits | Waits |
 | `RtlCompareMemory` | ntdll.dll, kernelbase.dll, kernel32.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcomparememory) | 1 fields | Waits | Waits |
 | `RtlCompareUnicodeString` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcompareunicodestring) | – | Waits | Waits |
+| `RtlConvertDeviceFamilyInfoToString` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlconvertdevicefamilyinfotostring) | – | Waits | Waits |
 | `RtlCopyMemory` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcopymemory) | – | Waits | Waits |
 | `RtlCopyUnicodeString` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcopyunicodestring) | – | Waits | Waits |
 | `RtlCreateEnvironment` | ntdll.dll | implemented | `runtime/src/native_start.rt` | no page of its own | – | Waits | Waits |
@@ -462,6 +463,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `RtlDestroyEnvironment` | ntdll.dll | implemented | `runtime/src/native_start.rt` | no page of its own | – | Waits | Waits |
 | `RtlDestroyHeap` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtldestroyheap) | – | Waits | Waits |
 | `RtlDestroyProcessParameters` | ntdll.dll | implemented | `runtime/src/native_start.rt` | no page of its own | – | Waits | Waits |
+| `RtlDllShutdownInProgress` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/devnotes/rtldllshutdowninprogress) | – | Waits | Waits |
 | `RtlDosPathNameToNtPathName_U` | ntdll.dll | implemented | `runtime/src/rtl.rt` | no page of its own | – | Waits | Waits |
 | `RtlDosPathNameToNtPathName_U_WithStatus` | ntdll.dll | implemented | `runtime/src/rtl.rt` | no page of its own | – | Waits | Waits |
 | `RtlDowncaseUnicodeChar` | ntdll.dll | implemented | `runtime/src/rtl.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-rtldowncaseunicodechar) | – | Waits | Waits |

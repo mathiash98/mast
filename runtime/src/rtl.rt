@@ -152,6 +152,20 @@ pub fn RtlGetDeviceFamilyInfoEnum<S: Sys>(s: &S, version: u64, family: u64, form
     s.want32(form, 3)?;
     Ok(0)
 }
+/// RtlConvertDeviceFamilyInfoToString: the names of the family and the form, whose sizes in bytes with their zeros come back.
+/// Without room for both it says how much they need.
+pub fn RtlConvertDeviceFamilyInfoToString<S: Sys>(s: &S, family_size: u64, form_size: u64, family: u64, form: u64) -> Answer {
+    let (a, b) = (crate::own::ascii(s, b"Windows.Desktop"), crate::own::ascii(s, b"Desktop"));
+    let (room_a, room_b) = (s.r32(family_size)?, s.r32(form_size)?);
+    let (need_a, need_b) = (2 * a.count + 2, 2 * b.count + 2);
+    s.w32(family_size, need_a)?;
+    s.w32(form_size, need_b)?;
+    if family == 0 || form == 0 || room_a < need_a || room_b < need_b { return Ok(122); }
+    for (w, to) in [(a, family), (b, form)].iter() { s.give(*to, w.at, 2 * w.count)?; s.w16(*to + 2 * w.count, 0)?; }
+    Ok(0)
+}
+/// RtlDllShutdownInProgress: whether the process is ending, when a DLL that hears of it must not wait for other threads.
+pub fn RtlDllShutdownInProgress<S: Sys>(s: &S) -> Answer { Ok(if s.p(EXITING) != 0 { 1 } else { 0 }) }
 pub fn RtlGetVersion<S: Sys>(s: &S, to: u64) -> Answer {
     let size = s.r32(to)?;
     let p = s.span(to, if size == 284 { 284 } else { 276 }, WRITE)?;

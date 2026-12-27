@@ -658,6 +658,24 @@ pub fn pictured<S: Sys>(s: &S, v: u64, w: Wide, year: u64, month: u64, day: u64)
     put_system(p, days(year, month, day) * 864000000000);
     picture(s, v, w, p, true)
 }
+/// The day or the time as cmd's DATE and TIME have it: the user's short day, before it in the US the day of the week, and the time by
+/// the clock of 24 hours with hundredths, whose hour has a space for a first 0.
+pub fn clock_text<S: Sys>(s: &S, day: bool) -> Wide {
+    let p = crate::own::scratch(s, 16);
+    put_system(p, local_now(s));
+    let v = locale::user(s);
+    if day {
+        let style = if locale::english(v) { ascii(s, b"ddd MM/dd/yyyy") } else { match locale::fact(s, v, 0x1F, false) { Some(w) => w, None => ascii(s, b"yyyy-MM-dd") } };
+        return picture(s, v, style, p, true);
+    }
+    let mut b = Buffer::new(s);
+    if peek16(p + 8) < 10 { b.unit(32); }
+    b.wide(picture(s, v, ascii(s, b"H:mm:ss."), p, false));
+    let hundredths = peek16(p + 14) / 10;
+    if hundredths < 10 { b.unit(48); }
+    b.number(hundredths, true);
+    b.done()
+}
 fn formatted<S: Sys>(s: &S, v: u64, flags: u64, time: u64, given: Wide, has: bool, to: u64, room: u64, dates: bool, narrow: bool) -> Answer {
     if v == locale::NONE { return fail(s, ERROR_BAD_PARAMETER); }
     let p = crate::own::scratch(s, 16);

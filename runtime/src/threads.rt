@@ -100,6 +100,11 @@ pub fn create<S: Sys>(s: &S, size: u64, flags: u64, start: u64, parameter: u64, 
     Ok((h, number))
 }
 
+/// The function that a thread was made for, or for the first one the program's entry; 0 if it has ended.
+pub fn start_of<S: Sys>(s: &S, t: u64) -> u64 {
+    if t == 0 { 0 } else if peek(t + THREAD_ID) == (s.id() & !3) + 4 { peek(crate::module::nth(s, 0) + crate::module::ENTRY) } else { peek(t + START) }
+}
+
 fn unlink<S: Sys>(s: &S, t: u64) {
     let mut at = s.t(PROCESS) + THREADS;
     while peek(at) != 0 && peek(at) != t { at = peek(at) + NEXT_THREAD; }

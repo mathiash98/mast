@@ -1264,6 +1264,29 @@ u64 tape_host_statistics64(u64 host, u64 kind, u64 to, u64 count) {
     if (!r) keep(to, 4 * *(uint32_t *)P(count));
     return r;
 }
+// How long each processor ran programs, the system, nothing, and programs of low priority, as four numbers of 32 bits in ticks
+// of 10 ms: for at most this many, and how many there were.
+static u64 processor_counts(u64 to, u64 most) {
+    natural_t count = 0;
+    processor_info_array_t all = NULL;
+    mach_msg_type_number_t size = 0;
+    mach_port_t host = mach_host_self();
+    kern_return_t r = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, &count, &all, &size);
+    mach_port_deallocate(mach_task_self(), host);
+    if (r != KERN_SUCCESS) return 0;
+    if (count > most) count = (natural_t)most;
+    processor_cpu_load_info_t from = (processor_cpu_load_info_t)(void *)all;
+    uint32_t *out = P(to);
+    for (natural_t i = 0; i < count; i++) for (int k = 0; k < 4; k++) out[4 * i + (natural_t)k] = from[i].cpu_ticks[k == 0 ? CPU_STATE_USER : k == 1 ? CPU_STATE_SYSTEM : k == 2 ? CPU_STATE_IDLE : CPU_STATE_NICE];
+    vm_deallocate(mach_task_self(), (vm_address_t)all, size * sizeof(integer_t));
+    return count;
+}
+u64 tape_processor_counts(u64 to, u64 most) {
+    if (off()) return processor_counts(to, most);
+    u64 r = ANSWER(T_HOST_COUNTS, 1000, 0, processor_counts(to, most));
+    if (r) keep(to, 16 * r);
+    return r;
+}
 extern u64 mast_confine(u64 a, u64 b, u64 c, u64 d), mast_offline(void), mast_apps_update(void), mast_apps_tell(void), mast_app_add(u64 a, u64 b), mast_crash_report(u64 a, u64 b, u64 c);
 u64 tape_confine(u64 a, u64 b, u64 c, u64 d) { return off() ? mast_confine(a, b, c, d) : ANSWER32(T_CONFINE, 0, 0, mast_confine(a, b, c, d)); }
 u64 tape_offline(void) { return off() ? mast_offline() : ANSWER32(T_OFFLINE, 0, 0, mast_offline()); }

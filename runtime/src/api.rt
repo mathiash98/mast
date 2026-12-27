@@ -41,6 +41,7 @@ pub fn nt_NtEnumerateKey(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5
 pub fn nt_NtEnumerateValueKey(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtEnumerateValueKey(&s, a0, a1, a2, a3, a4, a5); finish(&s, m, r) }
 pub fn nt_NtQueryKey(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtQueryKey(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn nt_NtFlushKey(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtFlushKey(&s, a0); finish(&s, m, r) }
+pub fn nt_NtPowerInformation(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtPowerInformation(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn nt_NtQueryInformationProcess(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtQueryInformationProcess(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn nt_NtQueryInformationThread(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtQueryInformationThread(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn nt_NtSetInformationThread(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::nt::NtSetInformationThread(&s, a0, a1, a2, a3); finish(&s, m, r) }
@@ -97,6 +98,8 @@ pub fn rtl_RtlGetVersion(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; le
 pub fn rtl_RtlVerifyVersionInfo(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlVerifyVersionInfo(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn rtl_RtlQueryElevationFlags(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlQueryElevationFlags(&s, a0); finish(&s, m, r) }
 pub fn rtl_RtlGetDeviceFamilyInfoEnum(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlGetDeviceFamilyInfoEnum(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn rtl_RtlConvertDeviceFamilyInfoToString(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlConvertDeviceFamilyInfoToString(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn rtl_RtlDllShutdownInProgress(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlDllShutdownInProgress(&s); finish(&s, m, r) }
 pub fn rtl_RtlGetNtVersionNumbers(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlGetNtVersionNumbers(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn rtl_RtlGetLastWin32Error(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlGetLastWin32Error(&s); finish(&s, m, r) }
 pub fn rtl_RtlSetLastWin32Error(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::rtl::RtlSetLastWin32Error(&s, a0); finish(&s, m, r) }
@@ -4396,7 +4399,10 @@ pub fn display_GetPixelFormat(t: u64, a0: u64) -> u64 { let s = Mac { thread: t 
 pub fn display_SwapBuffers(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::display::SwapBuffers(&s, a0); finish(&s, m, r) }
 pub fn display_SetDeviceGammaRamp(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::display::SetDeviceGammaRamp(&s, a0, a1); finish(&s, m, r) }
 pub fn display_GetDeviceGammaRamp(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::display::GetDeviceGammaRamp(&s, a0, a1); finish(&s, m, r) }
+pub fn d3dkmt_D3DKMTEnumAdapters(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTEnumAdapters(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTEnumAdapters2(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTEnumAdapters2(&s, a0); finish(&s, m, r) }
+pub fn d3dkmt_D3DKMTEnumAdapters3(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTEnumAdapters3(&s, a0); finish(&s, m, r) }
+pub fn d3dkmt_D3DKMTOpenAdapterFromDeviceName(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTOpenAdapterFromDeviceName(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTOpenAdapterFromLuid(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTOpenAdapterFromLuid(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTOpenAdapterFromGdiDisplayName(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTOpenAdapterFromGdiDisplayName(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTOpenAdapterFromHdc(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTOpenAdapterFromHdc(&s, a0); finish(&s, m, r) }
@@ -4448,6 +4454,8 @@ pub fn d3dkmt_D3DKMTWaitForSynchronizationObject2(t: u64, a0: u64) -> u64 { let 
 pub fn d3dkmt_D3DKMTQueryVideoMemoryInfo(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTQueryVideoMemoryInfo(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTQueryStatistics(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTQueryStatistics(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTCheckVidPnExclusiveOwnership(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTCheckVidPnExclusiveOwnership(&s, a0); finish(&s, m, r) }
+pub fn d3dkmt_D3DKMTCheckExclusiveOwnership(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTCheckExclusiveOwnership(&s); finish(&s, m, r) }
+pub fn d3dkmt_D3DKMTGetMultiPlaneOverlayCaps(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTGetMultiPlaneOverlayCaps(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTSetVidPnSourceOwner(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTSetVidPnSourceOwner(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTGetScanLine(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTGetScanLine(&s, a0); finish(&s, m, r) }
 pub fn d3dkmt_D3DKMTSetVidPnSourceOwner1(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::d3dkmt::D3DKMTSetVidPnSourceOwner1(&s, a0); finish(&s, m, r) }

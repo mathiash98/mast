@@ -35,6 +35,7 @@ NtEnumerateKey              status(handle,u32,u32,ptr,u32,ptr) implemented wdm
 NtEnumerateValueKey         status(handle,u32,u32,ptr,u32,ptr) implemented wdm
 NtQueryKey                  status(handle,u32,ptr,u32,ptr) implemented wdm
 NtFlushKey                  status(handle) implemented wdm
+NtPowerInformation          status(u32,ptr,u32,ptr,u32) partial https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntpoapi/nf-ntpoapi-ntpowerinformation
 NtQueryInformationProcess   status(handle,u32,ptr,u32,ptr) partial winternl
 NtQueryInformationThread    status(handle,u32,ptr,u32,ptr) partial winternl
 NtSetInformationThread      status(handle,u32,ptr,u32) partial ntifs
@@ -94,6 +95,8 @@ RtlGetVersion               status(ptr) implemented wdm
 RtlVerifyVersionInfo        status(ptr,u32,u64) implemented wdm
 RtlQueryElevationFlags      status(ptr) implemented -
 RtlGetDeviceFamilyInfoEnum  void(ptr,ptr,ptr) implemented winnt
+RtlConvertDeviceFamilyInfoToString u32(ptr,ptr,ptr,ptr) implemented winnt
+RtlDllShutdownInProgress    u8() implemented https://learn.microsoft.com/en-us/windows/win32/devnotes/rtldllshutdowninprogress
 RtlGetNtVersionNumbers      void(ptr,ptr,ptr) implemented -
 RtlGetLastWin32Error        u32() implemented -
 RtlSetLastWin32Error        void(u32) implemented -

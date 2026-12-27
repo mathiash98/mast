@@ -259,6 +259,7 @@ tape_ui runtime::host::mast_ui iiiiiii>i
 tape_gdi runtime::host::mast_gdi iiiiiii>i
 mach_host_self runtime::host::mach_host_self >i
 tape_host_statistics64 runtime::host::host_statistics64 iiii>i
+tape_processor_counts runtime::host::processor_counts ii>i
 tape_string_new runtime::host::CFStringCreateMutable ii>i
 tape_string_append runtime::host::CFStringAppendCharacters iii>i
 tape_string_normalize runtime::host::CFStringNormalize ii>i

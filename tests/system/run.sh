@@ -17,10 +17,10 @@ ${KIND:-x86_64}-w64-mingw32-gcc -s -O2 -Wall "$here/sdl.c" -o "$out/sdl.exe"
 mkdir -p "$out/elsewhere" && ln -s "$out/elsewhere" "$out/caches"    # behind a link, as for caches on another disk
 cd "$out"        # the program sees the folder that it was started in
 parts=("$@")
-[ $# != 0 ] || parts=(power atoms contexts resources volumes memory process texts paths pool crypto trustees services credentials registry images shell network windows drawing sections selections icons regions capabilities glyphs old_metafiles dde barriers shown small processors sets messages settings)
+[ $# != 0 ] || parts=(power atoms contexts resources volumes memory process texts paths pool crypto trustees services credentials registry adapters images shell network windows drawing sections selections icons regions capabilities glyphs old_metafiles dde barriers shown small processors sets messages settings)
 failed=0
 for name in "${parts[@]}"; do
-  [ "$name" != sdl ] && [ "$name" != controls ] && [ "$name" != zones ] && [ "$name" != remap ] && [ "$name" != exports ] || continue
+  [ "$name" != sdl ] && [ "$name" != controls ] && [ "$name" != zones ] && [ "$name" != remap ] && [ "$name" != exports ] && [ "$name" != hive ] || continue
   echo "$name"
   if timeout 60 "$mast" run "$out/program.exe" "$name" . | tee "$out/$name.txt" && grep -q "^$name: done, 0 failed" "$out/$name.txt"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
 done
@@ -48,5 +48,9 @@ if [ $# = 0 ] || [[ " $* " = *" exports "* ]]; then
   echo exports
   ${KIND:-x86_64}-w64-mingw32-gcc -s -O1 -Wall -static "$here/exports.c" -o "$out/exports.exe"
   if timeout 60 "$mast" run "$out/exports.exe"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
+fi
+if [ $# = 0 ] || [[ " $* " = *" hive "* ]]; then
+  echo hive
+  if MAST_OUT="$out/hive" "$here/hive.sh"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
 fi
 [ "$failed" = 0 ] && echo "system: passed" || { echo "system: $failed failed"; exit 1; }

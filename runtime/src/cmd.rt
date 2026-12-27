@@ -22,7 +22,8 @@ use crate::text;
 // The shell's record, which lasts as long as it.
 const LEVEL: u64 = 0;
 const ECHO: u64 = 8;
-/// 1 once `exit` asks to end, 2 for `exit /b` in a batch file, 3 for `goto :eof`.
+/// 1 once `exit` asks to end, 2 for `exit /b` in a batch file, 3 for `goto :eof`, 4 when a batch file ran another
+/// without `call`, which doesn't come back to it, 5 for `goto`, which leaves blocks and loops and goes on at the label.
 const LEAVE: u64 = 16;
 const CODE: u64 = 24;
 const BATCH: u64 = 32;
@@ -34,7 +35,9 @@ const PUSHED: u64 = 48;
 const STARTUP: u64 = 56;
 /// Whether `!NAME!` is expanded, after setlocal EnableDelayedExpansion.
 const DELAYED: u64 = 64;
-const SHELL_SIZE: u64 = 72;
+/// How many files for a command's output it has named.
+const FILES: u64 = 72;
+const SHELL_SIZE: u64 = 80;
 
 // A batch file's record: its text, where its next line is, its arguments and the file that called it.
 const B_TEXT: u64 = 0; // and its units at 8
@@ -52,13 +55,22 @@ const NOT_FOUND_LEVEL: u64 = 9009;
 
 fn space(c: u64) -> bool { c == 32 || c == 9 }
 /// The delimiters of arguments to its own commands and to batch files.
-fn delimiter(c: u64) -> bool { c == 32 || c == 9 || c == 44 || c == 59 || c == 61 }
+fn delimiter(c: u64) -> bool { c == 32 || c == 9 || c == 44 || c == 59 || c == 61 || c == 10 || c == 13 }
 fn trimmed(w: Wide) -> Wide {
     let mut a = 0u64;
     while a < w.count && (space(w.get(a)) || w.get(a) == 10 || w.get(a) == 13) { a += 1; }
     let mut b = w.count;
     while b > a && (space(w.get(b - 1)) || w.get(b - 1) == 10 || w.get(b - 1) == 13) { b -= 1; }
     w.from(a).first(b - a)
+}
+/// Without the blanks in front and the ends of lines: what `echo` prints keeps the blanks at its end, as on Windows.
+fn led(w: Wide) -> Wide {
+    let mut b = w.count;
+    while b > 0 && (w.get(b - 1) == 10 || w.get(b - 1) == 13) { b -= 1; }
+    let w = w.first(b);
+    let mut a = 0u64;
+    while a < w.count && (space(w.get(a)) || w.get(a) == 10 || w.get(a) == 13) { a += 1; }
+    w.from(a)
 }
 fn joined<S: Sys>(s: &S, parts: &[Wide]) -> Wide {
     let mut b = Buffer::new(s);
@@ -158,6 +170,7 @@ fn value_of<S: Sys>(s: &S, shell: u64, name: Wide) -> Option<Wide> {
             if name.is(b"cd") { return Some(k_files::current(s)); }
             if name.is(b"random") { let r = crate::own::scratch(s, 8); s.random(r, 2); b.number(peek16(r) & 0x7FFF, true); return Some(b.done()); }
             if name.is(b"cmdcmdline") { return Some(command_line(s)); }
+            if name.is(b"date") || name.is(b"time") { return Some(crate::k_text::clock_text(s, name.is(b"date"))); }
             None
         }
     }
@@ -261,7 +274,7 @@ fn expand_late<S: Sys>(s: &S, shell: u64, w: Wide) -> Wide {
     let mut i = 0u64;
     while i < w.count {
         let c = w.get(i);
-        if c == 94 && i + 1 < w.count { b.unit(w.get(i + 1)); i += 2; continue; }
+        if c == 94 && w.get(i + 1) == 33 { b.unit(33); i += 2; continue; }
         if c != 33 { b.unit(c); i += 1; continue; }
         let rest = w.from(i + 1);
         let end = rest.find(33);
@@ -414,13 +427,43 @@ fn prompt<S: Sys>(s: &S, h: u64) {
 
 /// Runs a line: commands joined by `&`, `&&`, `||` and new lines.
 fn run_text<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) {
-    let w = trimmed(w);
-    let w = if w.get(0) == 64 { trimmed(w.from(1)) } else { w };
+    let w = led(w);
+    let w = if w.get(0) == 64 { led(w.from(1)) } else { w };
     if w.count == 0 { return; }
-    let w = expand(s, shell, w);
+    let w = expand(s, shell, one_line(s, w));
     run_expanded(s, shell, w, std);
 }
-fn run_expanded<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) {
+/// Without each `^` at the end of a line and the line's end after it, by which a command goes on in the next one.
+fn one_line<S: Sys>(s: &S, w: Wide) -> Wide {
+    if w.find(94) == w.count || w.find(10) == w.count { return w; }
+    let mut b = Buffer::new(s);
+    let (mut i, mut quoted) = (0u64, false);
+    while i < w.count {
+        let c = w.get(i);
+        if c == 34 { quoted = !quoted; }
+        if c == 94 && !quoted {
+            let n = if w.get(i + 1) == 13 && w.get(i + 2) == 10 { 3 } else if w.get(i + 1) == 10 { 2 } else { 0 };
+            if n != 0 { i += n; continue; }
+            b.unit(c);
+            i += 1;
+            if i < w.count { b.unit(w.get(i)); i += 1; }
+            continue;
+        }
+        b.unit(c);
+        i += 1;
+    }
+    b.done()
+}
+/// Whether a command takes all the rest of its line as its own: `if` and `for`, whose commands may have `&` and `|`
+/// between them, and a remark.
+fn to_the_end(w: Wide) -> bool {
+    let w = trimmed(w);
+    let w = if w.get(0) == 64 { trimmed(w.from(1)) } else { w };
+    let (word, _) = first_word(w);
+    word.is(b"if") || word.is(b"for") || word.is(b"rem")
+}
+/// It tells whether the last command that ran succeeded.
+fn run_expanded<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> bool {
     // 0: none before, 1: &, 2: &&, 3: ||.
     let mut op = 0u64;
     let mut good = true;
@@ -444,16 +487,17 @@ fn run_expanded<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) {
                 else if c == 38 { if w.get(i + 1) == 38 { cut = 2; width = 2; } else { cut = 1; width = 1; } }
                 else if c == 124 && w.get(i + 1) == 124 { cut = 3; width = 2; }
                 else if c == 10 { cut = 1; width = 1; }
+                if cut != 0 && c != 10 && to_the_end(w.from(start).first(i - start)) { i += width; continue; }
             }
         }
         if end || cut != 0 {
-            let part = trimmed(w.from(start).first(i - start));
+            let part = led(w.from(start).first(i - start));
             let skip = (op == 2 && !good) || (op == 3 && good);
             if part.count != 0 && !skip {
                 good = run_pipeline(s, shell, part, std);
-                if peek(shell + LEAVE) != 0 { return; }
+                if peek(shell + LEAVE) != 0 { return good; }
             }
-            if end { return; }
+            if end { return good; }
             op = cut;
             i += width;
             start = i;
@@ -465,8 +509,9 @@ fn run_expanded<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) {
 /// Whether a `(` opens a block: at the start of a command, after `else` or `do`, or in the condition of `if`.
 fn depth_opens(w: Wide, start: u64, at: u64) -> bool {
     let before = trimmed(w.from(start).first(at - start));
-    before.count == 0 || ends_word(before, b"else") || ends_word(before, b"do") || before.starts(b"if ") || before.starts(b"for ")
-        || before.get(before.count - 1) == 40
+    let before = if before.get(0) == 64 { trimmed(before.from(1)) } else { before };
+    let last = if before.count == 0 { 40 } else { before.get(before.count - 1) };
+    last == 40 || last == 38 || last == 124 || ends_word(before, b"else") || ends_word(before, b"do") || before.starts(b"if ") || before.starts(b"for ")
 }
 fn ends_word(w: Wide, word: &[u8]) -> bool {
     let n = word.len() as u64;
@@ -477,6 +522,7 @@ fn ends_word(w: Wide, word: &[u8]) -> bool {
 /// succeeded, for `&&` and `||`: a program that gave 0, or its own command that didn't fail.
 fn run_pipeline<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> bool {
     let mut parts = Buffer::new(s);
+    let whole = to_the_end(w);
     let (mut start, mut i, mut quoted, mut depth) = (0u64, 0u64, false, 0u64);
     while i <= w.count {
         let c = w.get(i);
@@ -484,7 +530,7 @@ fn run_pipeline<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> bool {
         if i < w.count && c == 34 { quoted = !quoted; }
         if i < w.count && !quoted && c == 40 { depth += 1; }
         if i < w.count && !quoted && c == 41 && depth > 0 { depth -= 1; }
-        if i == w.count || (!quoted && depth == 0 && c == 124) {
+        if i == w.count || (!quoted && depth == 0 && c == 124 && !whole) {
             parts.u64(w.at + 2 * start);
             parts.u64(least(i, w.count) - start);
             start = i + 1;
@@ -496,41 +542,117 @@ fn run_pipeline<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> bool {
         return match start_command(s, shell, w, std) {
             Ok(Some(h)) => { let level = wait(s, h); object::close(s, h); set_level(shell, level); level == 0 }
             Ok(None) => true,
-            Err(level) => { set_level(shell, level); false }
+            Err(level) => { set_level(shell, level); level == 0 }
         };
     }
-    // The pipes between the commands, and which of them run on: programs, which this one waits for.
+    // The ends between the commands, the files that stand for some, and which of the commands run on: programs, which this one waits for.
     let mut ends = Buffer::new(s);
+    let mut files = Buffer::new(s);
     let mut running = Buffer::new(s);
     let mut input = std[0];
+    // Files whose text goes into a pipe, each with the pipe's end, once all of the commands run; and whether `input` is that pipe.
+    let mut waiting = Buffer::new(s);
+    let mut piped = false;
     let mut k = 0u64;
     let mut level = 0u64;
     while k < count {
-        let part = trimmed(nth(&parts, k));
+        let part = led(nth(&parts, k));
         let last = k + 1 == count;
+        k += 1;
+        // What runs in this process is over before the next command begins to read, so a pipe could fill up for ever: a file can't.
+        if !last && runs_here(s, part) {
+            let name = output_file(s, shell);
+            let h = open_for(s, name, false, false);
+            if h != 0 {
+                if let Ok(Some(p)) = start_command(s, shell, part, [input, h, std[2]]) { running.u64(p); }
+                poke(shell + LEAVE, 0);
+                object::close(s, h);
+                let text = open_for(s, name, true, false);
+                files.u64(name.at);
+                files.u64(name.count);
+                // The next command reads from a pipe, as on Windows, where that can't stop both: little fits in at once, and
+                // more goes after it when nothing else here has to end first.
+                let few = match k_files::stat_of(s, text) { Ok((_, st)) => st.size <= 4096, Err(_) => false };
+                let mut others = false;
+                let mut j = k;
+                while j < count { others = others || runs_here(s, led(nth(&parts, j))); j += 1; }
+                input = text;
+                if few || !others {
+                    if let Ok((r, w2)) = child::make_pipe(s, false) {
+                        if few { pour(s, text, w2); } else { waiting.u64(text); waiting.u64(w2); }
+                        input = r;
+                        piped = true;
+                    }
+                }
+                ends.u64(input);
+                continue;
+            }
+        }
         let (r, out) = if last { (0, std[1]) } else {
             match child::make_pipe(s, false) { Ok((r, w2)) => { ends.u64(r); ends.u64(w2); (r, w2) } Err(_) => (0, std[1]) }
         };
+        let before = running.size;
         match start_command(s, shell, part, [input, out, std[2]]) {
             Ok(Some(h)) => running.u64(h),
-            Ok(None) => {}
+            Ok(None) => level = if peek(shell + LEAVE) != 0 { peek(shell + LEVEL) } else { 0 },
             Err(l) => level = l,
         }
-        // This end belongs to the command now.
+        // Each side of a pipe is as in a shell of its own, which alone it ends.
+        poke(shell + LEAVE, 0);
+        // These ends belong to the command now.
+        if piped { object::close(s, input); let at = ends.size - if last { 8 } else { 24 }; poke(ends.at + at, 0); piped = false; }
+        if last { let mut j = 0u64; while 16 * j < waiting.size { pour(s, peek(waiting.at + 16 * j), peek(waiting.at + 16 * j + 8)); j += 1; } }
         if !last { object::close(s, out); poke(ends.at + ends.size - 8, 0); }
+        else if running.size != before {
+            // The last one's code counts, and it reads to the end of what the others write.
+            level = wait(s, peek(running.at + before));
+        }
         input = r;
-        k += 1;
     }
     let mut e = 0u64;
     while e < ends.size { if peek(ends.at + e) != 0 { object::close(s, peek(ends.at + e)); } e += 8; }
     let mut j = 0u64;
     while j < running.size {
-        level = wait(s, peek(running.at + j));
+        wait(s, peek(running.at + j));
         object::close(s, peek(running.at + j));
         j += 8;
     }
+    let mut f = 0u64;
+    while 16 * f < files.size { let _ = k_files::delete_file(s, nth(&files, f)); f += 1; }
     set_level(shell, level);
     level == 0
+}
+/// Puts the whole of a file into a pipe, unless nobody reads it any more, and closes both.
+fn pour<S: Sys>(s: &S, from: u64, to: u64) {
+    if let (Ok(f), Ok(p)) = (object::get(s, from, FILE), object::get(s, to, FILE)) {
+        let room = crate::own::scratch(s, 0x10000);
+        while let Ok(n) = file::read(s, f, room, 0x10000, None) {
+            let mut at = 0u64;
+            while at < n { match file::write(s, p, room + at, n - at, None) { Ok(m) if m != 0 => at += m, _ => break } }
+            if n == 0 || at < n { break; }
+        }
+    }
+    object::close(s, from);
+    object::close(s, to);
+}
+/// Whether a command runs in this process and to its end before the next one starts: a block, its own command or a batch file.
+fn runs_here<S: Sys>(s: &S, part: Wide) -> bool {
+    let w = if part.get(0) == 64 { trimmed(part.from(1)) } else { part };
+    if w.get(0) == 40 || to_the_end(w) { return true; }
+    let (word, _) = first_word(w);
+    own(word) || match find_program(s, unquoted(word)) { Some(path) => is_batch(path), None => false }
+}
+/// A file for the output of a command, which no other shell and no command inside of this one has.
+fn output_file<S: Sys>(s: &S, shell: u64) -> Wide {
+    poke(shell + FILES, peek(shell + FILES) + 1);
+    let mut b = Buffer::new(s);
+    b.wide(k_files::temporary(s));
+    b.ascii(b"mast-");
+    b.number(s.id(), true);
+    b.unit(45);
+    b.number(peek(shell + FILES), true);
+    b.ascii(b".tmp");
+    b.done()
 }
 fn set_level(shell: u64, level: u64) { poke(shell + LEVEL, level & 0xFFFFFFFF); }
 fn wait<S: Sys>(s: &S, h: u64) -> u64 {
@@ -542,25 +664,27 @@ fn wait<S: Sys>(s: &S, h: u64) -> u64 {
 /// Starts a command: a program, whose handle comes back to wait for, or its own command or a batch file, which
 /// run to their end first. Err is the level of one that failed.
 fn start_command<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Result<Option<u64>, u64> {
-    let w = expand_late(s, shell, trimmed(w));
-    let w = if w.get(0) == 64 { trimmed(w.from(1)) } else { w };
-    if w.count == 0 { return Ok(None); }
+    let w = led(w);
+    let w = if w.get(0) == 64 { led(w.from(1)) } else { w };
+    if trimmed(w).count == 0 { return Ok(None); }
     // A block, and the redirections after it.
     if w.get(0) == 40 {
         let close = matching(w, 0);
         let (inner, after) = (w.from(1).first(close - 1), w.from(close + 1));
-        let Some((_, std2, opened)) = redirections(s, after, std) else { return Err(1); };
-        run_expanded(s, shell, inner, std2);
+        let Some((_, std2, opened)) = redirections(s, shell, after, std) else { return Err(1); };
+        let good = run_expanded(s, shell, inner, std2);
         close_all(s, &opened);
-        return Ok(None);
+        return if good { Ok(None) } else { Err(peek(shell + LEVEL)) };
     }
     let (word, rest) = first_word(w);
-    if word.is(b"if") { return Ok(command_if(s, shell, rest, std)); }
-    if word.is(b"for") { return Ok(command_for(s, shell, rest, std)); }
+    if word.is(b"if") { return command_if(s, shell, rest, std); }
+    if word.is(b"for") { return command_for(s, shell, rest, std); }
     if word.is(b"rem") || word.starts(b"::") { return Ok(None); }
-    let Some((text_of, std2, opened)) = redirections(s, w, std) else { return Err(1); };
+    let Some((text_of, std2, opened)) = redirections(s, shell, w, std) else { return Err(1); };
+    // Last, so that signs in a value mean nothing.
+    let text_of = expand_late(s, shell, text_of);
     let (word, rest) = first_word(text_of);
-    let r = if own(word) { own_command(s, shell, word, rest, std2).map(|_| None) } else { program(s, shell, unquoted(word), text_of, std2) };
+    let r = if own(word) { own_command(s, shell, word, rest, std2).map(|_| None) } else { program(s, shell, unquoted(word), trimmed(text_of), std2) };
     close_all(s, &opened);
     r
 }
@@ -578,7 +702,7 @@ fn matching(w: Wide, open: u64) -> u64 {
 
 /// Takes `>`, `>>`, `<`, `2>` and `2>&1` out of a command: what is left, its three handles, and the handles opened
 /// for it, which close after it.
-fn redirections<S: Sys>(s: &S, w: Wide, std: [u64; 3]) -> Option<(Wide, [u64; 3], Buffer<S>)> {
+fn redirections<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<(Wide, [u64; 3], Buffer<S>)> {
     let mut out = Buffer::new(s);
     let mut opened = Buffer::new(s);
     let mut handles = std;
@@ -606,7 +730,7 @@ fn redirections<S: Sys>(s: &S, w: Wide, std: [u64; 3]) -> Option<(Wide, [u64; 3]
         let start = i;
         let mut q = false;
         while i < w.count && (q || (!space(w.get(i)) && w.get(i) != 62 && w.get(i) != 60 && w.get(i) != 124 && w.get(i) != 38)) { if w.get(i) == 34 { q = !q; } i += 1; }
-        let name = unquoted(w.from(start).first(i - start));
+        let name = unquoted(expand_late(s, shell, w.from(start).first(i - start)));
         let h = open_for(s, name, c == 60, append);
         if h == 0 {
             say_ascii(s, std[2], b"The system cannot find the file specified.\r\n");
@@ -616,7 +740,7 @@ fn redirections<S: Sys>(s: &S, w: Wide, std: [u64; 3]) -> Option<(Wide, [u64; 3]
         opened.u64(h);
         handles[which as usize] = h;
     }
-    Some((trimmed(out.done()), handles, opened))
+    Some((led(out.done()), handles, opened))
 }
 fn open_for<S: Sys>(s: &S, name: Wide, read: bool, append: bool) -> u64 {
     // GENERIC_READ or GENERIC_WRITE; OPEN_EXISTING, OPEN_ALWAYS or CREATE_ALWAYS.
@@ -701,14 +825,18 @@ fn program<S: Sys>(s: &S, shell: u64, name: Wide, whole: Wide, std: [u64; 3]) ->
     };
     if is_batch(path) {
         let (_, args) = first_word(whole);
-        return Err(batch(s, shell, path, name, args, std, false));
+        let inside = peek(shell + BATCH) != 0;
+        let level = batch(s, shell, path, name, args, std, false);
+        // The one that it was started from doesn't go on, unless that was by `call`.
+        if inside && peek(shell + LEAVE) == 0 { poke(shell + LEAVE, 4); }
+        return Err(level);
     }
-    start_program(s, shell, path, whole, std, false).map(Some)
+    start_program(s, shell, path, whole, std, false, NONE).map(Some)
 }
-fn start_program<S: Sys>(s: &S, shell: u64, path: Wide, line: Wide, std: [u64; 3], new_group: bool) -> Result<u64, u64> {
+fn start_program<S: Sys>(s: &S, shell: u64, path: Wide, line: Wide, std: [u64; 3], new_group: bool, folder: Wide) -> Result<u64, u64> {
     let startup = peek(shell + STARTUP);
     for i in 0..3u64 { poke(startup + 0x50 + 8 * i, std[i as usize]); }
-    let start = Start { image: path, line, environment: NONE, folder: NONE, flags: if new_group { 0x200 } else { 0 }, startup, inherit: true, token: 0 };
+    let start = Start { image: path, line, environment: NONE, folder, flags: if new_group { 0x200 } else { 0 }, startup, inherit: true, token: 0 };
     match child::create(s, &start) {
         Ok(r) => { object::close(s, r.thread); Ok(r.process) }
         Err(e) => {
@@ -760,7 +888,8 @@ fn batch<S: Sys>(s: &S, shell: u64, path: Wide, typed: Wide, args: Wide, std: [u
         if shown.get(0) != 58 { run_text(s, shell, shown, std); }
         s.set_t(crate::own::SCRATCH, mark);
         let leave = peek(shell + LEAVE);
-        if leave != 0 { if leave != 1 { poke(shell + LEAVE, 0); } break; }
+        if leave != 0 && leave != 1 { poke(shell + LEAVE, 0); }
+        if leave != 0 && leave != 5 { break; }
     }
     // What setlocal kept in it ends with it.
     while depth_of(shell) > peek(b + B_LOCALS) { end_local(s, shell); }
@@ -792,14 +921,22 @@ fn next_line(b: u64) -> Option<Wide> {
     if at >= all.count { return None; }
     let mut i = at;
     let (mut depth, mut quoted) = (0i64, false);
+    // A remark's or a label's parentheses are text.
+    let mut k = at;
+    while k < all.count && (space(all.get(k)) || all.get(k) == 64) { k += 1; }
+    let text = all.get(k) == 58 || all.from(k).first(4).is(b"rem ");
     while i < all.count {
         let c = all.get(i);
+        if text { if c == 10 { break; } i += 1; continue; }
+        // `^` takes the meaning from what follows, also from the end of a line.
+        if c == 94 && !quoted { i += if all.get(i + 1) == 13 { 3 } else { 2 }; continue; }
         if c == 34 { quoted = !quoted; }
         if c == 10 { quoted = false; if depth <= 0 { break; } }
-        if !quoted && c == 40 { depth += 1; }
+        if !quoted && c == 40 && (depth > 0 || depth_opens(all, at, i)) { depth += 1; }
         if !quoted && c == 41 { depth -= 1; }
         i += 1;
     }
+    let i = least(i, all.count);
     poke(b + B_AT, i + 1);
     Some(all.from(at).first(i - at))
 }
@@ -890,22 +1027,26 @@ fn own_command<S: Sys>(s: &S, shell: u64, word: Wide, rest: Wide, std: [u64; 3])
         if batch_now == 0 { return Ok(()); }
         if args.is(b":eof") { poke(shell + LEAVE, 3); return Ok(()); }
         if !goto(batch_now, args) { say_ascii(s, std[2], b"The system cannot find the batch label specified - "); line(s, std[2], args); poke(shell + LEAVE, 3); return Err(1); }
+        poke(shell + LEAVE, 5);
         return Ok(());
     }
     if word.is(b"call") {
+        // It looks for variables once more, so that `call set A=%%B%%` works.
+        let args = expand(s, shell, args);
         if args.get(0) == 58 && batch_now != 0 {
             let (label, rest2) = first_word(args);
             let level = batch(s, shell, label, label, rest2, std, true);
             set_level(shell, level);
-            return Ok(());
+            return if level == 0 { Ok(()) } else { Err(level) };
         }
         let level = match start_command(s, shell, args, std) {
             Ok(Some(h)) => { let l = wait(s, h); object::close(s, h); l }
-            Ok(None) => peek(shell + LEVEL),
+            Ok(None) => return Ok(()),
             Err(l) => l,
         };
+        if peek(shell + LEAVE) == 4 { poke(shell + LEAVE, 0); }
         set_level(shell, level);
-        return Ok(());
+        return if level == 0 { Ok(()) } else { Err(level) };
     }
     if word.is(b"shift") { if batch_now != 0 { poke(batch_now + B_SHIFT, peek(batch_now + B_SHIFT) + 1); } return Ok(()); }
     if word.is(b"setlocal") {
@@ -975,30 +1116,9 @@ fn own_command<S: Sys>(s: &S, shell: u64, word: Wide, rest: Wide, std: [u64; 3])
     }
     if word.is(b"rd") || word.is(b"rmdir") { return remove(s, args, std, true); }
     if word.is(b"del") || word.is(b"erase") { return remove(s, args, std, false); }
-    if word.is(b"copy") || word.is(b"move") || word.is(b"ren") || word.is(b"rename") {
-        let names = words(s, args);
-        let mut plain = Buffer::new(s);
-        let mut i = 0u64;
-        while 16 * i < names.size { let a = nth(&names, i); if a.get(0) != 47 { plain.u64(a.at); plain.u64(a.count); } i += 1; }
-        if plain.size < 32 { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Err(1); }
-        let (from, mut to) = (unquoted(nth(&plain, 0)), unquoted(nth(&plain, 1)));
-        if word.is(b"ren") || word.is(b"rename") {
-            let folder = from.first(from.after_last(92));
-            to = joined(s, &[folder, to]);
-        }
-        // Into a folder: under the same name.
-        if let Ok(f) = k_files::found(s, crate::path::full(s, to)) {
-            if f.stat.kind == FOLDER {
-                let name = from.from(from.after_last(92));
-                let sep = if to.get(to.count - 1) == 92 { NONE } else { ascii(s, b"\\") };
-                to = joined(s, &[to, sep, name]);
-            }
-        }
-        let ok = if word.is(b"copy") { k_files::copied(s, from, to, false).unwrap_or(0) } else { k_files::moved(s, from, to, 1).unwrap_or(0) };
-        if ok == 0 { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); return Err(1); }
-        if word.is(b"copy") { say_ascii(s, out, b"        1 file(s) copied.\r\n"); }
-        return Ok(());
-    }
+    if word.is(b"copy") { return command_copy(s, args, std); }
+    if word.is(b"move") { return command_move(s, args, std); }
+    if word.is(b"ren") || word.is(b"rename") { return command_rename(s, args, std); }
     if word.is(b"start") { return command_start(s, shell, args, std); }
     if word.is(b"path") {
         if args.count == 0 {
@@ -1028,28 +1148,332 @@ fn make_folders<S: Sys>(s: &S, path: Wide) -> bool {
     }
     true
 }
+// Files by their patterns.
+
+fn wild(w: Wide) -> bool { w.find(42) < w.count || w.find(63) < w.count }
+fn under<S: Sys>(s: &S, folder: Wide, name: Wide) -> Wide { crate::shellapi::join(s, folder, name) }
+/// The names in a folder that fit a pattern, in the order of the alphabet, as a disk of Windows gives them: a place, units and the
+/// FILE_ATTRIBUTE_ bits of each, 24 bytes. A link of the Mac's has 0x400 too, as nothing goes on into it.
+fn listing<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Buffer<S> {
+    let mut list = Buffer::new(s);
+    let Ok(spot) = crate::path::resolve(s, folder) else { return list; };
+    let Ok((at, size)) = file::names(s, spot.drive, spot.path) else { return list; };
+    let mut i = 0u64;
+    while i < size {
+        let mut n = 0u64;
+        while peek8(at + i + 1 + n) != 0 { n += 1; }
+        let (name, _) = text::widen(s, text::UTF8, at + i + 1, n);
+        if crate::path::fits(name, pattern) {
+            if let Ok(f) = k_files::found(s, under(s, folder, name)) {
+                list.u64(name.at);
+                list.u64(name.count);
+                list.u64(file::attributes(s, f.root, &f.stat) | if peek8(at + i) == 10 { 0x400 } else { 0 });
+            }
+        }
+        i += n + 2;
+    }
+    // Pairs of runs that are in order are joined into runs twice as long.
+    let other = crate::own::scratch(s, list.size);
+    let (mut from, mut to, mut run) = (list.at, other, 24u64);
+    while run < list.size {
+        let mut start = 0u64;
+        while start < list.size {
+            let (middle, end) = (least(start + run, list.size), least(start + 2 * run, list.size));
+            let (mut a, mut b, mut k) = (start, middle, start);
+            while k < end {
+                let first = b >= end || (a < middle && text::compare(Wide { at: peek(from + a), count: peek(from + a + 8) }, Wide { at: peek(from + b), count: peek(from + b + 8) }, true) != 3);
+                copy(to + k, from + if first { a } else { b }, 24);
+                if first { a += 24; } else { b += 24; }
+                k += 24;
+            }
+            start = end;
+        }
+        let old = from;
+        from = to;
+        to = old;
+        run *= 2;
+    }
+    list.at = from;
+    list
+}
+/// What a name with a pattern means: what comes before the pattern as it was typed, the whole path of that folder, and its names that fit.
+fn listed<'a, S: Sys>(s: &'a S, typed: Wide) -> (Wide, Wide, Buffer<'a, S>) {
+    let (a, b) = (typed.after_last(92), typed.after_last(47));
+    let cut = most(most(a, b), if typed.get(1) == 58 { 2 } else { 0 });
+    let prefix = typed.first(cut);
+    let folder = crate::path::full(s, if cut == 0 { k_files::current(s) } else { prefix });
+    (prefix, folder, listing(s, folder, typed.from(cut)))
+}
+/// What follows a switch of one letter, as `d` in `/ad`; several may be in one word, as in `/s/b`.
+fn switch<S: Place>(names: &Buffer<S>, letter: u64) -> Option<Wide> {
+    let mut i = 0u64;
+    while 16 * i < names.size {
+        let mut w = nth(names, i);
+        i += 1;
+        while w.get(0) == 47 {
+            w = w.from(1);
+            let n = w.find(47);
+            if text::lower(w.get(0)) == letter { return Some(w.first(n).from(1)); }
+            w = w.from(n);
+        }
+    }
+    None
+}
+fn attributes_of<S: Sys>(s: &S, name: Wide) -> u64 { match k_files::found(s, name) { Ok(f) => file::attributes(s, f.root, &f.stat), Err(_) => 0xFFFFFFFF } }
+
+/// del and rd. /s goes into the folders below, /q doesn't ask, and /f takes files that are read-only too.
 fn remove<S: Sys>(s: &S, args: Wide, std: [u64; 3], folder: bool) -> Result<(), u64> {
     let names = words(s, args);
-    let mut all = false;
-    let mut i = 0u64;
-    while 16 * i < names.size { if nth(&names, i).is(b"/s") { all = true; } i += 1; }
+    let (deep, quiet, force) = (switch(&names, 115).is_some(), switch(&names, 113).is_some(), switch(&names, 102).is_some());
     let mut i = 0u64;
     while 16 * i < names.size {
         let a = nth(&names, i);
         i += 1;
         if a.get(0) == 47 { continue; }
-        let name = crate::path::full(s, unquoted(a));
-        let ok = if folder { if all { remove_tree(s, name) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 } } else { k_files::delete_file(s, name).unwrap_or(0) != 0 };
-        if !ok {
-            if folder { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); return Err(1); }
-            say_ascii(s, std[2], b"Could Not Find ");
-            line(s, std[2], name);
+        let typed = unquoted(a);
+        let name = crate::path::full(s, typed);
+        if folder {
+            let ok = if deep { remove_tree(s, name) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 };
+            if !ok { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); return Err(1); }
+            continue;
         }
+        // A folder stands for all files in it.
+        let whole = !wild(typed) && k_files::folder_exists(s, name);
+        if !wild(typed) && !whole && !deep {
+            if !delete_one(s, name, attributes_of(s, name), force, std) { say_ascii(s, std[2], b"Could Not Find "); line(s, std[2], name); }
+            continue;
+        }
+        let cut = most(most(typed.after_last(92), typed.after_last(47)), if typed.get(1) == 58 { 2 } else { 0 });
+        let place = if whole { name } else { crate::path::full(s, if cut == 0 { k_files::current(s) } else { typed.first(cut) }) };
+        let pattern = if whole { ascii(s, b"*") } else { typed.from(cut) };
+        if !quiet && (pattern.is(b"*") || pattern.is(b"*.*")) {
+            say(s, std[1], under(s, place, ascii(s, b"*")));
+            say_ascii(s, std[1], b", Are you sure (Y/N)? ");
+            let answer = read_line(s, std[0]).unwrap_or(NONE);
+            if text::lower(trimmed(answer).get(0)) != 121 { continue; }
+        }
+        if delete_fitting(s, place, pattern, deep, force, switch(&names, 97).is_some(), std) == 0 { say_ascii(s, std[2], b"Could Not Find "); line(s, std[2], under(s, place, pattern)); }
+    }
+    Ok(())
+}
+/// Whether the file was there. One that is but doesn't go is told of.
+fn delete_one<S: Sys>(s: &S, name: Wide, bits: u64, force: bool, std: [u64; 3]) -> bool {
+    if bits == 0xFFFFFFFF { return false; }
+    if force && bits & 1 != 0 { let _ = k_files::set_attributes(s, name, bits & 0xFE); }
+    if k_files::delete_file(s, name).unwrap_or(0) == 0 { line(s, std[2], name); say_ascii(s, std[2], b"Access is denied.\r\n"); }
+    true
+}
+/// Deletes the files that fit, but for hidden ones unless `all`, and gives how many there were.
+fn delete_fitting<S: Sys>(s: &S, folder: Wide, pattern: Wide, deep: bool, force: bool, all: bool, std: [u64; 3]) -> u64 {
+    let mut n = 0u64;
+    let list = listing(s, folder, if deep { ascii(s, b"*") } else { pattern });
+    let mut k = 0u64;
+    while k < list.size {
+        let (name, bits) = (Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }, peek(list.at + k + 16));
+        k += 24;
+        if bits & 0x10 != 0 { if deep && bits & 0x400 == 0 { n += delete_fitting(s, under(s, folder, name), pattern, deep, force, all, std); } continue; }
+        if (bits & 6 != 0 && !all) || !crate::path::fits(name, pattern) { continue; }
+        delete_one(s, under(s, folder, name), bits & 0xFF, force, std);
+        n += 1;
+    }
+    n
+}
+
+/// The files that a name means, as pairs of the path as it was typed and the name: those that fit a pattern, all in a folder, or the one.
+fn sources<S: Sys>(s: &S, list: &mut Buffer<S>, typed: Wide) {
+    let whole = !wild(typed) && k_files::folder_exists(s, crate::path::full(s, typed));
+    let typed = if whole { under(s, typed, ascii(s, b"*")) } else { typed };
+    if !wild(typed) {
+        let name = typed.from(most(most(typed.after_last(92), typed.after_last(47)), if typed.get(1) == 58 { 2 } else { 0 }));
+        for v in [typed.at, typed.count, name.at, name.count].iter() { list.u64(*v); }
+        return;
+    }
+    let (prefix, _, found) = listed(s, typed);
+    let mut k = 0u64;
+    while k < found.size {
+        let name = Wide { at: peek(found.at + k), count: peek(found.at + k + 8) };
+        if peek(found.at + k + 16) & 0x16 == 0 {
+            let path = joined(s, &[prefix, name]);
+            for v in [path.at, path.count, name.at, name.count].iter() { list.u64(*v); }
+        }
+        k += 24;
+    }
+}
+/// A name by a pattern: `*` is the rest of the old name's part before or after the dot, and `?` the sign at its place.
+fn renamed<S: Sys>(s: &S, name: Wide, pattern: Wide) -> Wide {
+    if !wild(pattern) { return pattern; }
+    let mut b = Buffer::new(s);
+    let part = |b: &mut Buffer<S>, name: Wide, pattern: Wide| {
+        let mut i = 0u64;
+        while i < pattern.count {
+            let c = pattern.get(i);
+            if c == 42 { b.wide(name.from(i)); break; }
+            if c != 63 { b.unit(c); } else if i < name.count { b.unit(name.get(i)); }
+            i += 1;
+        }
+    };
+    let (dot, cut) = (name.after_last(46), pattern.after_last(46));
+    let (stem, end) = if dot == 0 { (name, NONE) } else { (name.first(dot - 1), name.from(dot)) };
+    // `*` alone is the whole name.
+    if cut == 0 { part(&mut b, name, pattern); return b.done(); }
+    part(&mut b, stem, pattern.first(cut - 1));
+    let before = b.size;
+    b.unit(46);
+    part(&mut b, end, pattern.from(cut));
+    if b.size == before + 2 { b.size = before; }
+    b.done()
+}
+fn wrong_syntax<S: Sys>(s: &S, std: [u64; 3]) -> Result<(), u64> { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); Err(1) }
+fn not_found<S: Sys>(s: &S, std: [u64; 3]) -> Result<(), u64> { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); Err(1) }
+/// What a file is called at a place: below it if that is a folder, by its pattern, or as it says. `into` tells which.
+fn target<S: Sys>(s: &S, to: Wide, name: Wide, into: bool) -> Wide {
+    if into { return under(s, to, name); }
+    let cut = most(most(to.after_last(92), to.after_last(47)), if to.get(1) == 58 { 2 } else { 0 });
+    joined(s, &[to.first(cut), renamed(s, name, to.from(cut))])
+}
+/// The words of copy, move and ren that aren't switches; `+` between two of copy's joins them, and a mark comes before such a one.
+fn plain_words<S: Sys>(s: &S, args: Wide, plus: bool) -> Buffer<S> {
+    let all = words(s, args);
+    let mut out = Buffer::new(s);
+    let mut join = false;
+    let mut i = 0u64;
+    while 16 * i < all.size {
+        let mut w = nth(&all, i);
+        i += 1;
+        if w.get(0) == 47 { continue; }
+        loop {
+            let mut n = 0u64;
+            let mut quoted = false;
+            while n < w.count && (quoted || !plus || w.get(n) != 43) { if w.get(n) == 34 { quoted = !quoted; } n += 1; }
+            // A switch may stand right behind a name, as in `a.bin/b`.
+            if n != 0 {
+                let one = w.first(n);
+                let end = if one.get(0) == 34 || !plus { n } else { one.find(47) };
+                if end != 0 { out.u64(one.at); out.u64(end); out.u64(if join { 1 } else { 0 }); join = false; }
+            }
+            if n >= w.count { break; }
+            join = true;
+            w = w.from(n + 1);
+        }
+    }
+    out
+}
+/// copy: files into a folder, to other names, or several into one, which are put one after the other as they are.
+fn command_copy<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
+    let names = plain_words(s, args, true);
+    let count = names.size / 24;
+    let word = |i: u64| -> Wide { unquoted(Wide { at: peek(names.at + 24 * i), count: peek(names.at + 24 * i + 8) }) };
+    if count == 0 { return wrong_syntax(s, std); }
+    let mut parts = 1u64;
+    while parts < count && peek(names.at + 24 * parts + 16) != 0 { parts += 1; }
+    if count > parts + 1 { return wrong_syntax(s, std); }
+    let mut list = Buffer::new(s);
+    let mut several = parts > 1;
+    let mut i = 0u64;
+    while i < parts { if wild(word(i)) { several = true; } sources(s, &mut list, word(i)); i += 1; }
+    if list.size == 0 { return not_found(s, std); }
+    let mut n = 0u64;
+    let at = |k: u64| -> (Wide, Wide) { let r = list.at + 32 * k; (Wide { at: peek(r), count: peek(r + 8) }, Wide { at: peek(r + 16), count: peek(r + 24) }) };
+    // Without a place: into the current folder, and what is joined into the first of the files.
+    let to = if count > parts { word(parts) } else if parts > 1 { at(0).0 } else { k_files::current(s) };
+    let into = k_files::folder_exists(s, crate::path::full(s, to));
+    if (parts > 1 || (list.size > 32 && !wild(to))) && !into {
+        // Several files into one. It is written elsewhere first, as it may be one of them.
+        let mut all = Buffer::new(s);
+        while 32 * n < list.size {
+            let (from, _) = at(n);
+            line(s, std[1], from);
+            let h = open_for(s, from, true, false);
+            if h == 0 { return not_found(s, std); }
+            if let Ok(o) = object::get(s, h, FILE) {
+                loop { all.reserve(65536); match file::read(s, o, all.at + all.size, 65536, None) { Ok(m) if m != 0 => all.size += m, _ => break } }
+            }
+            object::close(s, h);
+            n += 1;
+        }
+        let h = open_for(s, to, false, false);
+        let done = match object::get(s, h, FILE) { Ok(o) => h != 0 && file::write(s, o, all.at, all.size, None) == Ok(all.size), Err(_) => false };
+        if h != 0 { object::close(s, h); }
+        if !done { return not_found(s, std); }
+        say_ascii(s, std[1], b"        1 file(s) copied.\r\n");
+        return Ok(());
+    }
+    let mut good = true;
+    let mut k = 0u64;
+    while 32 * k < list.size {
+        let (from, name) = at(k);
+        k += 1;
+        let place = target(s, to, name, into);
+        if several { line(s, std[1], from); }
+        if same(crate::path::full(s, from), crate::path::full(s, place), true) { say_ascii(s, std[2], b"The file cannot be copied onto itself.\r\n"); good = false; break; }
+        if k_files::copied(s, from, place, false).unwrap_or(0) == 0 { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); good = false; if !several { return Err(1); } } else { n += 1; }
+    }
+    let mut b = Buffer::new(s);
+    let digits = { let mut d = Buffer::new(s); d.number(n, true); d.done() };
+    let mut pad = digits.count;
+    while pad < 9 { b.unit(32); pad += 1; }
+    b.wide(digits);
+    b.ascii(b" file(s) copied.\r\n");
+    say(s, std[1], b.done());
+    if good { Ok(()) } else { Err(1) }
+}
+fn command_move<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
+    let names = plain_words(s, args, false);
+    if names.size == 0 || names.size > 48 { return wrong_syntax(s, std); }
+    let word = |i: u64| -> Wide { unquoted(Wide { at: peek(names.at + 24 * i), count: peek(names.at + 24 * i + 8) }) };
+    let to = if names.size == 48 { word(1) } else { k_files::current(s) };
+    let into = k_files::folder_exists(s, crate::path::full(s, to));
+    let from = word(0);
+    let mut list = Buffer::new(s);
+    // A folder goes as a whole.
+    if wild(from) { sources(s, &mut list, from); } else {
+        let from = if from.count > 1 && from.get(from.count - 1) == 92 { from.first(from.count - 1) } else { from };
+        let name = from.from(most(from.after_last(92), from.after_last(47)));
+        for v in [from.at, from.count, name.at, name.count].iter() { list.u64(*v); }
+    }
+    if list.size == 0 { return not_found(s, std); }
+    if list.size > 32 && !into { say_ascii(s, std[2], b"Cannot move multiple files to a single file.\r\n"); return Err(1); }
+    let mut k = 0u64;
+    while k < list.size {
+        let (from, name) = (Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }, Wide { at: peek(list.at + k + 16), count: peek(list.at + k + 24) });
+        // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED.
+        if k_files::moved(s, from, target(s, to, name, into), 3).unwrap_or(0) == 0 { return not_found(s, std); }
+        k += 32;
+    }
+    Ok(())
+}
+fn command_rename<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
+    let names = plain_words(s, args, false);
+    if names.size != 48 { return wrong_syntax(s, std); }
+    let word = |i: u64| -> Wide { unquoted(Wide { at: peek(names.at + 24 * i), count: peek(names.at + 24 * i + 8) }) };
+    let (from, to) = (word(0), word(1));
+    // The new name has no folder.
+    if to.find(92) < to.count || to.find(58) < to.count { return wrong_syntax(s, std); }
+    let mut list = Buffer::new(s);
+    if wild(from) { sources(s, &mut list, from); } else {
+        let name = from.from(most(from.after_last(92), from.after_last(47)));
+        for v in [from.at, from.count, name.at, name.count].iter() { list.u64(*v); }
+    }
+    if list.size == 0 { return not_found(s, std); }
+    let mut k = 0u64;
+    while k < list.size {
+        let (from, name) = (Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }, Wide { at: peek(list.at + k + 16), count: peek(list.at + k + 24) });
+        let place = joined(s, &[from.first(from.count - name.count), renamed(s, name, to)]);
+        if k_files::moved(s, from, place, 0).unwrap_or(0) == 0 { say_ascii(s, std[2], b"A duplicate file name exists, or the file\r\ncannot be found.\r\n"); return Err(1); }
+        k += 32;
     }
     Ok(())
 }
 /// A folder and all in it.
 fn remove_tree<S: Sys>(s: &S, folder: Wide) -> bool {
+    // A link of the Mac's goes itself, and nothing of what it leads to.
+    let cut = folder.after_last(92);
+    let beside = listing(s, folder.first(cut), folder.from(cut));
+    if beside.size == 24 && peek(beside.at + 16) & 0x400 != 0 { return unlink(s, folder); }
+    remove_below(s, folder)
+}
+fn unlink<S: Sys>(s: &S, link: Wide) -> bool { match crate::path::resolve(s, link) { Ok(spot) => file::remove(s, spot.drive, spot.path, false).is_ok(), Err(_) => false } }
+fn remove_below<S: Sys>(s: &S, folder: Wide) -> bool {
     let Ok(f) = k_files::found(s, folder) else { return false; };
     if f.stat.kind != FOLDER { return k_files::delete_file(s, folder).unwrap_or(0) != 0; }
     let spot = match crate::path::resolve(s, folder) { Ok(spot) => spot, Err(_) => return false };
@@ -1062,7 +1486,8 @@ fn remove_tree<S: Sys>(s: &S, folder: Wide) -> bool {
         while peek8(list + i + 1 + n) != 0 { n += 1; }
         let (name, _) = text::widen(s, text::UTF8, list + i + 1, n);
         let sep = ascii(s, b"\\");
-        remove_tree(s, joined(s, &[folder, sep, name]));
+        let one = joined(s, &[folder, sep, name]);
+        if peek8(list + i) == 10 { unlink(s, one); } else { remove_below(s, one); }
         i += n + 2;
     }
     give_back(list);
@@ -1237,13 +1662,20 @@ fn command_start<S: Sys>(s: &S, shell: u64, args: Wide, std: [u64; 3]) -> Result
     let mut rest = args;
     // The switches, and the title, the first thing in quotes, which may come before them or after.
     let (mut wait_for, mut titled) = (false, false);
+    let mut folder = NONE;
     loop {
         if rest.get(0) == 34 && !titled { let (_, after) = first_word(rest); rest = trimmed(after); titled = true; continue; }
         if rest.get(0) != 47 { break; }
         let (sw, after) = first_word(rest);
         if sw.is(b"/wait") || sw.is(b"/w") { wait_for = true; }
         rest = trimmed(after);
-        if sw.is(b"/d") || sw.is(b"/node") || sw.is(b"/affinity") { let (_, after) = first_word(rest); rest = trimmed(after); }
+        // Its folder may follow right after the switch.
+        if sw.count > 2 && sw.starts(b"/d") { folder = unquoted(sw.from(2)); }
+        if sw.is(b"/d") || sw.is(b"/node") || sw.is(b"/affinity") {
+            let (one, after) = operand(rest);
+            if sw.is(b"/d") { folder = unquoted(one); }
+            rest = trimmed(after);
+        }
     }
     if rest.count == 0 { return Ok(()); }
     let (name, _) = first_word(rest);
@@ -1253,56 +1685,102 @@ fn command_start<S: Sys>(s: &S, shell: u64, args: Wide, std: [u64; 3]) -> Result
         say_ascii(s, std[2], b".\r\n");
         return Err(1);
     };
-    let h = start_program(s, shell, path, rest, std, true)?;
+    let folder = if folder.count == 0 { NONE } else { crate::path::full(s, folder) };
+    let h = start_program(s, shell, path, rest, std, true, folder)?;
     if wait_for { let level = wait(s, h); set_level(shell, level); }
     object::close(s, h);
     Ok(())
 }
 
+/// dir: /b for the names alone, /s for the folders below too, /a and letters for what is shown.
 fn command_dir<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
-    let bare = args.find(47) < args.count && (args.from(args.find(47)).starts(b"/b"));
     let names = words(s, args);
-    let mut target = NONE;
-    let mut i = 0u64;
-    while 16 * i < names.size { let a = nth(&names, i); if a.get(0) != 47 { target = unquoted(a); } i += 1; }
-    let folder = crate::path::full(s, if target.count == 0 { k_files::current(s) } else { target });
-    let spot = match crate::path::resolve(s, folder) { Ok(spot) => spot, Err(_) => { say_ascii(s, std[2], b"File Not Found\r\n"); return Err(1); } };
-    let (at, size) = match file::names(s, spot.drive, spot.path) { Ok(n) => n, Err(_) => { say_ascii(s, std[2], b"File Not Found\r\n"); return Err(1); } };
-    if !bare { say_ascii(s, std[1], b"\r\n Directory of "); line(s, std[1], folder); say_ascii(s, std[1], b"\r\n"); }
-    let mut i = 0u64;
-    while i < size {
-        let mut n = 0u64;
-        while peek8(at + i + 1 + n) != 0 { n += 1; }
-        let (name, _) = text::widen(s, text::UTF8, at + i + 1, n);
-        if !bare { say_ascii(s, std[1], if peek8(at + i) == 4 { b"<DIR>          " } else { b"               " }); }
-        line(s, std[1], name);
-        i += n + 2;
+    let (bare, deep, shown) = (switch(&names, 98).is_some(), switch(&names, 115).is_some(), switch(&names, 97));
+    // The FILE_ATTRIBUTE_ bits that must be there and those that mustn't: without /a, hidden and system.
+    let (mut with, mut without) = (0u64, if shown.is_none() { 6 } else { 0 });
+    if let Some(letters) = shown {
+        let mut minus = false;
+        let mut i = 0u64;
+        while i < letters.count {
+            let bit = match text::lower(letters.get(i)) { 100 => 0x10, 104 => 2, 115 => 4, 114 => 1, 97 => 0x20, _ => 0 };
+            if minus { without |= bit; } else { with |= bit; }
+            minus = letters.get(i) == 45;
+            i += 1;
+        }
     }
+    let mut n = 0u64;
+    let mut any = false;
+    let mut i = 0u64;
+    loop {
+        let a = nth(&names, i);
+        i += 1;
+        if a.count == 0 { if any { break; } }
+        else if a.get(0) == 47 { continue; }
+        any = true;
+        let typed = unquoted(a);
+        let whole = crate::path::full(s, if typed.count == 0 { k_files::current(s) } else { typed });
+        if !wild(typed) && k_files::folder_exists(s, whole) { n += 1; show_folder(s, whole, ascii(s, b"*"), bare, deep, with, without, std); }
+        else {
+            let cut = most(whole.after_last(92), 1);
+            // The root keeps its backslash.
+            n += show_folder(s, whole.first(if cut > 3 { cut - 1 } else { cut }), whole.from(cut), bare, deep, with, without, std);
+        }
+        if a.count == 0 { break; }
+    }
+    if n == 0 { say_ascii(s, std[2], b"File Not Found\r\n"); return Err(1); }
     Ok(())
+}
+/// How many names it showed.
+fn show_folder<S: Sys>(s: &S, folder: Wide, pattern: Wide, bare: bool, deep: bool, with: u64, without: u64, std: [u64; 3]) -> u64 {
+    let list = listing(s, folder, if deep { ascii(s, b"*") } else { pattern });
+    let mut n = 0u64;
+    let mut k = 0u64;
+    while k < list.size {
+        let (name, bits) = (Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }, peek(list.at + k + 16));
+        k += 24;
+        if bits & with != with || bits & without != 0 || !crate::path::fits(name, pattern) { continue; }
+        if n == 0 && !bare { say_ascii(s, std[1], b"\r\n Directory of "); line(s, std[1], folder); say_ascii(s, std[1], b"\r\n"); }
+        n += 1;
+        if !bare { say_ascii(s, std[1], if bits & 0x10 != 0 { b"<DIR>          " } else { b"               " }); }
+        line(s, std[1], if bare && deep { under(s, folder, name) } else { name });
+    }
+    if !deep { return n; }
+    let mut k = 0u64;
+    while k < list.size {
+        let (name, bits) = (Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }, peek(list.at + k + 16));
+        k += 24;
+        if bits & 0x410 == 0x10 && bits & without & 6 == 0 { n += show_folder(s, under(s, folder, name), pattern, bare, deep, with, without, std); }
+    }
+    n
 }
 
 // if and for.
 
-fn command_if<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64> {
+/// Its result is that of a command, with the level of one that failed.
+fn command_if<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Result<Option<u64>, u64> {
     let mut rest = trimmed(w);
     let mut fold = false;
     let mut negate = false;
-    if rest.starts(b"/i ") { fold = true; rest = trimmed(rest.from(3)); }
-    if rest.starts(b"not ") { negate = true; rest = trimmed(rest.from(4)); }
+    loop {
+        if rest.starts(b"/i ") { fold = true; rest = trimmed(rest.from(3)); }
+        else if rest.starts(b"not ") { negate = !negate; rest = trimmed(rest.from(4)); }
+        else { break; }
+    }
     let (first, after) = first_word(rest);
     let truth;
     let body;
     if first.is(b"errorlevel") {
         let (n, after2) = first_word(trimmed(after));
-        truth = peek(shell + LEVEL) as i64 >= signed(n).0 && (peek(shell + LEVEL) as i32) >= 0;
+        truth = peek(shell + LEVEL) as i64 >= signed(expand_late(s, shell, n)).0 && (peek(shell + LEVEL) as i32) >= 0;
         body = after2;
     } else if first.is(b"exist") {
         let (n, after2) = first_word(trimmed(after));
-        truth = k_files::found(s, crate::path::full(s, unquoted(n))).is_ok();
+        let n = unquoted(expand_late(s, shell, n));
+        truth = if wild(n) { listed(s, n).2.size != 0 } else { k_files::found(s, crate::path::full(s, n)).is_ok() };
         body = after2;
     } else if first.is(b"defined") {
         let (n, after2) = first_word(trimmed(after));
-        truth = value_of(s, shell, n).is_some();
+        truth = value_of(s, shell, expand_late(s, shell, n)).is_some();
         body = after2;
     } else {
         // a==b, or a OP b with EQU, NEQ, LSS, LEQ, GTR or GEQ.
@@ -1310,12 +1788,13 @@ fn command_if<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64> 
         let after1 = trimmed(after1);
         let (op, after2) = if after1.starts(b"==") { (ascii(s, b"=="), after1.from(2)) } else { first_word(after1) };
         let (right, after3) = operand(trimmed(after2));
+        let (left, right) = (expand_late(s, shell, left), expand_late(s, shell, right));
         let (l, r) = (unquoted(left), unquoted(right));
         let numbers = is_number(l) && is_number(r);
         let order: i64 = if numbers { let (a, b) = (literal(l).0, literal(r).0); if a < b { -1 } else if a > b { 1 } else { 0 } } else { compare(l, r, fold) };
         truth = if op.is(b"==") { same(left, right, fold) } else if op.is(b"equ") { order == 0 } else if op.is(b"neq") { order != 0 }
             else if op.is(b"lss") { order < 0 } else if op.is(b"leq") { order <= 0 } else if op.is(b"gtr") { order > 0 } else if op.is(b"geq") { order >= 0 }
-            else { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Some(1); };
+            else { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Err(1); };
         body = after3;
     }
     let body = trimmed(body);
@@ -1327,8 +1806,7 @@ fn command_if<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64> 
         if after.starts(b"else") { (body.first(close + 1), trimmed(after.from(4))) } else { (body, NONE) }
     } else { (body, NONE) };
     let chosen = if take { then_part } else { else_part };
-    if chosen.count != 0 && !run_pipeline(s, shell, chosen, std) { return Some(peek(shell + LEVEL)); }
-    None
+    if chosen.count != 0 && !run_expanded(s, shell, chosen, std) { Err(peek(shell + LEVEL)) } else { Ok(None) }
 }
 fn operand(w: Wide) -> (Wide, Wide) {
     let mut i = 0u64;
@@ -1351,8 +1829,8 @@ fn compare(a: Wide, b: Wide, fold: bool) -> i64 {
     if a.count < b.count { -1 } else if a.count > b.count { 1 } else { 0 }
 }
 
-/// for %v in (set) do command, for /l %v in (start,step,end) do command, and for /f over lines.
-fn command_for<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64> {
+/// for %v in (set) do command, for /d over folders, for /r over a tree, for /l %v in (start,step,end) do command, and for /f over lines.
+fn command_for<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Result<Option<u64>, u64> {
     let mut rest = trimmed(w);
     let mut kind = 0u64;
     let mut options = NONE;
@@ -1361,17 +1839,23 @@ fn command_for<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64>
         kind = 2;
         rest = trimmed(rest.from(3));
         if rest.get(0) == 34 { let (o, after) = first_word(rest); options = unquoted(o); rest = trimmed(after); }
-    } else if rest.starts(b"/d ") || rest.starts(b"/r ") { rest = trimmed(rest.from(3)); }
+    } else if rest.starts(b"/d ") { kind = 3; rest = trimmed(rest.from(3)); }
+    else if rest.starts(b"/r ") {
+        kind = 4;
+        rest = trimmed(rest.from(3));
+        // The tree's root may stand before the variable.
+        if rest.get(0) != 37 { let (o, after) = operand(rest); options = unquoted(o); rest = trimmed(after); }
+    }
     let (var, after) = first_word(rest);
     let var = if var.get(0) == 37 { var.from(1) } else { var };
     let after = trimmed(after);
-    if !after.starts(b"in") { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Some(1); }
+    if !after.starts(b"in") { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Err(1); }
     let after = trimmed(after.from(2));
-    if after.get(0) != 40 { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Some(1); }
+    if after.get(0) != 40 { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Err(1); }
     let close = matching(after, 0);
-    let set = after.from(1).first(close - 1);
+    let set = expand_late(s, shell, after.from(1).first(close - 1));
     let tail = trimmed(after.from(close + 1));
-    if !tail.starts(b"do") { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Some(1); }
+    if !tail.starts(b"do") { say_ascii(s, std[2], b"The syntax of the command is incorrect.\r\n"); return Err(1); }
     let command = keep_wide(trimmed(tail.from(2)));
     let name = var.get(0);
     if kind == 1 {
@@ -1392,7 +1876,10 @@ fn command_for<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64>
     } else if kind == 2 {
         for_lines(s, shell, command, name, options, set, std);
     } else {
-        let items = words(s, set);
+        // All names are looked up before the first round, so that what the command makes doesn't come by too.
+        let mut items = Buffer::new(s);
+        if kind == 4 { tree_items(s, &mut items, crate::path::full(s, if options.count == 0 { k_files::current(s) } else { options }), set); }
+        else { set_items(s, &mut items, NONE, set, kind == 3); }
         let mut i = 0u64;
         while 16 * i < items.size {
             let mut one = [NONE; 8];
@@ -1403,7 +1890,40 @@ fn command_for<S: Sys>(s: &S, shell: u64, w: Wide, std: [u64; 3]) -> Option<u64>
         }
     }
     give_back(command.at);
-    None
+    Ok(None)
+}
+/// The words of a set, and for each with `*` or `?` the names of the files that fit it, or of the folders. `below` comes
+/// before each if there is one.
+fn set_items<S: Sys>(s: &S, items: &mut Buffer<S>, below: Wide, set: Wide, folders: bool) {
+    let words = words(s, set);
+    let mut i = 0u64;
+    while 16 * i < words.size {
+        let word = nth(&words, i);
+        i += 1;
+        let one = if below.count == 0 { word } else { under(s, below, unquoted(word)) };
+        if !wild(one) { items.u64(one.at); items.u64(one.count); continue; }
+        let (prefix, _, list) = listed(s, unquoted(one));
+        let mut k = 0u64;
+        while k < list.size {
+            let bits = peek(list.at + k + 16);
+            if bits & 6 == 0 && (bits & 0x10 != 0) == folders {
+                let w = joined(s, &[prefix, Wide { at: peek(list.at + k), count: peek(list.at + k + 8) }]);
+                items.u64(w.at);
+                items.u64(w.count);
+            }
+            k += 24;
+        }
+    }
+}
+/// The same in a folder and each below it.
+fn tree_items<S: Sys>(s: &S, items: &mut Buffer<S>, folder: Wide, set: Wide) {
+    set_items(s, items, folder, set, false);
+    let inner = listing(s, folder, ascii(s, b"*"));
+    let mut k = 0u64;
+    while k < inner.size {
+        if peek(inner.at + k + 16) & 0x410 == 0x10 { tree_items(s, items, under(s, folder, Wide { at: peek(inner.at + k), count: peek(inner.at + k + 8) }), set); }
+        k += 24;
+    }
 }
 /// Runs the command of a for with its variables: `%v` for the first value, and the letters after it for more.
 fn each<S: Sys>(s: &S, shell: u64, command: Wide, name: u64, values: &[Wide; 8], count: u64, std: [u64; 3]) {
@@ -1443,7 +1963,7 @@ fn each<S: Sys>(s: &S, shell: u64, command: Wide, name: u64, values: &[Wide; 8],
         i += 1;
     }
     let line = b.done();
-    run_expanded(s, shell, expand_late(s, shell, line), std);
+    run_expanded(s, shell, line, std);
     s.set_t(crate::own::SCRATCH, mark);
 }
 /// for /f: each line of files, of a text in quotes, or of what a command in single quotes writes.
@@ -1497,7 +2017,7 @@ fn for_lines<S: Sys>(s: &S, shell: u64, command: Wide, name: u64, options: Wide,
     if set.get(0) == quote_command {
         // What the command writes, by way of a file in the temporary folder.
         let inner = unquote_with(set, quote_command);
-        let temp = joined(s, &[k_files::temporary(s), ascii(s, b"\\mast-for.tmp")]);
+        let temp = output_file(s, shell);
         let h = open_for(s, temp, false, false);
         if h == 0 { return; }
         let level = peek(shell + LEVEL);

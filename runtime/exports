@@ -68,6 +68,7 @@ mast_nt_NtEnumerateKey runtime::api::nt_NtEnumerateKey iiiiiii>i
 mast_nt_NtEnumerateValueKey runtime::api::nt_NtEnumerateValueKey iiiiiii>i
 mast_nt_NtQueryKey runtime::api::nt_NtQueryKey iiiiii>i
 mast_nt_NtFlushKey runtime::api::nt_NtFlushKey ii>i
+mast_nt_NtPowerInformation runtime::api::nt_NtPowerInformation iiiiii>i
 mast_nt_NtQueryInformationProcess runtime::api::nt_NtQueryInformationProcess iiiiii>i
 mast_nt_NtQueryInformationThread runtime::api::nt_NtQueryInformationThread iiiiii>i
 mast_nt_NtSetInformationThread runtime::api::nt_NtSetInformationThread iiiii>i
@@ -124,6 +125,8 @@ mast_rtl_RtlGetVersion runtime::api::rtl_RtlGetVersion ii>i
 mast_rtl_RtlVerifyVersionInfo runtime::api::rtl_RtlVerifyVersionInfo iiii>i
 mast_rtl_RtlQueryElevationFlags runtime::api::rtl_RtlQueryElevationFlags ii>i
 mast_rtl_RtlGetDeviceFamilyInfoEnum runtime::api::rtl_RtlGetDeviceFamilyInfoEnum iiii>i
+mast_rtl_RtlConvertDeviceFamilyInfoToString runtime::api::rtl_RtlConvertDeviceFamilyInfoToString iiiii>i
+mast_rtl_RtlDllShutdownInProgress runtime::api::rtl_RtlDllShutdownInProgress i>i
 mast_rtl_RtlGetNtVersionNumbers runtime::api::rtl_RtlGetNtVersionNumbers iiii>i
 mast_rtl_RtlGetLastWin32Error runtime::api::rtl_RtlGetLastWin32Error i>i
 mast_rtl_RtlSetLastWin32Error runtime::api::rtl_RtlSetLastWin32Error ii>i
@@ -4423,7 +4426,10 @@ mast_display_GetPixelFormat runtime::api::display_GetPixelFormat ii>i
 mast_display_SwapBuffers runtime::api::display_SwapBuffers ii>i
 mast_display_SetDeviceGammaRamp runtime::api::display_SetDeviceGammaRamp iii>i
 mast_display_GetDeviceGammaRamp runtime::api::display_GetDeviceGammaRamp iii>i
+mast_d3dkmt_D3DKMTEnumAdapters runtime::api::d3dkmt_D3DKMTEnumAdapters ii>i
 mast_d3dkmt_D3DKMTEnumAdapters2 runtime::api::d3dkmt_D3DKMTEnumAdapters2 ii>i
+mast_d3dkmt_D3DKMTEnumAdapters3 runtime::api::d3dkmt_D3DKMTEnumAdapters3 ii>i
+mast_d3dkmt_D3DKMTOpenAdapterFromDeviceName runtime::api::d3dkmt_D3DKMTOpenAdapterFromDeviceName ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromLuid runtime::api::d3dkmt_D3DKMTOpenAdapterFromLuid ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromGdiDisplayName runtime::api::d3dkmt_D3DKMTOpenAdapterFromGdiDisplayName ii>i
 mast_d3dkmt_D3DKMTOpenAdapterFromHdc runtime::api::d3dkmt_D3DKMTOpenAdapterFromHdc ii>i
@@ -4475,6 +4481,8 @@ mast_d3dkmt_D3DKMTWaitForSynchronizationObject2 runtime::api::d3dkmt_D3DKMTWaitF
 mast_d3dkmt_D3DKMTQueryVideoMemoryInfo runtime::api::d3dkmt_D3DKMTQueryVideoMemoryInfo ii>i
 mast_d3dkmt_D3DKMTQueryStatistics runtime::api::d3dkmt_D3DKMTQueryStatistics ii>i
 mast_d3dkmt_D3DKMTCheckVidPnExclusiveOwnership runtime::api::d3dkmt_D3DKMTCheckVidPnExclusiveOwnership ii>i
+mast_d3dkmt_D3DKMTCheckExclusiveOwnership runtime::api::d3dkmt_D3DKMTCheckExclusiveOwnership i>i
+mast_d3dkmt_D3DKMTGetMultiPlaneOverlayCaps runtime::api::d3dkmt_D3DKMTGetMultiPlaneOverlayCaps ii>i
 mast_d3dkmt_D3DKMTSetVidPnSourceOwner runtime::api::d3dkmt_D3DKMTSetVidPnSourceOwner ii>i
 mast_d3dkmt_D3DKMTGetScanLine runtime::api::d3dkmt_D3DKMTGetScanLine ii>i
 mast_d3dkmt_D3DKMTSetVidPnSourceOwner1 runtime::api::d3dkmt_D3DKMTSetVidPnSourceOwner1 ii>i
