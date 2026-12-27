@@ -939,7 +939,14 @@ fn start(s: &Mac, path: u64, arguments: u64, o: u64) -> Result<u64, u64> {
     a.u64(0);
     let mut e = Buffer::new(s);
     let mut own = peek(host::_NSGetEnviron());
-    while own != 0 && peek(own) != 0 { e.u64(peek(own)); own += 8; }
+    while own != 0 && peek(own) != 0 { if !starts(peek(own), b"MAST_SHARED=") { e.u64(peek(own)); } own += 8; }
+    // The add-ons for every program are in the folder of containers, but the container itself may be a link to another disk.
+    let mut told = Buffer::new(s);
+    told.text(b"MAST_SHARED=");
+    add(&mut told, real(s, containers(s)?)?);
+    told.byte(47);
+    told.text(SHARED);
+    e.u64(told.ended());
     let mut more = option(o, 16, true);
     while more != 0 && peek(more) != 0 {
         let mut b = Buffer::new(s);

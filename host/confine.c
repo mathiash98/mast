@@ -199,7 +199,8 @@ int64_t mast_confine(const char *container, const char *resources, const char *p
             }
             allow(&t, container, 1);
             // What add-ons for every program installed, which start.rt opens beside it.
-            snprintf(path, sizeof path, "%s/../shared", container);
+            const char *shared = getenv("MAST_SHARED");
+            if (shared) snprintf(path, sizeof path, "%s", shared); else snprintf(path, sizeof path, "%s/../shared", container);
             allow(&t, path, 0);
             granted(&t, container);
             snprintf(path, sizeof path, "%s", program);

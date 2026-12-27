@@ -166,10 +166,23 @@ int main(int argc, char **argv) {
     CHECK(mast_container_for(in(g1, "Launcher.exe"), &l1) == MAST_OK && mast_container_for(in(g1, "Binaries/game.exe"), &b1) == MAST_OK && mast_container_for(in(g2, "Launcher.exe"), &l2) == MAST_OK);
     CHECK(!strcmp(mast_container_id(l1), mast_container_id(b1)) && strcmp(mast_container_id(l1), mast_container_id(l2)) && !strcmp(mast_container_name(l1), "Launcher.exe"));
     // What a folder from elsewhere says never leads to the add-ons of every program.
-    char list[1024]; ssize_t names = listxattr(g2, list, sizeof list, 0);
-    for (char *at = list; at < list + names; at += strlen(at) + 1) if (!strncmp(at, "framework.mast.in.", 18)) CHECK(setxattr(g2, at, "shared", 6, 0, 0) == 0);
+    char marks[1024]; ssize_t names = listxattr(g2, marks, sizeof marks, 0);
+    for (char *at = marks; at < marks + names; at += strlen(at) + 1) if (!strncmp(at, "framework.mast.in.", 18)) CHECK(setxattr(g2, at, "shared", 6, 0, 0) == 0);
     mast_container *l3;
     CHECK(mast_container_for(in(g2, "Launcher.exe"), &l3) == MAST_OK && !strcmp(mast_container_id(l3), mast_container_id(l2)));
+
+    // One that a link leads to, as on another disk, sees the add-ons for every program too.
+    mast_container *all;
+    CHECK(mast_container_open("shared", &all) == MAST_OK);
+    char *common = in(mast_container_path(all), "ProgramData"), *away; // on the containers' disk
+    asprintf(&away, "%s-away", mast_container_path(x));
+    mkdir(common, 0755); fclose(fopen(in(common, "of-all.txt"), "w"));
+    char *lies = strdup(mast_container_path(x));
+    CHECK(run(in(u1, "Game.exe"), (const char *[]){"sees", "C:\\ProgramData\\of-all.txt", NULL}, NULL, text, sizeof text) == 0);
+    CHECK(rename(lies, away) == 0 && symlink(away, lies) == 0);
+    CHECK(run(in(u1, "Game.exe"), (const char *[]){"sees", "C:\\ProgramData\\of-all.txt", NULL}, NULL, text, sizeof text) == 0);
+    remove(in(common, "of-all.txt"));
+    remove(lies); rename(away, lies);
 
     // A container that a program uses stays. One that nothing uses goes, and the program starts afresh.
     o = (mast_options){sizeof o, .stdio = MAST_STDIO_PIPES};
