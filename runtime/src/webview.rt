@@ -1,0 +1,1087 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! ieframe.dll's web browser control, CLSID_WebBrowser: the page in the window of another program, which launchers show their news,
+//! their agreements and their sign-in with. The Mac's WebKit draws the page, see host/web.m. The control is an OLE object that its
+//! program gives a site and activates in a window of its own; it tells the program of the page's way through DWebBrowserEvents2.
+//!
+//! From Microsoft's pages of IWebBrowser2, DWebBrowserEvents2, IOleObject, IOleInPlaceSite and IConnectionPoint; the order of the methods and the
+//! numbers of the events from its metadata, see CLEANROOM.md. Partial: the page's parts can't be reached as objects, a document knows its
+//! address, its title and to be written; scripts of a page don't reach the program (window.external); the members have no numbers for
+//! IDispatch; a page has no context menu of the program's; cookies aren't those of WinINet.
+
+use crate::comobj::*;
+use crate::effects::*;
+use crate::own::{Buffer, Wide, copy, fill, give_back, keep, keep_wide};
+use crate::state::*;
+use crate::text;
+use crate::variant::{bstr_text, inside, new_bstr};
+use crate::window;
+
+const CLASS_NOT_AVAILABLE: u64 = 0x80040111;
+const NO_AGGREGATION: u64 = 0x80040110;
+const NO_CONNECTION: u64 = 0x80040200;
+const CANNOT_CONNECT: u64 = 0x80040202;
+const NOT_SUPPORTED: u64 = 0x80040100;
+const UNKNOWN_GROUP: u64 = 0x80040104;
+const INVALID_VERB: u64 = 0x00040180;
+const NOTHING: Wide = Wide { at: 0, count: 0 };
+
+const CLASS: (u64, u64) = (0x11D0340A8856F961, 0xA205D74FC0006BA9);
+const EVENTS: (u64, u64) = (0x11D0658734A715A0, 0x4DACC7AF20004A92);
+const IDISPATCH: (u64, u64) = (0x20400, C0);
+const IBROWSER: (u64, u64) = (0x11CF30C1EAB22AC1, 0x0BAE5BC00000EBA7);
+const IBROWSER_APP: (u64, u64) = (0x2DF05, C0);
+const IBROWSER2: (u64, u64) = (0x11D0CDAFD30C1661, 0x6EE2C94FC0003E8A);
+const IOLE_CONTROL: (u64, u64) = (0x101ABAB4B196B288, 0x071D3400AA009CB6);
+const IPERSIST_INIT: (u64, u64) = (0x101B4E077FD52380, 0x13C72E2B00082DAE);
+const IPOINTS: (u64, u64) = (0x101ABAB4B196B284, 0x071D3400AA009CB6);
+const IPOINT: (u64, u64) = (0x101ABAB4B196B286, 0x071D3400AA009CB6);
+const ICOMMANDS: (u64, u64) = (0x101B4E68B722BCCB, 0x70474000AA00BCA2);
+const IWITH_SITE: (u64, u64) = (0x11CF2BA9FC4801A3, 0x52733D00AA0029A2);
+const IDOCUMENT: (u64, u64) = (0x11CFA41E626FC520, 0x372608C9A00031A7);
+const IDOCUMENT2: (u64, u64) = (0x11D026CB332C4425, 0x1901D94FC00083B4);
+const ICUSTOM: (u64, u64) = (0x11CF98B53050F3F0, 0x0BCEBD00AA0082BB);
+const IUI_HANDLER: (u64, u64) = (0x11CFD43EBD3F23C0, 0x1ACEBD00AA003B89);
+
+// host/web.m's numbers.
+const UI_WEB: u64 = 67;
+const T_NEW: u64 = 1;
+const T_LOAD: u64 = 2;
+const T_FILE: u64 = 3;
+const T_HTML: u64 = 4;
+const T_SCRIPT: u64 = 5;
+const T_PLACE: u64 = 6;
+const T_ANSWER: u64 = 7;
+const T_STOP: u64 = 8;
+const T_RELOAD: u64 = 9;
+const T_BACK: u64 = 10;
+const T_FORWARD: u64 = 11;
+const T_CLOSE: u64 = 12;
+const H_ASKS: u64 = 1;
+const H_COMMITTED: u64 = 2;
+const H_DONE: u64 = 3;
+const H_FAILED: u64 = 4;
+const H_TITLE: u64 = 5;
+const H_PROGRESS: u64 = 6;
+const H_HISTORY: u64 = 7;
+const H_NEW_WINDOW: u64 = 8;
+
+// The control: its other interfaces, parts, and then what it keeps.
+pub const OLE_PART: u64 = 16;
+pub const CONTROL_PART: u64 = 24;
+pub const PLACE_PART: u64 = 32;
+pub const ACTIVE_PART: u64 = 40;
+pub const VIEW_PART: u64 = 48;
+pub const PERSIST_PART: u64 = 56;
+pub const POINTS_PART: u64 = 64;
+pub const COMMANDS_PART: u64 = 72;
+pub const SITED_PART: u64 = 80;
+/// The program's IOleClientSite, its IOleInPlaceSite while the control is active, what IObjectWithSite was given, and its IDocHostUIHandler.
+const SITE: u64 = 96;
+const IN_PLACE: u64 = 104;
+const OTHER_SITE: u64 = 112;
+const HANDLER: u64 = 120;
+/// The window that the page is in, and one that no one sees, which the page's news comes to. The second is its number for the host.
+const WINDOW: u64 = 128;
+const LISTENER: u64 = 136;
+const NEXT: u64 = 144;
+/// The program's objects that hear of events, a list of a next, a number and an object, and the last number.
+const SINKS: u64 = 152;
+const LAST: u64 = 160;
+/// Texts of the runtime's memory, a place and a length each: the page's address, its title, and what the program writes.
+const ADDRESS: u64 = 168;
+const TITLE: u64 = 184;
+const WRITTEN: u64 = 200;
+/// READYSTATE, whether a page is on its way, whether there was one, and whether the program writes one.
+const STATE: u64 = 216;
+const BUSY: u64 = 224;
+const SHOWN: u64 = 232;
+const WRITES: u64 = 240;
+/// What the host told, a list from the first to the last.
+const NEWS: u64 = 248;
+const NEWS_END: u64 = 256;
+/// Where it is in its parent, and its size in 1/100 mm.
+const LEFT: u64 = 264;
+const TOP: u64 = 272;
+const WIDTH: u64 = 280;
+const HEIGHT: u64 = 288;
+const EXTENT_X: u64 = 296;
+const EXTENT_Y: u64 = 304;
+/// The properties that are only kept, a bit each, and what HISTORY said.
+const FLAGS: u64 = 312;
+const HISTORY: u64 = 320;
+const BROWSER_SIZE: u64 = 328;
+
+// A document and a point of events: the control that they are of.
+const OF: u64 = 40;
+pub const CUSTOM_PART: u64 = 16;
+pub const DOC_PERSIST_PART: u64 = 24;
+pub const DOC_COMMANDS_PART: u64 = 32;
+const DOC_SIZE: u64 = 48;
+
+// A piece of news: the next, what, its number, and a text of UTF-8 in the host's memory.
+const N_NEXT: u64 = 0;
+const N_WHAT: u64 = 8;
+const N_NUMBER: u64 = 16;
+const N_TEXT: u64 = 24;
+const N_COUNT: u64 = 32;
+const N_SIZE: u64 = 40;
+
+/// The message that says that there is news.
+const LOOK: u64 = 0x8001;
+
+/// Which class an object of one gives for an IID.
+pub fn offers(class: u64, iid: (u64, u64)) -> u64 {
+    let low = if iid.1 == C0 && iid.0 >> 32 == 0 { iid.0 } else { 0 };
+    match class {
+        WEB => if iid == IBROWSER2 || iid == IBROWSER_APP || iid == IBROWSER || iid == IDISPATCH { class }
+            else if low == 0x112 { WEB_OLE } else if iid == IOLE_CONTROL { WEB_CONTROL }
+            else if low == 0x113 || low == 0x114 { WEB_PLACE } else if low == 0x117 { WEB_ACTIVE }
+            else if low == 0x10D || low == 0x127 { WEB_VIEW } else if iid == IPERSIST_INIT || low == 0x10C { WEB_PERSIST }
+            else if iid == IPOINTS { WEB_POINTS } else if iid == ICOMMANDS { WEB_COMMANDS } else if iid == IWITH_SITE { WEB_SITED } else { NO_CLASS },
+        WEB_DOC => if iid == IDOCUMENT2 || iid == IDOCUMENT || iid == IDISPATCH { class } else if iid == ICUSTOM { WEB_CUSTOM }
+            else if iid == IPERSIST_INIT || low == 0x10C { WEB_DOC_PERSIST } else if iid == ICOMMANDS { WEB_DOC_COMMANDS } else { NO_CLASS },
+        WEB_POINT => if iid == IPOINT { class } else { NO_CLASS },
+        WEB_FACTORY => if iid == (1, C0) { class } else { NO_CLASS },
+        _ => NO_CLASS,
+    }
+}
+pub fn part_place(class: u64) -> u64 {
+    match class {
+        WEB_OLE => OLE_PART, WEB_CONTROL => CONTROL_PART, WEB_PLACE => PLACE_PART, WEB_ACTIVE => ACTIVE_PART, WEB_VIEW => VIEW_PART,
+        WEB_PERSIST => PERSIST_PART, WEB_POINTS => POINTS_PART, WEB_COMMANDS => COMMANDS_PART, WEB_SITED => SITED_PART,
+        WEB_CUSTOM => CUSTOM_PART, WEB_DOC_PERSIST => DOC_PERSIST_PART, WEB_DOC_COMMANDS => DOC_COMMANDS_PART,
+        _ => 0,
+    }
+}
+/// What an object lets go of with its last reference.
+pub fn gone<S: Sys>(s: &S, class: u64, o: u64) -> Result<(), Fault> {
+    if class == WEB_DOC || class == WEB_POINT { release(s, peek(o + OF))?; }
+    if class != WEB { return Ok(()); }
+    shut(s, o)?;
+    while peek(o + SINKS) != 0 { let e = peek(o + SINKS); poke(o + SINKS, peek(e)); let sink = peek(e + 16); give_back(e); release(s, sink)?; }
+    for f in [SITE, OTHER_SITE, HANDLER].iter() { let p = peek(o + *f); poke(o + *f, 0); release(s, p)?; }
+    for f in [ADDRESS, TITLE, WRITTEN].iter() { set_text(o + *f, NOTHING); }
+    let mut link = 0u64;
+    let mut b = s.p(WEB_LIST);
+    while b != 0 && b != o { link = b; b = peek(b + NEXT); }
+    if b == o { if link == 0 { s.set_p(WEB_LIST, peek(o + NEXT)); } else { poke(link + NEXT, peek(o + NEXT)); } }
+    Ok(())
+}
+fn text_at(at: u64) -> Wide { Wide { at: peek(at), count: peek(at + 8) } }
+fn set_text(at: u64, w: Wide) {
+    let old = peek(at);
+    let new = if w.count == 0 { NOTHING } else { keep_wide(w) };
+    poke(at, new.at);
+    poke(at + 8, new.count);
+    if old != 0 { give_back(old); }
+}
+/// The control that a method's object is of, whichever part or other object it was called on.
+fn of<S: Sys>(s: &S, p: u64) -> Result<u64, Fault> {
+    let o = whole(s, p)?;
+    let class = class_of(s, o)?;
+    Ok(if class == WEB_DOC || class == WEB_POINT { peek(o + OF) } else { o })
+}
+fn of_window<S: Sys>(s: &S, h: u64) -> u64 {
+    let mut b = s.p(WEB_LIST);
+    while b != 0 && peek(b + LISTENER) != h && peek(b + WINDOW) != h { b = peek(b + NEXT); }
+    b
+}
+/// Another interface of an object of the program's, or 0.
+fn asks_for<S: Sys>(s: &S, o: u64, iid: (u64, u64)) -> Answer {
+    if o == 0 { return Ok(0); }
+    let r = room(s, 24);
+    if r == 0 { return Ok(0); }
+    put_guid(s, r, iid)?;
+    s.w64(r + 16, 0)?;
+    let done = invoke(s, o, 0, &[r, r + 16])?;
+    let got = if failed(done) { 0 } else { word(s, r + 16)? };
+    free(s, r);
+    Ok(got)
+}
+
+// The class object.
+
+pub const FACTORY_METHODS: [&[u8]; 2] = [b"MastWeb_CreateInstance", b"MastWeb_LockServer"];
+pub fn DllGetClassObject<S: Sys>(s: &S, class: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_INVALIDARG); }
+    s.wp(to, 0)?;
+    if guid(s, class)? != CLASS { return Ok(CLASS_NOT_AVAILABLE); }
+    let o = new(s, WEB_FACTORY, DATA);
+    given(s, o, iid, to)
+}
+/// DllCanUnloadNow: S_FALSE, it stays.
+pub fn DllCanUnloadNow<S: Sys>(_s: &S) -> Answer { Ok(S_FALSE) }
+/// A new object's interface for the caller, and the object's own reference given back.
+fn given<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    let r = MastObject_QueryInterface(s, o, iid, to)?;
+    MastObject_Release(s, o)?;
+    Ok(r)
+}
+pub fn MastWeb_CreateInstance<S: Sys>(s: &S, _o: u64, outer: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.wp(to, 0)?;
+    if outer != 0 { return Ok(NO_AGGREGATION); }
+    let o = new(s, WEB, BROWSER_SIZE);
+    if o == 0 { return Ok(E_OUTOFMEMORY); }
+    for part in WEB_OLE..WEB_SITED + 1 { give_part(s, o, part); }
+    // Visible, and with the bars that a control says it has.
+    poke(o + FLAGS, 1 << VISIBLE);
+    poke(o + EXTENT_X, 1323);
+    poke(o + EXTENT_Y, 1323);
+    poke(o + NEXT, s.p(WEB_LIST));
+    s.set_p(WEB_LIST, o);
+    given(s, o, iid, to)
+}
+pub fn MastWeb_LockServer<S: Sys>(_s: &S, _o: u64, _lock: u64) -> Answer { Ok(S_OK) }
+
+// The host.
+
+fn tell_host<S: Sys>(s: &S, b: u64, what: u64, first: Wide, second: Wide) {
+    let (a, n, _) = text::narrow(s, text::UTF8, first, 63);
+    let (c, m, _) = text::narrow(s, text::UTF8, second, 63);
+    s.ui(UI_WEB, what, peek(b + LISTENER), a, n, c, m);
+}
+fn tell_number<S: Sys>(s: &S, b: u64, what: u64, a: u64, c: u64) { if peek(b + LISTENER) != 0 { s.ui(UI_WEB, what, peek(b + LISTENER), a, c, 0, 0); } }
+fn new_window<S: Sys>(s: &S, class: &[u8], style: u64, r: [u64; 4], parent: u64) -> Answer {
+    let name = { let mut b = Buffer::new(s); b.ascii(class); let w = b.done(); task_text(s, w) };
+    let k = room(s, 80);
+    let Some(m) = crate::module::loaded(s, crate::own::ascii(s, b"ieframe.dll")) else { return Ok(0); };
+    if name == 0 || k == 0 { return Ok(0); }
+    // WNDCLASSEXW: its size, the procedure at 8 and the name at 64. A second time it is there already.
+    fill(k, 0, 80);
+    poke32(k, 80);
+    poke(k + 8, crate::module::own(s, m, b"MastWeb_Proc"));
+    poke(k + 64, name);
+    crate::window::RegisterClassExW(s, k)?;
+    free(s, k);
+    let h = window::CreateWindowExW(s, 0, name, 0, style, r[0], r[1], r[2], r[3], parent, 0, 0, 0)?;
+    free(s, name);
+    Ok(h)
+}
+/// The page is where its window is, and follows it.
+fn put_page<S: Sys>(s: &S, b: u64) {
+    let at = crate::bridge::page_place(s, peek(b + WINDOW));
+    if at == 0 { return; }
+    tell_number(s, b, T_PLACE, peek(b + WINDOW), at);
+    give_back(at);
+}
+/// The page, made when it is first needed.
+fn begun<S: Sys>(s: &S, b: u64) -> Result<bool, Fault> {
+    if peek(b + LISTENER) != 0 { return Ok(true); }
+    // HWND_MESSAGE.
+    let h = new_window(s, b"MastWebListener", 0, [0; 4], 0xFFFFFFFFFFFFFFFD)?;
+    if h == 0 { return Ok(false); }
+    poke(b + LISTENER, h);
+    tell_number(s, b, T_NEW, 0, 0);
+    if peek(b + WINDOW) != 0 { put_page(s, b); }
+    Ok(true)
+}
+/// EV_WEB, on a thread of the host's.
+pub fn event<S: Sys>(s: &S, h: u64, what: u64, number: u64, at: u64, size: u64) {
+    let b = of_window(s, h);
+    let w = window::record(s, h);
+    if b == 0 || w == 0 { if at != 0 { give_back(at); } return; }
+    let n = keep(N_SIZE);
+    poke(n + N_WHAT, what);
+    poke(n + N_NUMBER, number);
+    poke(n + N_TEXT, at);
+    poke(n + N_COUNT, size);
+    if peek(b + NEWS) == 0 { poke(b + NEWS, n); } else { poke(peek(b + NEWS_END) + N_NEXT, n); }
+    poke(b + NEWS_END, n);
+    window::post(s, w, LOOK, 0, 0);
+}
+fn drop_news(b: u64) {
+    while peek(b + NEWS) != 0 {
+        let n = peek(b + NEWS);
+        poke(b + NEWS, peek(n + N_NEXT));
+        if peek(n + N_TEXT) != 0 { give_back(peek(n + N_TEXT)); }
+        give_back(n);
+    }
+}
+/// The procedure of both windows.
+pub fn MastWeb_Proc<S: Sys>(s: &S, h: u64, message: u64, w: u64, l: u64) -> Answer {
+    let b = of_window(s, h);
+    if b != 0 && h == peek(b + LISTENER) && message & 0xFFFFFFFF == LOOK {
+        MastObject_AddRef(s, b)?;
+        while peek(b + NEWS) != 0 {
+            let n = peek(b + NEWS);
+            poke(b + NEWS, peek(n + N_NEXT));
+            let (words, _) = text::widen(s, text::UTF8, peek(n + N_TEXT), peek(n + N_COUNT));
+            let (what, number) = (peek(n + N_WHAT), peek(n + N_NUMBER));
+            if peek(n + N_TEXT) != 0 { give_back(peek(n + N_TEXT)); }
+            give_back(n);
+            // The program's code may use the room of texts too.
+            let kept = keep_wide(words);
+            let done = heard(s, b, what, number, kept);
+            if kept.at != 0 { give_back(kept.at); }
+            done?;
+        }
+        MastObject_Release(s, b)?;
+        return Ok(0);
+    }
+    if b != 0 && h == peek(b + WINDOW) {
+        match message & 0xFFFFFFFF {
+            // WM_DESTROY, also when the window that it is in goes.
+            2 => { poke(b + WINDOW, 0); tell_number(s, b, T_PLACE, 0, 0); }
+            // WM_ERASEBKGND: white, WHITE_BRUSH, until the page is there.
+            0x14 => {
+                let r = window::client_rect(window::record(s, h));
+                let to = room(s, 16);
+                if to != 0 {
+                    poke32(to, r.l as u64); poke32(to + 4, r.t as u64); poke32(to + 8, r.r as u64); poke32(to + 12, r.b as u64);
+                    let brush = crate::gdi::GetStockObject(s, 0)?;
+                    crate::look::FillRect(s, w, to, brush)?;
+                    free(s, to);
+                }
+                return Ok(1);
+            }
+            _ => {}
+        }
+    }
+    crate::defproc::DefWindowProcW(s, h, message, w, l)
+}
+
+// Events.
+
+/// An argument of an event: a VARIANT's type and value. BY_TEXT, BY_NUMBER and BY_NOTHING are references to a VARIANT with a text, a
+/// number or nothing in it, BY_ANSWER one to the truth value that the program may set, BY_OBJECT one to where it may put an object.
+#[derive(Clone, Copy)]
+struct Given { kind: u64, value: u64 }
+const BY_TEXT: u64 = 0x10000;
+const BY_NUMBER: u64 = 0x10001;
+const BY_NOTHING: u64 = 0x10002;
+const BY_ANSWER: u64 = 0x10003;
+const BY_OBJECT: u64 = 0x10004;
+fn object(o: u64) -> Given { Given { kind: 9, value: o } }
+fn number(v: u64) -> Given { Given { kind: 3, value: v } }
+fn truth(v: bool) -> Given { Given { kind: 11, value: if v { 0xFFFF } else { 0 } } }
+
+/// Tells the program's objects of an event, the arguments from the first to the last: whether one set the truth value, and the object that
+/// one gave, which is the caller's to release.
+fn fire<S: Sys>(s: &S, b: u64, id: u64, given: &[Given]) -> Result<(bool, u64), Fault> {
+    let mut count = 0u64;
+    let mut e = peek(b + SINKS);
+    while e != 0 { count += 1; e = peek(e); }
+    if count == 0 { return Ok((false, 0)); }
+    // They may leave while they are told.
+    let list = keep(8 * count);
+    e = peek(b + SINKS);
+    let mut i = count;
+    while e != 0 { i -= 1; poke(list + 8 * i, peek(e + 16)); add_ref(s, peek(e + 16))?; e = peek(e); }
+    let (n, size) = (given.len() as u64, variant_size(s));
+    // IID_NULL, DISPPARAMS at 16, what the program may set at 48 and 56, the arguments from 64 on and what they lead to.
+    let all = 64 + 2 * n * size;
+    let r = room(s, all);
+    if r == 0 { give_back(list); return Ok((false, 0)); }
+    fill(r, 0, all);
+    let (arguments, inner) = (r + 64, r + 64 + n * size);
+    let each = word_size(s, r);
+    put_word(s, r + 16, arguments)?;
+    s.w32(r + 16 + 2 * each, n)?;
+    let mut k = 0u64;
+    while k < n {
+        // The last comes first.
+        let (g, v, x) = (given[k as usize], arguments + size * (n - 1 - k), inner + size * k);
+        let (kind, value) = match g.kind {
+            BY_TEXT => { s.w16(x, 8)?; put_word(s, x + 8, g.value)?; (0x400C, x) }
+            BY_NUMBER => { s.w16(x, 3)?; s.w32(x + 8, g.value)?; (0x400C, x) }
+            BY_NOTHING => (0x400C, x),
+            BY_ANSWER => (0x400B, r + 48),
+            BY_OBJECT => (0x4009, r + 56),
+            _ => (g.kind, g.value),
+        };
+        s.w16(v, kind)?;
+        if kind == 3 { s.w32(v + 8, value)?; } else if kind == 11 { s.w16(v + 8, value)?; } else { put_word(s, v + 8, value)?; }
+        k += 1;
+    }
+    i = 0;
+    while i < count {
+        let sink = peek(list + 8 * i);
+        // IDispatch::Invoke with LOCALE_USER_DEFAULT and DISPATCH_METHOD.
+        invoke(s, sink, 6, &[id, r, 0x400, 1, r + 16, 0, 0, 0])?;
+        release(s, sink)?;
+        i += 1;
+    }
+    let answer = (s.r16(r + 48)? != 0, word(s, r + 56)?);
+    free(s, r);
+    give_back(list);
+    Ok(answer)
+}
+/// The same with an address or another text.
+fn fire_text<S: Sys>(s: &S, b: u64, id: u64, words: Wide, make: &dyn Fn(u64) -> [Given; 7], n: usize) -> Result<(bool, u64), Fault> {
+    let t = new_bstr(s, words)?;
+    let given = make(t);
+    let r = fire(s, b, id, &given[..n]);
+    crate::ole::SysFreeString(s, t)?;
+    r
+}
+const NONE: Given = Given { kind: 0, value: 0 };
+fn page_event<S: Sys>(s: &S, b: u64, id: u64, address: Wide) -> Result<(), Fault> {
+    fire_text(s, b, id, address, &|t: u64| [object(b), Given { kind: BY_TEXT, value: t }, NONE, NONE, NONE, NONE, NONE], 2)?;
+    Ok(())
+}
+/// The page is there, or nothing comes after all.
+fn finished<S: Sys>(s: &S, b: u64, address: Wide) -> Result<(), Fault> {
+    poke(b + BUSY, 0);
+    poke(b + STATE, 4);
+    // DownloadComplete, and DocumentComplete.
+    fire(s, b, 104, &[])?;
+    page_event(s, b, 259, address)
+}
+fn heard<S: Sys>(s: &S, b: u64, what: u64, value: u64, words: Wide) -> Result<(), Fault> {
+    match what {
+        H_ASKS => {
+            // BeforeNavigate2: the flags, the frame, what is posted and the headers are empty.
+            let (no, _) = fire_text(s, b, 250, words, &|t: u64| [object(b), Given { kind: BY_TEXT, value: t }, Given { kind: BY_NUMBER, value: 0 },
+                Given { kind: BY_NOTHING, value: 0 }, Given { kind: BY_NOTHING, value: 0 }, Given { kind: BY_NOTHING, value: 0 }, Given { kind: BY_ANSWER, value: 0 }], 7)?;
+            tell_number(s, b, T_ANSWER, value, if no { 0 } else { 1 });
+            if no { poke(b + BUSY, 0); if peek(b + SHOWN) != 0 { poke(b + STATE, 4); } return Ok(()); }
+            poke(b + BUSY, 1);
+            poke(b + STATE, 1);
+            // DownloadBegin.
+            fire(s, b, 106, &[])?;
+        }
+        H_COMMITTED => {
+            set_text(b + ADDRESS, words);
+            poke(b + SHOWN, 1);
+            poke(b + STATE, 3);
+            page_event(s, b, 252, words)?;
+        }
+        H_DONE => finished(s, b, words)?,
+        H_FAILED => {
+            // NavigateError: INET_E_RESOURCE_NOT_FOUND, or INET_E_DOWNLOAD_FAILURE. A page that says so takes its place on Windows, so the rest follows.
+            // NSURLErrorCannotFindHost to _FileDoesNotExist: -1003, -1004, -1100.
+            let code = match value as i64 { -1003 | -1004 | -1100 => 0x800C0005u64, _ => 0x800C0008 };
+            let (no, _) = fire_text(s, b, 271, words, &|t: u64| [object(b), Given { kind: BY_TEXT, value: t }, Given { kind: BY_NOTHING, value: 0 },
+                Given { kind: BY_NUMBER, value: code }, Given { kind: BY_ANSWER, value: 0 }, NONE, NONE], 5)?;
+            set_text(b + ADDRESS, words);
+            poke(b + SHOWN, 1);
+            if !no { page_event(s, b, 252, words)?; }
+            finished(s, b, words)?;
+        }
+        H_TITLE => {
+            set_text(b + TITLE, words);
+            fire_text(s, b, 113, words, &|t: u64| [Given { kind: 8, value: t }, NONE, NONE, NONE, NONE, NONE, NONE], 1)?;
+        }
+        H_PROGRESS => { fire(s, b, 108, &[number(value), number(100)])?; }
+        H_HISTORY => {
+            poke(b + HISTORY, value);
+            // CommandStateChange: CSC_NAVIGATEBACK and CSC_NAVIGATEFORWARD.
+            fire(s, b, 105, &[number(2), truth(value & 1 != 0)])?;
+            fire(s, b, 105, &[number(1), truth(value & 2 != 0)])?;
+        }
+        H_NEW_WINDOW => {
+            // NewWindow3, and NewWindow2 if nobody took the first.
+            let from = new_bstr(s, text_at(b + ADDRESS))?;
+            let (no, o) = fire_text(s, b, 273, words, &|t: u64| [Given { kind: BY_OBJECT, value: 0 }, Given { kind: BY_ANSWER, value: 0 }, number(0),
+                Given { kind: 8, value: from }, Given { kind: 8, value: t }, NONE, NONE], 5)?;
+            crate::ole::SysFreeString(s, from)?;
+            let (no, o) = if no || o != 0 { (no, o) } else { fire(s, b, 251, &[Given { kind: BY_OBJECT, value: 0 }, Given { kind: BY_ANSWER, value: 0 }])? };
+            if !no && o != 0 { elsewhere(s, o, words)?; }
+            // Internet Explorer would open a window of its own: the Mac's browser does.
+            else if !no && (words.starts(b"http://") || words.starts(b"https://")) {
+                let at = task_text(s, words);
+                if at != 0 { crate::shellapi::ShellExecuteW(s, 0, 0, at, 0, 0, 1)?; free(s, at); }
+            }
+            release(s, o)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+/// Shows an address in another control that the program gave.
+fn elsewhere<S: Sys>(s: &S, o: u64, address: Wide) -> Result<(), Fault> {
+    let to = asks_for(s, o, IBROWSER2)?;
+    if to == 0 { return Ok(()); }
+    let t = new_bstr(s, address)?;
+    if t != 0 { invoke(s, to, 11, &[t, 0, 0, 0, 0])?; }
+    crate::ole::SysFreeString(s, t)?;
+    release(s, to)?;
+    Ok(())
+}
+
+// Going to a page.
+
+/// A path of the program's from a file: address or a path, or none.
+fn path_in<S: Sys>(s: &S, address: Wide) -> Result<Option<Wide>, Fault> {
+    let drive = address.count > 2 && address.get(1) == 58 && (address.get(2) == 92 || address.get(2) == 47);
+    if drive || (address.get(0) == 92 && address.get(1) == 92) { return Ok(Some(address)); }
+    let low = { let mut b = Buffer::new(s); let mut i = 0u64; while i < 5 { b.unit(text::lower(address.get(i))); i += 1; } b.done() };
+    if !low.is(b"file:") { return Ok(None); }
+    // What follows the name isn't the file's.
+    let end = least(address.find(35), address.find(63));
+    let at = task_text(s, address.first(end));
+    let r = room(s, 2 * 2084 + 8);
+    if at == 0 || r == 0 { return Ok(None); }
+    s.w32(r, 2084)?;
+    let done = crate::shl_urls::PathCreateFromUrlW(s, at, r + 8, r, 0)?;
+    let path = if failed(done) { None } else { let w = s.wide(r + 8)?; let mut b = Buffer::new(s); b.wide(w); Some(b.done()) };
+    free(s, at);
+    free(s, r);
+    Ok(path)
+}
+fn go<S: Sys>(s: &S, b: u64, address: Wide) -> Answer {
+    if address.count == 0 { return Ok(E_INVALIDARG); }
+    if !begun(s, b)? { return Ok(E_FAIL); }
+    if address.starts(b"javascript:") { tell_host(s, b, T_SCRIPT, address.from(11), NOTHING); return Ok(S_OK); }
+    poke(b + WRITES, 0);
+    set_text(b + WRITTEN, NOTHING);
+    poke(b + BUSY, 1);
+    poke(b + STATE, 1);
+    if let Some(path) = path_in(s, address)? {
+        let to = crate::own::scratch(s, 4096);
+        let n = crate::bridge::mac_path(s, { let mut w = Buffer::new(s); w.wide(path); w.done().at }, to, 4096);
+        // One that has no place on the Mac isn't there: the host says so for an address without anything in it.
+        if n == 0 || n >= 4096 { tell_host(s, b, T_FILE, NOTHING, address); return Ok(S_OK); }
+        let (c, m, _) = text::narrow(s, text::UTF8, address, 63);
+        s.ui(UI_WEB, T_FILE, peek(b + LISTENER), to, crate::own::size_of_text(to), c, m);
+        return Ok(S_OK);
+    }
+    // One without a scheme is a server's name.
+    let colon = address.find(58);
+    let whole = if colon < address.count && address.find(46) > colon && address.find(47) > colon { address } else {
+        let mut w = Buffer::new(s);
+        w.ascii(b"http://");
+        w.wide(address);
+        w.done()
+    };
+    tell_host(s, b, T_LOAD, whole, NOTHING);
+    Ok(S_OK)
+}
+pub fn MastWeb_Navigate<S: Sys>(s: &S, o: u64, address: u64, _flags: u64, _frame: u64, _post: u64, _headers: u64) -> Answer { let w = bstr_text(s, address)?; go(s, of(s, o)?, w) }
+pub fn MastWeb_Navigate2<S: Sys>(s: &S, o: u64, address: u64, _flags: u64, _frame: u64, _post: u64, _headers: u64) -> Answer {
+    if address == 0 { return Ok(E_INVALIDARG); }
+    let (kind, at) = inside(s, address)?;
+    if kind != 8 { return Ok(E_INVALIDARG); }
+    let w = bstr_text(s, word(s, at)?)?;
+    go(s, of(s, o)?, w)
+}
+fn command<S: Sys>(s: &S, o: u64, what: u64) -> Answer { let b = of(s, o)?; if peek(b + SHOWN) == 0 { return Ok(E_FAIL); } tell_number(s, b, what, 0, 0); Ok(S_OK) }
+pub fn MastWeb_GoBack<S: Sys>(s: &S, o: u64) -> Answer { if peek(of(s, o)? + HISTORY) & 1 == 0 { Ok(E_FAIL) } else { command(s, o, T_BACK) } }
+pub fn MastWeb_GoForward<S: Sys>(s: &S, o: u64) -> Answer { if peek(of(s, o)? + HISTORY) & 2 == 0 { Ok(E_FAIL) } else { command(s, o, T_FORWARD) } }
+pub fn MastWeb_Refresh<S: Sys>(s: &S, o: u64) -> Answer { command(s, o, T_RELOAD) }
+pub fn MastWeb_Refresh2<S: Sys>(s: &S, o: u64, _level: u64) -> Answer { command(s, o, T_RELOAD) }
+pub fn MastWeb_Stop<S: Sys>(s: &S, o: u64) -> Answer { tell_number(s, of(s, o)?, T_STOP, 0, 0); Ok(S_OK) }
+
+// IWebBrowser2's properties.
+
+fn give_object<S: Sys>(s: &S, to: u64, o: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    if o != 0 { MastObject_AddRef(s, o)?; }
+    s.wp(to, o)?;
+    Ok(S_OK)
+}
+fn give_words<S: Sys>(s: &S, to: u64, w: Wide) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.wp(to, 0)?;
+    let t = new_bstr(s, w)?;
+    if t == 0 { return Ok(E_OUTOFMEMORY); }
+    s.wp(to, t)?;
+    Ok(S_OK)
+}
+fn give_ascii<S: Sys>(s: &S, to: u64, w: &[u8]) -> Answer { give_words(s, to, crate::own::ascii(s, w)) }
+fn give_truth<S: Sys>(s: &S, to: u64, v: bool) -> Answer { if to == 0 { return Ok(E_POINTER); } s.w16(to, if v { 0xFFFF } else { 0 })?; Ok(S_OK) }
+fn give_number<S: Sys>(s: &S, to: u64, v: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } s.w32(to, v)?; Ok(S_OK) }
+pub fn MastWeb_get_Application<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let b = of(s, o)?; give_object(s, to, b) }
+pub fn MastWeb_get_Parent<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let b = of(s, o)?; give_object(s, to, b) }
+pub fn MastWeb_get_Container<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } s.wp(to, 0)?; Ok(S_FALSE) }
+pub fn MastWeb_get_Document<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.wp(to, 0)?;
+    let b = of(s, o)?;
+    // There is none before the first page.
+    if peek(b + SHOWN) == 0 { return Ok(E_FAIL); }
+    let d = related(s, b, WEB_DOC)?;
+    if d == 0 { return Ok(E_OUTOFMEMORY); }
+    for part in WEB_CUSTOM..WEB_DOC_COMMANDS + 1 { give_part(s, d, part); }
+    s.wp(to, d)?;
+    Ok(S_OK)
+}
+/// An object that is of the control and holds it.
+fn related<S: Sys>(s: &S, b: u64, class: u64) -> Answer {
+    let d = new(s, class, DOC_SIZE);
+    if d != 0 { MastObject_AddRef(s, b)?; poke(d + OF, b); }
+    Ok(d)
+}
+pub fn MastWeb_get_TopLevelContainer<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { give_truth(s, to, true) }
+pub fn MastWeb_get_Type<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { give_ascii(s, to, b"HTML Document") }
+pub fn MastWeb_get_Name<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { give_ascii(s, to, b"Microsoft Web Browser Control") }
+pub fn MastWeb_get_LocationName<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let b = of(s, o)?; let t = text_at(b + TITLE); give_words(s, to, if t.count != 0 { t } else { text_at(b + ADDRESS) }) }
+pub fn MastWeb_get_LocationURL<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    let w = location(s, of(s, o)?)?;
+    give_words(s, to, w)
+}
+/// The page's address, a file's as one that begins with file:.
+fn location<S: Sys>(s: &S, b: u64) -> Result<Wide, Fault> {
+    let a = text_at(b + ADDRESS);
+    if !(a.count > 2 && a.get(1) == 58) && a.get(0) != 92 { return Ok(a); }
+    let at = task_text(s, a);
+    let r = room(s, 2 * 2084 + 8);
+    if at == 0 || r == 0 { return Ok(a); }
+    s.w32(r, 2084)?;
+    let done = crate::shl_urls::UrlCreateFromPathW(s, at, r + 8, r, 0)?;
+    let url = if failed(done) { a } else { let w = s.wide(r + 8)?; let mut t = Buffer::new(s); t.wide(w); t.done() };
+    free(s, at);
+    free(s, r);
+    Ok(url)
+}
+pub fn MastWeb_get_Busy<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + BUSY) != 0; give_truth(s, to, v) }
+pub fn MastWeb_get_ReadyState<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + STATE); give_number(s, to, v) }
+pub fn MastWeb_ClientToWindow<S: Sys>(_s: &S, _o: u64, _x: u64, _y: u64) -> Answer { Ok(S_OK) }
+pub fn MastWeb_put_StatusText<S: Sys>(_s: &S, _o: u64, _t: u64) -> Answer { Ok(S_OK) }
+pub fn MastWeb_get_StatusText<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { give_words(s, to, NOTHING) }
+pub fn MastWeb_get_ToolBar<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { give_number(s, to, 0) }
+pub fn MastWeb_put_ToolBar<S: Sys>(_s: &S, _o: u64, _v: u64) -> Answer { Ok(S_OK) }
+pub fn MastWeb_get_Left<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + LEFT); give_number(s, to, v) }
+pub fn MastWeb_get_Top<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + TOP); give_number(s, to, v) }
+pub fn MastWeb_get_Width<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + WIDTH); give_number(s, to, v) }
+pub fn MastWeb_get_Height<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let v = peek(of(s, o)? + HEIGHT); give_number(s, to, v) }
+fn put_side<S: Sys>(s: &S, o: u64, side: u64, v: u64) -> Answer { let b = of(s, o)?; poke(b + side, v as u32 as i32 as i64 as u64); settle(s, b)?; Ok(S_OK) }
+pub fn MastWeb_put_Left<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_side(s, o, LEFT, v) }
+pub fn MastWeb_put_Top<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_side(s, o, TOP, v) }
+pub fn MastWeb_put_Width<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_side(s, o, WIDTH, v) }
+pub fn MastWeb_put_Height<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_side(s, o, HEIGHT, v) }
+/// The window goes where the control is.
+fn settle<S: Sys>(s: &S, b: u64) -> Result<(), Fault> {
+    if peek(b + WINDOW) != 0 { window::MoveWindow(s, peek(b + WINDOW), peek(b + LEFT), peek(b + TOP), peek(b + WIDTH), peek(b + HEIGHT), 1)?; }
+    Ok(())
+}
+const VISIBLE: u64 = 0;
+fn flag<S: Sys>(s: &S, o: u64, bit: u64, to: u64) -> Answer { let v = peek(of(s, o)? + FLAGS) >> bit & 1 != 0; give_truth(s, to, v) }
+fn put_flag<S: Sys>(s: &S, o: u64, bit: u64, v: u64) -> Answer {
+    let b = of(s, o)?;
+    let f = peek(b + FLAGS) & !(1 << bit);
+    poke(b + FLAGS, if v & 0xFFFF != 0 { f | 1 << bit } else { f });
+    if bit == VISIBLE && peek(b + WINDOW) != 0 { window::ShowWindow(s, peek(b + WINDOW), if v & 0xFFFF != 0 { 8 } else { 0 })?; }
+    Ok(S_OK)
+}
+pub fn MastWeb_get_Visible<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 0, to) }
+pub fn MastWeb_put_Visible<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 0, v) }
+pub fn MastWeb_get_StatusBar<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 1, to) }
+pub fn MastWeb_put_StatusBar<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 1, v) }
+pub fn MastWeb_get_MenuBar<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 2, to) }
+pub fn MastWeb_put_MenuBar<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 2, v) }
+pub fn MastWeb_get_FullScreen<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 3, to) }
+pub fn MastWeb_put_FullScreen<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 3, v) }
+pub fn MastWeb_get_Offline<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 4, to) }
+pub fn MastWeb_put_Offline<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 4, v) }
+pub fn MastWeb_get_Silent<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 5, to) }
+pub fn MastWeb_put_Silent<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 5, v) }
+pub fn MastWeb_get_RegisterAsBrowser<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 6, to) }
+pub fn MastWeb_put_RegisterAsBrowser<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 6, v) }
+pub fn MastWeb_get_RegisterAsDropTarget<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 7, to) }
+pub fn MastWeb_put_RegisterAsDropTarget<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 7, v) }
+pub fn MastWeb_get_TheaterMode<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 8, to) }
+pub fn MastWeb_put_TheaterMode<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 8, v) }
+pub fn MastWeb_get_AddressBar<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 9, to) }
+pub fn MastWeb_put_AddressBar<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 9, v) }
+pub fn MastWeb_get_Resizable<S: Sys>(s: &S, o: u64, to: u64) -> Answer { flag(s, o, 10, to) }
+pub fn MastWeb_put_Resizable<S: Sys>(s: &S, o: u64, v: u64) -> Answer { put_flag(s, o, 10, v) }
+/// OLECMDID's: what a page can do.
+fn can(id: u64) -> bool { id == 12 || id == 17 || id == 22 || id == 23 }
+fn execute<S: Sys>(s: &S, b: u64, id: u64) -> Answer {
+    let script: &[u8] = match id & 0xFFFFFFFF {
+        12 => b"document.execCommand('copy')",
+        17 => b"document.execCommand('selectAll')",
+        22 => { tell_number(s, b, T_RELOAD, 0, 0); return Ok(S_OK); }
+        23 => { tell_number(s, b, T_STOP, 0, 0); return Ok(S_OK); }
+        _ => return Ok(NOT_SUPPORTED),
+    };
+    if peek(b + LISTENER) != 0 { tell_host(s, b, T_SCRIPT, crate::own::ascii(s, script), NOTHING); }
+    Ok(S_OK)
+}
+pub fn MastWeb_QueryStatusWB<S: Sys>(s: &S, _o: u64, id: u64, to: u64) -> Answer { give_number(s, to, if can(id & 0xFFFFFFFF) { 3 } else { 0 }) }
+pub fn MastWeb_ExecWB<S: Sys>(s: &S, o: u64, id: u64, _how: u64, _from: u64, _to: u64) -> Answer { let b = of(s, o)?; execute(s, b, id) }
+pub const COMMANDS_METHODS: [&[u8]; 2] = [b"MastWeb_QueryStatus", b"MastWeb_Exec"];
+/// OLECMD is two numbers, the command and what can be said of it.
+pub fn MastWeb_QueryStatus<S: Sys>(s: &S, _o: u64, group: u64, count: u64, list: u64, _text: u64) -> Answer {
+    if list == 0 { return Ok(E_POINTER); }
+    if group != 0 { return Ok(UNKNOWN_GROUP); }
+    let mut i = 0u64;
+    while i < count & 0xFFFFFFFF { let id = s.r32(list + 8 * i)?; s.w32(list + 8 * i + 4, if can(id) { 3 } else { 0 })?; i += 1; }
+    Ok(S_OK)
+}
+pub fn MastWeb_Exec<S: Sys>(s: &S, o: u64, group: u64, id: u64, _how: u64, _from: u64, _to: u64) -> Answer { if group != 0 { return Ok(UNKNOWN_GROUP); } let b = of(s, o)?; execute(s, b, id) }
+
+// IOleObject, IOleControl and the rest of OLE.
+
+pub const OLE_METHODS: [&[u8]; 21] = [b"MastWeb_SetClientSite", b"MastWeb_GetClientSite", b"MastWeb_SetHostNames", b"MastWeb_Close", b"MastWeb_SetMoniker",
+    b"MastWeb_GetMoniker", b"MastWeb_InitFromData", b"MastWeb_GetClipboardData", b"MastWeb_DoVerb", b"MastWeb_EnumVerbs", b"MastWeb_Fine", b"MastWeb_Fine",
+    b"MastWeb_GetUserClassID", b"MastWeb_GetUserType", b"MastWeb_SetExtent", b"MastWeb_GetExtent", b"MastWeb_Advise", b"MastWeb_Unadvise", b"MastWeb_EnumAdvise",
+    b"MastWeb_GetMiscStatus", b"MastWeb_No2"];
+pub fn MastWeb_Fine<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+fn set_handler<S: Sys>(s: &S, b: u64, h: u64) -> Result<(), Fault> { let old = peek(b + HANDLER); poke(b + HANDLER, h); release(s, old)?; Ok(()) }
+pub fn MastWeb_SetClientSite<S: Sys>(s: &S, o: u64, site: u64) -> Answer {
+    let b = of(s, o)?;
+    if site == 0 { deactivate(s, b)?; }
+    add_ref(s, site)?;
+    let old = peek(b + SITE);
+    poke(b + SITE, site);
+    release(s, old)?;
+    let h = asks_for(s, site, IUI_HANDLER)?;
+    set_handler(s, b, h)?;
+    Ok(S_OK)
+}
+pub fn MastWeb_GetClientSite<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let site = peek(of(s, o)? + SITE);
+    add_ref(s, site)?;
+    s.wp(to, site)?;
+    Ok(S_OK)
+}
+pub fn MastWeb_SetHostNames<S: Sys>(_s: &S, _o: u64, _program: u64, _document: u64) -> Answer { Ok(S_OK) }
+pub fn MastWeb_Close<S: Sys>(s: &S, o: u64, _save: u64) -> Answer { let b = of(s, o)?; shut(s, b)?; Ok(S_OK) }
+/// The page ends, with its windows.
+fn shut<S: Sys>(s: &S, b: u64) -> Result<(), Fault> {
+    deactivate(s, b)?;
+    let h = peek(b + LISTENER);
+    if h != 0 {
+        tell_number(s, b, T_CLOSE, 0, 0);
+        poke(b + LISTENER, 0);
+        window::DestroyWindow(s, h)?;
+    }
+    drop_news(b);
+    for f in [SHOWN, BUSY, STATE, HISTORY].iter() { poke(b + *f, 0); }
+    set_handler(s, b, 0)
+}
+pub fn MastWeb_SetMoniker<S: Sys>(_s: &S, _o: u64, _which: u64, _moniker: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_GetMoniker<S: Sys>(s: &S, _o: u64, _assign: u64, _which: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+pub fn MastWeb_InitFromData<S: Sys>(_s: &S, _o: u64, _data: u64, _create: u64, _zero: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_GetClipboardData<S: Sys>(s: &S, _o: u64, _zero: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+pub fn MastWeb_EnumVerbs<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+pub fn MastWeb_GetUserClassID<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } put_guid(s, to, CLASS)?; Ok(S_OK) }
+pub fn MastWeb_GetUserType<S: Sys>(s: &S, _o: u64, _form: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let t = task_text(s, crate::own::ascii(s, b"Microsoft Web Browser"));
+    s.wp(to, t)?;
+    Ok(if t == 0 { E_OUTOFMEMORY } else { S_OK })
+}
+pub fn MastWeb_SetExtent<S: Sys>(s: &S, o: u64, aspect: u64, size: u64) -> Answer {
+    if size == 0 { return Ok(E_POINTER); }
+    if aspect & 0xFFFFFFFF != 1 { return Ok(E_FAIL); }
+    let b = of(s, o)?;
+    poke(b + EXTENT_X, s.r32(size)?);
+    poke(b + EXTENT_Y, s.r32(size + 4)?);
+    Ok(S_OK)
+}
+pub fn MastWeb_GetExtent<S: Sys>(s: &S, o: u64, aspect: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    if aspect & 0xFFFFFFFF != 1 { return Ok(E_FAIL); }
+    let b = of(s, o)?;
+    s.w32(to, peek(b + EXTENT_X))?;
+    s.w32(to + 4, peek(b + EXTENT_Y))?;
+    Ok(S_OK)
+}
+pub fn MastWeb_Advise<S: Sys>(s: &S, _o: u64, _sink: u64, to: u64) -> Answer { if to != 0 { s.w32(to, 0)?; } Ok(0x80040003) }
+pub fn MastWeb_Unadvise<S: Sys>(_s: &S, _o: u64, _number: u64) -> Answer { Ok(0x80040004) }
+pub fn MastWeb_EnumAdvise<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+/// OLEMISC_RECOMPOSEONRESIZE, _CANTLINKINSIDE, _INSIDEOUT, _ACTIVATEWHENVISIBLE and _SETCLIENTSITEFIRST.
+pub fn MastWeb_GetMiscStatus<S: Sys>(s: &S, _o: u64, _aspect: u64, to: u64) -> Answer { give_number(s, to, 0x20191) }
+
+/// OLEIVERB_PRIMARY, _SHOW, _HIDE, _UIACTIVATE and _INPLACEACTIVATE.
+pub fn MastWeb_DoVerb<S: Sys>(s: &S, o: u64, verb: u64, _message: u64, site: u64, _index: u64, parent: u64, place: u64) -> Answer {
+    let b = of(s, o)?;
+    match verb as u32 as i32 {
+        -2 | -6 | -7 => Ok(E_NOTIMPL),
+        -3 => { if peek(b + WINDOW) != 0 { window::ShowWindow(s, peek(b + WINDOW), 0)?; } Ok(S_OK) }
+        v => {
+            let r = activate(s, b, if site != 0 { site } else { peek(b + SITE) }, parent, place, v != -5)?;
+            Ok(if r == S_OK && v > 0 { INVALID_VERB } else { r })
+        }
+    }
+}
+fn take_place<S: Sys>(s: &S, b: u64, from: u64) -> Result<(), Fault> {
+    let side = |i: u64| -> Result<i64, Fault> { Ok(s.r32(from + 4 * i)? as u32 as i32 as i64) };
+    let (l, t, r, e) = (side(0)?, side(1)?, side(2)?, side(3)?);
+    poke(b + LEFT, l as u64);
+    poke(b + TOP, t as u64);
+    poke(b + WIDTH, if r > l { (r - l) as u64 } else { 0 });
+    poke(b + HEIGHT, if e > t { (e - t) as u64 } else { 0 });
+    Ok(())
+}
+fn activate<S: Sys>(s: &S, b: u64, site: u64, parent: u64, place: u64, whole: bool) -> Answer {
+    if peek(b + WINDOW) != 0 {
+        if peek(b + FLAGS) >> VISIBLE & 1 != 0 { window::ShowWindow(s, peek(b + WINDOW), 8)?; }
+        return Ok(S_OK);
+    }
+    // IOleInPlaceSite: CanInPlaceActivate, OnInPlaceActivate, GetWindow and GetWindowContext.
+    let at = asks_for(s, site, (0x119, C0))?;
+    if at == 0 { return Ok(E_FAIL); }
+    if invoke(s, at, 5, &[])? != S_OK { release(s, at)?; return Ok(E_FAIL); }
+    let r = room(s, 96);
+    if r == 0 { release(s, at)?; return Ok(E_OUTOFMEMORY); }
+    fill(r, 0, 96);
+    if place != 0 { take_place(s, b, place)?; }
+    invoke(s, at, 6, &[])?;
+    let h = if failed(invoke(s, at, 3, &[r])?) { parent } else { handle_at(s, r)? };
+    // OLEINPLACEFRAMEINFO at 56, whose size comes first; before it the two windows' objects and the two rectangles.
+    s.w32(r + 56, if s.narrow() { 20 } else { 32 })?;
+    if !failed(invoke(s, at, 8, &[r + 8, r + 16, r + 24, r + 40, r + 56])?) {
+        let (frame, document) = (word(s, r + 8)?, word(s, r + 16)?);
+        if s.r32(r + 32)? != s.r32(r + 24)? || place == 0 { take_place(s, b, r + 24)?; }
+        release(s, frame)?;
+        release(s, document)?;
+    }
+    free(s, r);
+    poke(b + IN_PLACE, at);
+    if h == 0 { deactivate(s, b)?; return Ok(E_FAIL); }
+    // WS_CHILD, _CLIPSIBLINGS and _CLIPCHILDREN, and WS_VISIBLE.
+    let style = 0x46000000 | if peek(b + FLAGS) >> VISIBLE & 1 != 0 { 0x10000000 } else { 0 };
+    let v = new_window(s, b"Shell Embedding", style, [peek(b + LEFT), peek(b + TOP), peek(b + WIDTH), peek(b + HEIGHT)], h)?;
+    if v == 0 { deactivate(s, b)?; return Ok(E_FAIL); }
+    poke(b + WINDOW, v);
+    if peek(b + LISTENER) != 0 { put_page(s, b); } else { begun(s, b)?; }
+    if whole {
+        // OnUIActivate, and the client site's ShowObject.
+        invoke(s, at, 7, &[])?;
+        if peek(b + SITE) != 0 { invoke(s, peek(b + SITE), 6, &[])?; }
+    }
+    Ok(S_OK)
+}
+fn deactivate<S: Sys>(s: &S, b: u64) -> Result<(), Fault> {
+    let h = peek(b + WINDOW);
+    if h != 0 { window::DestroyWindow(s, h)?; poke(b + WINDOW, 0); }
+    let at = peek(b + IN_PLACE);
+    poke(b + IN_PLACE, 0);
+    // OnInPlaceDeactivate.
+    if at != 0 { invoke(s, at, 11, &[])?; release(s, at)?; }
+    Ok(())
+}
+pub const CONTROL_METHODS: [&[u8]; 4] = [b"MastWeb_No2", b"MastWeb_No2", b"MastWeb_Changed", b"MastWeb_Changed"];
+pub fn MastWeb_Changed<S: Sys>(_s: &S, _o: u64, _v: u64) -> Answer { Ok(S_OK) }
+pub const PLACE_METHODS: [&[u8]; 6] = [b"MastWeb_GetWindow", b"MastWeb_ContextSensitiveHelp", b"MastWeb_InPlaceDeactivate", b"MastWeb_Fine", b"MastWeb_SetObjectRects", b"MastWeb_No1"];
+pub const ACTIVE_METHODS: [&[u8]; 7] = [b"MastWeb_GetWindow", b"MastWeb_ContextSensitiveHelp", b"MastWeb_TranslateAccelerator", b"MastWeb_Changed", b"MastWeb_Changed",
+    b"MastWeb_ResizeBorder", b"MastWeb_Changed"];
+pub fn MastWeb_GetWindow<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let h = peek(of(s, o)? + WINDOW);
+    put_handle(s, to, h)?;
+    Ok(if h == 0 { E_FAIL } else { S_OK })
+}
+pub fn MastWeb_ContextSensitiveHelp<S: Sys>(_s: &S, _o: u64, _on: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_InPlaceDeactivate<S: Sys>(s: &S, o: u64) -> Answer { let b = of(s, o)?; deactivate(s, b)?; Ok(S_OK) }
+pub fn MastWeb_SetObjectRects<S: Sys>(s: &S, o: u64, place: u64, _clip: u64) -> Answer {
+    if place == 0 { return Ok(E_INVALIDARG); }
+    let b = of(s, o)?;
+    take_place(s, b, place)?;
+    settle(s, b)?;
+    Ok(S_OK)
+}
+/// The page gets its keys from the Mac, so none is taken here.
+pub fn MastWeb_TranslateAccelerator<S: Sys>(_s: &S, _o: u64, _message: u64) -> Answer { Ok(S_FALSE) }
+pub fn MastWeb_ResizeBorder<S: Sys>(_s: &S, _o: u64, _border: u64, _window: u64, _frame: u64) -> Answer { Ok(S_OK) }
+
+pub const VIEW_METHODS: [&[u8]; 7] = [b"MastWeb_Draw", b"MastWeb_GetColorSet", b"MastWeb_Freeze", b"MastWeb_No2", b"MastWeb_SetAdvise", b"MastWeb_GetAdvise", b"MastWeb_ViewExtent"];
+/// Partial: the page is in its window alone, and can't be drawn elsewhere.
+pub fn MastWeb_Draw<S: Sys>(_s: &S, _o: u64, _aspect: u64, _index: u64, _more: u64, _device: u64, _target: u64, _dc: u64, _place: u64, _whole: u64, _go_on: u64, _value: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_GetColorSet<S: Sys>(_s: &S, _o: u64, _aspect: u64, _index: u64, _more: u64, _device: u64, _dc: u64, _to: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_Freeze<S: Sys>(_s: &S, _o: u64, _aspect: u64, _index: u64, _more: u64, _to: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_SetAdvise<S: Sys>(_s: &S, _o: u64, _aspects: u64, _flags: u64, _sink: u64) -> Answer { Ok(S_OK) }
+pub fn MastWeb_GetAdvise<S: Sys>(s: &S, _o: u64, aspects: u64, flags: u64, sink: u64) -> Answer { s.want32(aspects, 0)?; s.want32(flags, 0)?; if sink != 0 { s.wp(sink, 0)?; } Ok(S_OK) }
+pub fn MastWeb_ViewExtent<S: Sys>(s: &S, o: u64, aspect: u64, _index: u64, _device: u64, to: u64) -> Answer { MastWeb_GetExtent(s, o, aspect, to) }
+
+pub const PERSIST_METHODS: [&[u8]; 6] = [b"MastWeb_GetUserClassID", b"MastWeb_IsDirty", b"MastWeb_No2", b"MastWeb_Save", b"MastWeb_No2", b"MastWeb_Fine"];
+pub fn MastWeb_IsDirty<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_FALSE) }
+pub fn MastWeb_Save<S: Sys>(_s: &S, _o: u64, _stream: u64, _clear: u64) -> Answer { Ok(E_NOTIMPL) }
+
+pub const SITED_METHODS: [&[u8]; 2] = [b"MastWeb_SetSite", b"MastWeb_GetSite"];
+pub fn MastWeb_SetSite<S: Sys>(s: &S, o: u64, site: u64) -> Answer {
+    let b = of(s, o)?;
+    add_ref(s, site)?;
+    let old = peek(b + OTHER_SITE);
+    poke(b + OTHER_SITE, site);
+    release(s, old)?;
+    Ok(S_OK)
+}
+pub fn MastWeb_GetSite<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.wp(to, 0)?;
+    let site = peek(of(s, o)? + OTHER_SITE);
+    if site == 0 { Ok(E_FAIL) } else { query_at(s, site, iid, to) }
+}
+
+// IConnectionPointContainer and the point of DWebBrowserEvents2.
+
+pub const POINTS_METHODS: [&[u8]; 2] = [b"MastWeb_EnumConnectionPoints", b"MastWeb_FindConnectionPoint"];
+pub const POINT_METHODS: [&[u8]; 5] = [b"MastWeb_GetConnectionInterface", b"MastWeb_GetConnectionPointContainer", b"MastWeb_Connect", b"MastWeb_Disconnect", b"MastWeb_EnumConnections"];
+pub fn MastWeb_EnumConnectionPoints<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+pub fn MastWeb_FindConnectionPoint<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
+    if to == 0 || iid == 0 { return Ok(E_POINTER); }
+    s.wp(to, 0)?;
+    if guid(s, iid)? != EVENTS { return Ok(NO_CONNECTION); }
+    let b = of(s, o)?;
+    let p = related(s, b, WEB_POINT)?;
+    s.wp(to, p)?;
+    Ok(if p == 0 { E_OUTOFMEMORY } else { S_OK })
+}
+pub fn MastWeb_GetConnectionInterface<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } put_guid(s, to, EVENTS)?; Ok(S_OK) }
+pub fn MastWeb_GetConnectionPointContainer<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let b = of(s, o)?;
+    MastObject_AddRef(s, b)?;
+    s.wp(to, b + POINTS_PART)?;
+    Ok(S_OK)
+}
+pub fn MastWeb_Connect<S: Sys>(s: &S, o: u64, sink: u64, to: u64) -> Answer {
+    if sink == 0 || to == 0 { return Ok(E_POINTER); }
+    s.w32(to, 0)?;
+    // An object that knows only IDispatch hears of the events too.
+    let q = asks_for(s, sink, EVENTS)?;
+    let q = if q != 0 { q } else { asks_for(s, sink, IDISPATCH)? };
+    if q == 0 { return Ok(CANNOT_CONNECT); }
+    let b = of(s, o)?;
+    let n = peek(b + LAST) + 1;
+    poke(b + LAST, n);
+    let e = keep(24);
+    poke(e, peek(b + SINKS));
+    poke(e + 8, n);
+    poke(e + 16, q);
+    poke(b + SINKS, e);
+    s.w32(to, n)?;
+    Ok(S_OK)
+}
+pub fn MastWeb_Disconnect<S: Sys>(s: &S, o: u64, number: u64) -> Answer {
+    let mut link = of(s, o)? + SINKS;
+    while peek(link) != 0 {
+        let e = peek(link);
+        if peek(e + 8) == number & 0xFFFFFFFF {
+            poke(link, peek(e));
+            let sink = peek(e + 16);
+            give_back(e);
+            release(s, sink)?;
+            return Ok(S_OK);
+        }
+        link = e;
+    }
+    Ok(NO_CONNECTION)
+}
+pub fn MastWeb_EnumConnections<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+
+// The document.
+
+pub const CUSTOM_METHODS: [&[u8]; 1] = [b"MastWeb_SetUIHandler"];
+pub fn MastWeb_SetUIHandler<S: Sys>(s: &S, o: u64, h: u64) -> Answer { let b = of(s, o)?; add_ref(s, h)?; set_handler(s, b, h)?; Ok(S_OK) }
+pub fn MastWebDoc_get_URL<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let w = location(s, of(s, o)?)?; give_words(s, to, w) }
+pub fn MastWebDoc_get_title<S: Sys>(s: &S, o: u64, to: u64) -> Answer { let w = text_at(of(s, o)? + TITLE); give_words(s, to, w) }
+pub fn MastWebDoc_get_readyState<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
+    let state: &[u8] = match peek(of(s, o)? + STATE) { 0 => b"uninitialized", 1 => b"loading", 2 => b"loaded", 3 => b"interactive", _ => b"complete" };
+    give_ascii(s, to, state)
+}
+/// What the program writes is shown as a whole each time that it is done with a piece.
+fn write_more<S: Sys>(s: &S, b: u64, more: Wide) -> Result<(), Fault> {
+    let mut w = Buffer::new(s);
+    // Writing after a page has ended begins another.
+    if peek(b + WRITES) != 0 { w.wide(text_at(b + WRITTEN)); }
+    w.wide(more);
+    poke(b + WRITES, 1);
+    let all = w.done();
+    set_text(b + WRITTEN, all);
+    if begun(s, b)? { tell_host(s, b, T_HTML, all, NOTHING); }
+    Ok(())
+}
+/// The texts of a SAFEARRAY of VARIANTs.
+fn texts_of<S: Sys>(s: &S, array: u64, line: bool) -> Result<Wide, Fault> {
+    let mut w = Buffer::new(s);
+    let r = room(s, 24 + variant_size(s));
+    if r == 0 || array == 0 { return Ok(w.done()); }
+    fill(r, 0, 24 + variant_size(s));
+    let low = crate::safearray::SafeArrayGetLBound(s, array, 1, r)?;
+    let high = crate::safearray::SafeArrayGetUBound(s, array, 1, r + 4)?;
+    if !failed(low) && !failed(high) {
+        let (mut i, last) = (s.r32(r)? as u32 as i32 as i64, s.r32(r + 4)? as u32 as i32 as i64);
+        while i <= last {
+            s.w32(r + 8, i as u64)?;
+            if failed(crate::safearray::SafeArrayGetElement(s, array, r + 8, r + 24)?) { break; }
+            if !failed(crate::variant::VariantChangeType(s, r + 24, r + 24, 0, 8)?) { let t = bstr_text(s, word(s, r + 32)?)?; w.wide(t); }
+            crate::variant::VariantClear(s, r + 24)?;
+            i += 1;
+        }
+    }
+    free(s, r);
+    if line { w.ascii(b"\r\n"); }
+    Ok(w.done())
+}
+pub fn MastWebDoc_write<S: Sys>(s: &S, o: u64, list: u64) -> Answer { let b = of(s, o)?; let w = texts_of(s, list, false)?; write_more(s, b, w)?; Ok(S_OK) }
+pub fn MastWebDoc_writeln<S: Sys>(s: &S, o: u64, list: u64) -> Answer { let b = of(s, o)?; let w = texts_of(s, list, true)?; write_more(s, b, w)?; Ok(S_OK) }
+pub fn MastWebDoc_open<S: Sys>(s: &S, o: u64, _address: u64, _name: u64, _features: u64, _replace: u64, to: u64) -> Answer {
+    let b = of(s, o)?;
+    poke(b + WRITES, 0);
+    write_more(s, b, NOTHING)?;
+    if to != 0 { let d = whole(s, o)?; MastObject_AddRef(s, d)?; s.wp(to, d)?; }
+    Ok(S_OK)
+}
+pub fn MastWebDoc_close<S: Sys>(s: &S, o: u64) -> Answer { poke(of(s, o)? + WRITES, 0); Ok(S_OK) }
+pub fn MastWebDoc_clear<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(S_OK) }
+pub const DOC_PERSIST_METHODS: [&[u8]; 6] = [b"MastWebDoc_GetClassID", b"MastWeb_IsDirty", b"MastWebDoc_Load", b"MastWeb_Save", b"MastWeb_No2", b"MastWebDoc_InitNew"];
+/// CLSID_HTMLDocument.
+pub fn MastWebDoc_GetClassID<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to == 0 { return Ok(E_POINTER); } put_guid(s, to, (0x11CF98B525336920, 0x0BCEBD00AA0082BB))?; Ok(S_OK) }
+/// A page from a stream: UTF-16 with its mark, UTF-8, or the program's code page.
+pub fn MastWebDoc_Load<S: Sys>(s: &S, o: u64, stream: u64) -> Answer {
+    if stream == 0 { return Ok(E_INVALIDARG); }
+    let b = of(s, o)?;
+    let r = room(s, 4104);
+    if r == 0 { return Ok(E_OUTOFMEMORY); }
+    let mut all = Buffer::new(s);
+    loop {
+        s.w32(r, 0)?;
+        // ISequentialStream::Read.
+        let done = invoke(s, stream, 3, &[r + 8, 4096, r])?;
+        let n = least(s.r32(r)?, 4096);
+        if failed(done) || n == 0 || all.size > 1 << 24 { break; }
+        all.bytes(r + 8, n);
+    }
+    free(s, r);
+    let (at, n) = (all.at, all.size);
+    let words = if n >= 2 && peek16(at) == 0xFEFF { let mut w = Buffer::new(s); w.bytes(at + 2, (n - 2) & !1); w.done() } else {
+        let mark = if n >= 3 && peek8(at) == 0xEF && peek8(at + 1) == 0xBB && peek8(at + 2) == 0xBF { 3 } else { 0 };
+        let (w, whole) = text::widen(s, text::UTF8, at + mark, n - mark);
+        if whole { w } else { text::widen(s, 0, at, n).0 }
+    };
+    poke(b + WRITES, 0);
+    write_more(s, b, words)?;
+    poke(b + WRITES, 0);
+    Ok(S_OK)
+}
+pub fn MastWebDoc_InitNew<S: Sys>(s: &S, o: u64) -> Answer { let b = of(s, o)?; poke(b + WRITES, 0); write_more(s, b, NOTHING)?; poke(b + WRITES, 0); Ok(S_OK) }
+
+// Methods that aren't there, by what they take; one that would give something gives nothing.
+
+pub fn MastWeb_No1<S: Sys>(_s: &S, _o: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_No2<S: Sys>(_s: &S, _o: u64, _a: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_No3<S: Sys>(_s: &S, _o: u64, _a: u64, _b: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_No4<S: Sys>(_s: &S, _o: u64, _a: u64, _b: u64, _c: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_NoValue<S: Sys>(_s: &S, _o: u64, _v: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_NoNamed<S: Sys>(_s: &S, _o: u64, _name: u64, _v: u64) -> Answer { Ok(E_NOTIMPL) }
+pub fn MastWeb_NoGet<S: Sys>(s: &S, _o: u64, to: u64) -> Answer { if to != 0 { s.wp(to, 0)?; } Ok(E_NOTIMPL) }
+pub fn MastWeb_NoCommand<S: Sys>(_s: &S, _o: u64, _id: u64, _show: u64, _v: u64, _to: u64) -> Answer { Ok(E_NOTIMPL) }
+/// IWebBrowser2 after IDispatch.
+pub const METHODS: [&[u8]; 64] = [b"MastWeb_GoBack", b"MastWeb_GoForward", b"MastWeb_No1", b"MastWeb_No1", b"MastWeb_Navigate", b"MastWeb_Refresh",
+    b"MastWeb_Refresh2", b"MastWeb_Stop", b"MastWeb_get_Application", b"MastWeb_get_Parent", b"MastWeb_get_Container", b"MastWeb_get_Document",
+    b"MastWeb_get_TopLevelContainer", b"MastWeb_get_Type", b"MastWeb_get_Left", b"MastWeb_put_Left", b"MastWeb_get_Top", b"MastWeb_put_Top",
+    b"MastWeb_get_Width", b"MastWeb_put_Width", b"MastWeb_get_Height", b"MastWeb_put_Height", b"MastWeb_get_LocationName", b"MastWeb_get_LocationURL",
+    b"MastWeb_get_Busy", b"MastWeb_No1", b"MastWeb_ClientToWindow", b"MastWeb_NoNamed", b"MastWeb_No3", b"MastWeb_get_Name", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_get_Visible", b"MastWeb_put_Visible", b"MastWeb_get_StatusBar", b"MastWeb_put_StatusBar",
+    b"MastWeb_get_StatusText", b"MastWeb_put_StatusText", b"MastWeb_get_ToolBar", b"MastWeb_put_ToolBar", b"MastWeb_get_MenuBar", b"MastWeb_put_MenuBar",
+    b"MastWeb_get_FullScreen", b"MastWeb_put_FullScreen", b"MastWeb_Navigate2", b"MastWeb_QueryStatusWB", b"MastWeb_ExecWB", b"MastWeb_No4",
+    b"MastWeb_get_ReadyState", b"MastWeb_get_Offline", b"MastWeb_put_Offline", b"MastWeb_get_Silent", b"MastWeb_put_Silent",
+    b"MastWeb_get_RegisterAsBrowser", b"MastWeb_put_RegisterAsBrowser", b"MastWeb_get_RegisterAsDropTarget", b"MastWeb_put_RegisterAsDropTarget",
+    b"MastWeb_get_TheaterMode", b"MastWeb_put_TheaterMode", b"MastWeb_get_AddressBar", b"MastWeb_put_AddressBar", b"MastWeb_get_Resizable",
+    b"MastWeb_put_Resizable"];
+/// IHTMLDocument2 after IDispatch.
+pub const DOC_METHODS: [&[u8]; 109] = [b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_No2", b"MastWebDoc_get_title", b"MastWeb_NoGet", b"MastWeb_No2", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWebDoc_get_readyState", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_No2", b"MastWebDoc_get_URL", b"MastWeb_No2", b"MastWeb_NoGet", b"MastWeb_No2",
+    b"MastWeb_NoGet", b"MastWeb_No2", b"MastWeb_No2", b"MastWeb_No2", b"MastWeb_NoGet", b"MastWeb_No2", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWebDoc_write", b"MastWebDoc_writeln",
+    b"MastWebDoc_open", b"MastWebDoc_close", b"MastWebDoc_clear", b"MastWeb_No3", b"MastWeb_No3", b"MastWeb_No3", b"MastWeb_No3", b"MastWeb_No3",
+    b"MastWeb_No3", b"MastWeb_NoCommand", b"MastWeb_No3", b"MastWeb_No3", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet",
+    b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_No4", b"MastWeb_NoGet",
+    b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoValue", b"MastWeb_NoGet", b"MastWeb_NoGet", b"MastWeb_No4"];

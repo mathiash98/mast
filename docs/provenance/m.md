@@ -420,10 +420,10 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastFusionName_SetProperty` | mscoree.dll | partial | `runtime/src/fusion.rt` | no page of its own | – | Waits | Waits |
 | `MastFusionReferences_Next` | mscoree.dll | partial | `runtime/src/fusion.rt` | no page of its own | – | Waits | Waits |
 | `MastFw_CreateInstance` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
-| `MastFw_GetIDsOfNames` | hnetcfg.dll, msxml3.dll, netprofm.dll | partial | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
-| `MastFw_GetTypeInfo` | hnetcfg.dll, msxml3.dll, netprofm.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
-| `MastFw_GetTypeInfoCount` | hnetcfg.dll, msxml3.dll, netprofm.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
-| `MastFw_Invoke` | hnetcfg.dll, msxml3.dll, netprofm.dll | partial | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
+| `MastFw_GetIDsOfNames` | hnetcfg.dll, ieframe.dll, msxml3.dll, netprofm.dll | partial | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
+| `MastFw_GetTypeInfo` | hnetcfg.dll, ieframe.dll, msxml3.dll, netprofm.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
+| `MastFw_GetTypeInfoCount` | hnetcfg.dll, ieframe.dll, msxml3.dll, netprofm.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
+| `MastFw_Invoke` | hnetcfg.dll, ieframe.dll, msxml3.dll, netprofm.dll | partial | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
 | `MastFw_LockServer` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
 | `MastFwApp_get_Enabled` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
 | `MastFwApp_get_IpVersion` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | no page of its own | – | Waits | Waits |
@@ -944,9 +944,9 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastNetPoint_Unadvise` | netprofm.dll | implemented | `runtime/src/netlist.rt` | no page of its own | – | Waits | Waits |
 | `MastNotifyNews` | iphlpapi.dll | implemented | `runtime/src/netwatch.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-mastnotifynews) | – | Waits | Waits |
 | `MastNotifyStart` | iphlpapi.dll | implemented | `runtime/src/iphlpapi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-mastnotifystart) | – | Waits | Waits |
-| `MastObject_AddRef` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
-| `MastObject_QueryInterface` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
-| `MastObject_Release` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_AddRef` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, ieframe.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_QueryInterface` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, ieframe.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
+| `MastObject_Release` | ole32.dll, d3dcompiler_47.dll, dxva2.dll, hnetcfg.dll, ieframe.dll, inseng.dll, mfplat.dll, mscoree.dll, msxml3.dll, netprofm.dll, oleacc.dll, oleaut32.dll, propsys.dll, riched20.dll, rpcrt4.dll, shell32.dll, uiautomationcore.dll, wintypes.dll | implemented | `runtime/src/comobj.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Close` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_Count` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
 | `MastOldHost_CreateDomain` | mscoree.dll | implemented | `runtime/src/clr.rt` | no page of its own | – | Waits | Waits |
@@ -1405,6 +1405,129 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastUia_GetPropertyValue` | uiautomationcore.dll | implemented | `runtime/src/uia.rt` | no page of its own | – | Waits | Waits |
 | `MastUpDownBuddyProc` | comctl32.dll | implemented | `runtime/src/updown.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastupdownbuddyproc) | – | Waits | Waits |
 | `MastUpDownProc` | comctl32.dll | implemented | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastupdownproc) | – | Waits | Waits |
+| `MastWeb_Advise` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Changed` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_ClientToWindow` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Close` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Connect` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_ContextSensitiveHelp` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_CreateInstance` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Disconnect` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_DoVerb` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Draw` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_EnumAdvise` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_EnumConnectionPoints` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_EnumConnections` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_EnumVerbs` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Exec` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_ExecWB` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_FindConnectionPoint` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Fine` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Freeze` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_AddressBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Application` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Busy` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Container` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Document` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_FullScreen` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Height` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Left` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_LocationName` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_LocationURL` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_MenuBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Name` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Offline` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Parent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_ReadyState` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_RegisterAsBrowser` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_RegisterAsDropTarget` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Resizable` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Silent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_StatusBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_StatusText` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_TheaterMode` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_ToolBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Top` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_TopLevelContainer` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Type` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Visible` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_get_Width` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetAdvise` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetClientSite` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetClipboardData` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetColorSet` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetConnectionInterface` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetConnectionPointContainer` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetExtent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetMiscStatus` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetMoniker` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetSite` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetUserClassID` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetUserType` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GetWindow` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GoBack` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_GoForward` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_InitFromData` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_InPlaceDeactivate` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_IsDirty` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_LockServer` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Navigate` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Navigate2` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_No1` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_No2` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_No3` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_No4` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_NoCommand` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_NoGet` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_NoNamed` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_NoValue` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Proc` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_AddressBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_FullScreen` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Height` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Left` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_MenuBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Offline` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_RegisterAsBrowser` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_RegisterAsDropTarget` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Resizable` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Silent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_StatusBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_StatusText` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_TheaterMode` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_ToolBar` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Top` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Visible` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_put_Width` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_QueryStatus` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_QueryStatusWB` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Refresh` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Refresh2` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_ResizeBorder` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Save` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetAdvise` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetClientSite` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetExtent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetHostNames` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetMoniker` | ieframe.dll | partial | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetObjectRects` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetSite` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_SetUIHandler` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Stop` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_TranslateAccelerator` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_Unadvise` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWeb_ViewExtent` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_clear` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_close` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_get_readyState` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_get_title` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_get_URL` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_GetClassID` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_InitNew` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_Load` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_open` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_write` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
+| `MastWebDoc_writeln` | ieframe.dll | implemented | `runtime/src/webview.rt` | no page of its own | – | Waits | Waits |
 | `MastWire_Free` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastWire_Refuse` | oleaut32.dll | partial | `runtime/src/proxy.rt` | no page of its own | – | Waits | Waits |
 | `MastXml_CreateInstance` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | no page of its own | – | Waits | Waits |

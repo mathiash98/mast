@@ -32,6 +32,7 @@ compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declaratio
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -I . -c host/input.m -o build/host/input.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -c host/tray.m -o build/host/tray.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -c host/voice.m -o build/host/voice.o
+compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/web.m -o build/host/web.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -c host/dock.m -o build/host/dock.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -c host/panel.m -o build/host/panel.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/quit.m -o build/host/quit.o

@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include "host/bridge.h"
 #include "host/remote.h"
+#include "host/web.h"
 #include "include/mbi.h"
 
 // host/bridge.c: the runtime's lock is taken for it.
@@ -33,6 +34,7 @@ typedef struct Listener { mbi_window_callback callback; void *context; struct Li
 typedef struct Layer {
     uint64_t hwnd;
     CAMetalLayer *layer;            // NULL while only events are wanted
+    NSView *view;                   // a page of host/web.m's above it, or NULL
     int64_t last[WINDOW_NUMBERS];
     uint64_t placed;                // the slot that it was put into
     BOOL gone;
@@ -74,6 +76,17 @@ static void set_host(CAMetalLayer *layer, MastLayerView *host) { objc_setAssocia
 - (BOOL)isOpaque { return [[self layer] isOpaque]; }
 @end
 
+// Gives a view the place of a client area in its top-level window's view.
+static void fit(NSView *host, NSView *view, uint64_t slot, int64_t x, int64_t y, int64_t w, int64_t h, BOOL visible) {
+    NSSize all = [view bounds].size;
+    double k, fx, fy;
+    mast_ui_fit(slot, &k, &fx, &fy);
+    [host setFrame:NSMakeRect(fx + x * k, [view isFlipped] ? fy + y * k : all.height - fy - (y + h) * k, w * k, h * k)];
+    // One that fills the window follows it while the person sizes it, before the program hears of that.
+    BOOL whole = !mast_ui_is_full(slot) && x == 0 && y == 0 && w == (int64_t)all.width && h == (int64_t)all.height;
+    [host setAutoresizingMask:whole ? NSViewWidthSizable | NSViewHeightSizable : NSViewNotSizable];
+    [host setHidden:!visible];
+}
 // Puts a layer where its window's client area is. On the main thread.
 static void put(CAMetalLayer *layer, uint64_t slot, int64_t x, int64_t y, int64_t w, int64_t h, BOOL visible) {
     NSView *view = mast_ui_view_of(slot);
@@ -90,15 +103,27 @@ static void put(CAMetalLayer *layer, uint64_t slot, int64_t x, int64_t y, int64_
         [view addSubview:host];
         [host release];
     } else if ([host superview] != view) { [host retain]; [host removeFromSuperview]; [view addSubview:host]; [host release]; }
-    NSSize all = [view bounds].size;
-    double k, fx, fy;
-    mast_ui_fit(slot, &k, &fx, &fy);
-    [host setFrame:NSMakeRect(fx + x * k, [view isFlipped] ? fy + y * k : all.height - fy - (y + h) * k, w * k, h * k)];
-    // One that fills the window follows it while the person sizes it, before the program hears of that.
-    BOOL whole = !mast_ui_is_full(slot) && x == 0 && y == 0 && w == (int64_t)all.width && h == (int64_t)all.height;
-    [host setAutoresizingMask:whole ? NSViewWidthSizable | NSViewHeightSizable : NSViewNotSizable];
-    [host setHidden:!visible];
+    fit(host, view, slot, x, y, w, h, visible);
     [CATransaction commit];
+}
+// The same for a page, which has the mouse and the keyboard while it is there. The keyboard goes back to the window's view after it.
+static void take_view(NSView *page) {
+    NSWindow *window = [page window];
+    id first = [window firstResponder];
+    NSView *above = [page superview];
+    BOOL had = [first isKindOfClass:[NSView class]] && [first isDescendantOf:page];
+    [page removeFromSuperview];
+    if (had) [window makeFirstResponder:above];
+}
+static void place_view(NSView *page, const int64_t *n) {
+    NSView *view = n[WINDOW_FOREIGN] ? nil : mast_ui_view_of(n[WINDOW_SLOT]);
+    if (!view) { if ([page superview]) take_view(page); return; }
+    if ([page superview] != view) { if ([page superview]) take_view(page); [view addSubview:page]; }
+    if (!n[WINDOW_VISIBLE]) {
+        id first = [[page window] firstResponder];
+        if ([first isKindOfClass:[NSView class]] && [first isDescendantOf:page]) [[page window] makeFirstResponder:view];
+    }
+    fit(page, view, n[WINDOW_SLOT], n[WINDOW_X], n[WINDOW_Y], n[WINDOW_WIDTH], n[WINDOW_HEIGHT], n[WINDOW_VISIBLE] != 0);
 }
 
 // The same for a window that may be in one of another process, which shows the layer then.
@@ -123,16 +148,18 @@ int mast_bridge_draws_in(uint64_t slot) {
 }
 // host/ui.m, on the main thread: how the pictures lie in a window has changed.
 void mast_bridge_place_layers(uint64_t slot) {
-    struct { CAMetalLayer *layer; int64_t n[WINDOW_NUMBERS]; } found[16];
+    struct { CAMetalLayer *layer; NSView *page; int64_t n[WINDOW_NUMBERS]; } found[16];
     int count = 0;
     pthread_mutex_lock(&lock);
-    for (Layer *l = layers; l && count < 16; l = l->next) if (l->layer && !l->gone && (uint64_t)l->last[WINDOW_SLOT] == slot) {
+    for (Layer *l = layers; l && count < 16; l = l->next) if ((l->layer || l->view) && !l->gone && (uint64_t)l->last[WINDOW_SLOT] == slot) {
         found[count].layer = [l->layer retain];
+        found[count].page = [l->view retain];
         memcpy(found[count++].n, l->last, sizeof l->last);
     }
     pthread_mutex_unlock(&lock);
     for (int i = 0; i < count; i++) {
         int64_t *n = found[i].n;
+        if (found[i].page) { place_view(found[i].page, n); [found[i].page release]; }
         if (host_of(found[i].layer)) put(found[i].layer, slot, n[WINDOW_X], n[WINDOW_Y], n[WINDOW_WIDTH], n[WINDOW_HEIGHT], n[WINDOW_VISIBLE] != 0);
         [found[i].layer release];
     }
@@ -156,10 +183,13 @@ uint64_t mast_bridge_window_event(uint64_t thread, uint64_t hwnd, uint64_t event
     Layer *l = layer_of(hwnd);
     if (!l) { pthread_mutex_unlock(&lock); return 0; }
     CAMetalLayer *layer = l->layer;
+    NSView *page = l->view;
     if (event == MBI_WINDOW_DESTROYED) {
         tell(l, MBI_WINDOW_DESTROYED);
         l->gone = YES;
         l->layer = nil;
+        l->view = nil;
+        if (page) on_main(^{ take_view(page); [page release]; });
         pthread_mutex_unlock(&lock);
         BOOL foreign = l->last[WINDOW_FOREIGN] != 0;
         if (layer) on_main(^{ if (foreign) mast_remote_draw(hwnd, (MastLayer *)layer, 0); [host_of(layer) removeFromSuperview]; [layer release]; });
@@ -172,6 +202,12 @@ uint64_t mast_bridge_window_event(uint64_t thread, uint64_t hwnd, uint64_t event
     if (now[WINDOW_ACTIVE] != was[WINDOW_ACTIVE]) tell(l, now[WINDOW_ACTIVE] ? MBI_WINDOW_ACTIVATED : MBI_WINDOW_DEACTIVATED);
     BOOL was_foreign = was[WINDOW_FOREIGN] != 0;
     memcpy(l->last, now, sizeof now);
+    if (page && (moved || shown)) {
+        struct { int64_t n[WINDOW_NUMBERS]; } to;
+        memcpy(to.n, now, sizeof now);
+        [page retain];
+        on_main(^{ place_view(page, to.n); [page release]; });
+    }
     pthread_mutex_unlock(&lock);
     if (layer && (moved || shown)) {
         struct { int64_t n[WINDOW_NUMBERS]; } to;
@@ -183,8 +219,7 @@ uint64_t mast_bridge_window_event(uint64_t thread, uint64_t hwnd, uint64_t event
 }
 
 // The record of a window, made if there is none. `lock` is held after it.
-static Layer *known(uint64_t hwnd, int64_t *numbers) {
-    if (!mast_bridge_asks(ASK_WINDOW, hwnd, (uint64_t)numbers, 0, 0) || !mast_bridge_asks(ASK_LAYER, hwnd, 0, 0, 0)) return NULL;
+static Layer *recorded(uint64_t hwnd, const int64_t *numbers) {
     pthread_mutex_lock(&lock);
     if (!events) {
         dispatch_queue_t made = dispatch_queue_create("mast.windows", DISPATCH_QUEUE_SERIAL);
@@ -200,6 +235,32 @@ static Layer *known(uint64_t hwnd, int64_t *numbers) {
         layers = l;
     }
     return l;
+}
+
+static Layer *known(uint64_t hwnd, int64_t *numbers) {
+    if (!mast_bridge_asks(ASK_WINDOW, hwnd, (uint64_t)numbers, 0, 0) || !mast_bridge_asks(ASK_LAYER, hwnd, 0, 0, 0)) return NULL;
+    return recorded(hwnd, numbers);
+}
+
+// The runtime's thread says where the window is, so that what happens to it from then on is known, and AppKit's puts the view there.
+void mast_bridge_page_window(uint64_t hwnd, const int64_t *numbers) {
+    recorded(hwnd, numbers);
+    pthread_mutex_unlock(&lock);
+}
+void mast_bridge_put_view(uint64_t hwnd, NSView *view) {
+    int64_t n[WINDOW_NUMBERS] = {0};
+    pthread_mutex_lock(&lock);
+    // Out of the window that it was in.
+    for (Layer *l = layers; l; l = l->next) if (l->view == view) { l->view = nil; [view autorelease]; }
+    // The window may have gone since.
+    Layer *l = hwnd ? layer_of(hwnd) : NULL;
+    if (l) {
+        [l->view autorelease];
+        l->view = [view retain];
+        memcpy(n, l->last, sizeof n);
+    }
+    pthread_mutex_unlock(&lock);
+    if (l) place_view(view, n); else if ([view superview]) take_view(view);
 }
 
 static void *window_layer(mbi_hwnd window) {

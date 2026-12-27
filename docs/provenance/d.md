@@ -325,6 +325,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `DlgDirSelectExA` | user32.dll | implemented | `runtime/src/user_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-dlgdirselectexa) | – | Waits | Waits |
 | `DlgDirSelectExW` | user32.dll | implemented | `runtime/src/user_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-dlgdirselectexw) | – | Waits | Waits |
 | `DllCanUnloadNow` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
+| `DllCanUnloadNow` | ieframe.dll | implemented | `runtime/src/webview.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
 | `DllCanUnloadNow` | inseng.dll | implemented | `runtime/src/inseng.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
 | `DllCanUnloadNow` | mscoree.dll | implemented | `runtime/src/clr.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
 | `DllCanUnloadNow` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
@@ -333,6 +334,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `DllCanUnloadNow` | wintypes.dll | implemented | `runtime/src/winclasses.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllcanunloadnow) | – | Waits | Waits |
 | `DllGetActivationFactory` | wintypes.dll | implemented | `runtime/src/winclasses.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/previous-versions/br205771(v=vs.85)) | – | Waits | Waits |
 | `DllGetClassObject` | hnetcfg.dll | implemented | `runtime/src/firewall.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllgetclassobject) | – | Waits | Waits |
+| `DllGetClassObject` | ieframe.dll | implemented | `runtime/src/webview.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllgetclassobject) | – | Waits | Waits |
 | `DllGetClassObject` | inseng.dll | implemented | `runtime/src/inseng.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllgetclassobject) | – | Waits | Waits |
 | `DllGetClassObject` | mscoree.dll | implemented | `runtime/src/clr.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllgetclassobject) | – | Waits | Waits |
 | `DllGetClassObject` | msxml3.dll | implemented | `runtime/src/xmldom.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-dllgetclassobject) | – | Waits | Waits |

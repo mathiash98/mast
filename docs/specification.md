@@ -1264,6 +1264,10 @@ they needed, and what else gains from it:
 - **One %TEMP%** for all programs of a container. So what an installer unpacks is there for the
   program it starts. `tests/processes`, `temporary`.
 - `SECURITY_ATTRIBUTES` whose length is 0, and CreateFile2's. `tests/processes`, `inherited`.
+- **The web browser control** (`webview.rt`, `host/web.m`): the page that launchers, agreements and sign-ins have in a window of their own, drawn
+  by the Mac's WebKit, which is loaded with the first one. It navigates, tells its events and shows what the program writes into its document.
+  Partial: the page's elements aren't there as objects, a page's scripts don't reach the program, cookies end with the program, and it shows
+  nothing in a window that another process has inside of its own. `tests/webview/run.sh`.
 - **The Network List Manager** (`netlist.rt`): one network, connected as the Mac is. `tests/ole/network.cpp`.
 - **The machine** (`machine.rt`): SMBIOS tables by GetSystemFirmwareTable and NtQuerySystemInformation, and the registry's
   keys of the processors and the BIOS. They name MetalSharp and Mast. `MachineGuid` is random, one for each container.

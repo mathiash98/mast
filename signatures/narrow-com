@@ -733,6 +733,14 @@ DllGetClassObject = shared
 dll inseng.dll
 DllGetClassObject = shared
 
+dll ieframe.dll
+MastWebDoc_open i32(ptr,ptr,by:VARIANT,by:VARIANT,by:VARIANT,ptr)
+MastWeb_NoValue i32(ptr,by:VARIANT)
+MastWeb_NoNamed i32(ptr,ptr,by:VARIANT)
+MastWeb_NoCommand i32(ptr,ptr,i16,by:VARIANT,ptr)
+DllGetClassObject = shared
+size MastWeb_Proc
+
 dll msxml3.dll
 MastXmlNode_put_nodeValue i32(ptr,by:VARIANT)
 MastXmlNode_insertBefore i32(ptr,ptr,by:VARIANT,ptr)

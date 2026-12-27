@@ -668,6 +668,27 @@ ThreadingModel = sz "Both"
 @ = sz "inseng.dll"
 ThreadingModel = sz "Both"
 
+# The web browser control of ieframe.dll.
+[Registry\Machine\Software\Classes\CLSID\{8856F961-340A-11D0-A96B-00C04FD705A2}]
+@ = sz "Microsoft Web Browser"
+[Registry\Machine\Software\Classes\CLSID\{8856F961-340A-11D0-A96B-00C04FD705A2}\InprocServer32]
+@ = sz "ieframe.dll"
+ThreadingModel = sz "Apartment"
+[Registry\Machine\Software\Classes\CLSID\{8856F961-340A-11D0-A96B-00C04FD705A2}\ProgID]
+@ = sz "Shell.Explorer.2"
+[Registry\Machine\Software\Classes\CLSID\{8856F961-340A-11D0-A96B-00C04FD705A2}\VersionIndependentProgID]
+@ = sz "Shell.Explorer"
+[Registry\Machine\Software\Classes\Shell.Explorer]
+@ = sz "Microsoft Web Browser"
+[Registry\Machine\Software\Classes\Shell.Explorer\CLSID]
+@ = sz "{8856F961-340A-11D0-A96B-00C04FD705A2}"
+[Registry\Machine\Software\Classes\Shell.Explorer\CurVer]
+@ = sz "Shell.Explorer.2"
+[Registry\Machine\Software\Classes\Shell.Explorer.2]
+@ = sz "Microsoft Web Browser"
+[Registry\Machine\Software\Classes\Shell.Explorer.2\CLSID]
+@ = sz "{8856F961-340A-11D0-A96B-00C04FD705A2}"
+
 # The services that programs reach through COM, of the services bridge. BITS: its first class and those of the later versions, which
 # a service has on Windows.
 [Registry\Machine\Software\Classes\AppID\{69AD4AEE-51BE-439B-A92C-86AE490E8B30}]

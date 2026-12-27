@@ -23,6 +23,7 @@
 #include "host/tray.h"
 #include "host/layout.h"
 #import "host/voice.h"
+#include "host/web.h"
 #import <QuartzCore/QuartzCore.h>
 #import <CoreText/CoreText.h>
 #import <ImageIO/ImageIO.h>
@@ -51,12 +52,12 @@ enum {
     UI_PRESENT, UI_CURSOR, UI_SCREEN, UI_ACTIVATE, UI_ALERT, UI_PANEL, UI_CLIP_GET, UI_CLIP_SET, UI_CLIP_COUNT,
     UI_BEEP, UI_SNAPSHOT, UI_WINDOW_ORDER, UI_TICK, UI_CURSOR_IMAGE, UI_ATTENTION, UI_COLOR, UI_FONT, UI_OPEN, UI_TRASH, UI_IDENTITY, UI_BUNDLES, UI_ALPHA,
     UI_DRAG_EFFECT, UI_DRAG_START, UI_CURSOR_PLACE, UI_CURSOR_CLIP, UI_RAW, UI_WINDOW_STYLE, UI_FULL, UI_MODE, UI_AWAKE, UI_LOOK, UI_TRAY,
-    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_IDLE, UI_COUNTS
+    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_IDLE, UI_COUNTS, UI_WEB
 };
 // The events that go to mast_ui_event.
 enum {
     EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE,
-    EV_KEYS, EV_LEAVE, EV_SCREEN, EV_POWER
+    EV_KEYS, EV_LEAVE, EV_SCREEN, EV_POWER, EV_WEB
 };
 // Window flags of UI_WINDOW_NEW.
 enum { W_TITLED = 1, W_RESIZABLE = 2, W_CLOSABLE = 4, W_MINIMIZABLE = 8, W_TOOL = 16, W_TOPMOST = 32, W_POPUP = 64, W_QUIET = 128, W_THROUGH = 256 };
@@ -181,6 +182,8 @@ void mast_ui_tray_event(uint64_t number, uint64_t what, int64_t x, int64_t y) { 
 
 // For host/voice.m. With a tape nobody is answered: a question has addresses of memory that a tape doesn't have.
 void mast_ui_voice_event(uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { if (!mast_tape) to_runtime(EV_VOICE, id, a, b, c, d); }
+// For host/web.m, on the same terms.
+void mast_ui_web_event(uint64_t id, uint64_t what, uint64_t number, uint64_t text, uint64_t size) { if (mast_tape) free((void *)text); else to_runtime(EV_WEB, id, what, number, text, size); }
 static Slot *slot_with(uint64_t id) { for (int i = 0; id && i < SLOTS; i++) if (slots[i].used && slots[i].id == id) return &slots[i]; return NULL; }
 NSView *mast_ui_voice_view(uint64_t id) { Slot *s = slot_with(id); return s && s->window && [s->window isVisible] ? s->view : nil; }
 
@@ -2639,6 +2642,7 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         return mast_tray_notice(b, c, first[0], first[1], second[0], second[1]);
     }
     case UI_VOICE: return mast_voice_told(a, b, c, d, e, f);
+    case UI_WEB: return mast_web_told(a, b, c, d, e, f);
     case UI_SOON: {
         // a: the slot. Its window gets EV_SOON a frame from now, whatever its thread does then.
         int i = (int)a - 1;

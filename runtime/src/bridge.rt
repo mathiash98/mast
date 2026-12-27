@@ -207,9 +207,7 @@ fn answer<S: Sys>(s: &S, what: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
             let w = window::any(s, a);
             if w == 0 { return 0; }
             s.set_p(DRAWS, 1);
-            if peek(w + window::W_FLAGS) & window::F_LAYER == 0 {
-                poke(w + window::W_FLAGS, peek(w + window::W_FLAGS) | window::F_LAYER);
-                s.set_p(LAYERS, s.p(LAYERS) + 1);
+            if watched(s, w) {
                 // The window that a game draws in, if a person wants it to fill the screen. Smaller ones are splash screens.
                 let r = window::rect_in_parent(w);
                 if crate::options::full(s) && window::top_level(s, w) && r.r - r.l >= 640 && r.b - r.t >= 480 { let _ = crate::display::fill_screen(s, w, true, 0); }
@@ -283,6 +281,22 @@ fn waitable<S: Sys>(s: &S, kind: u64, signal: u64, limit: u64, out: u64) -> u64 
 }
 
 /// Where a window's client area is, by the WINDOW_ numbers.
+/// The host hears of a window's changes from now on: whether it didn't before.
+fn watched<S: Sys>(s: &S, w: u64) -> bool {
+    if peek(w + window::W_FLAGS) & window::F_LAYER != 0 { return false; }
+    poke(w + window::W_FLAGS, peek(w + window::W_FLAGS) | window::F_LAYER);
+    s.set_p(LAYERS, s.p(LAYERS) + 1);
+    true
+}
+/// The same for a window with a page of the Mac's in it, see `webview`: where it is, the caller's to give back, or 0.
+pub fn page_place<S: Sys>(s: &S, h: u64) -> u64 {
+    let to = crate::own::keep(PLACE_SIZE);
+    if place(s, h, to) == 0 { crate::own::give_back(to); return 0; }
+    watched(s, window::any(s, h));
+    to
+}
+/// WINDOW_NUMBERS of host/bridge.h.
+const PLACE_SIZE: u64 = 15 * 8;
 fn place<S: Sys>(s: &S, h: u64, to: u64) -> u64 {
     let w = window::any(s, h);
     if w == 0 { return 0; }

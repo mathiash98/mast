@@ -254,6 +254,7 @@ pub mod xmlnames;
 pub mod byname;
 pub mod netlist;
 pub mod inseng;
+pub mod webview;
 pub mod machine;
 pub mod disk;
 pub mod xpath;
