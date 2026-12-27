@@ -357,11 +357,13 @@ mast_status mast_lack_install(const char *exe_path, mast_container *container, c
             mast_options o = {sizeof o, .container = where, .stdio = MAST_STDIO_NULL};
             mast_process *process = NULL;
             int code = 0;
+            // A program that ran there before may stay for hours, and says nothing about the installer.
+            BOOL busy = in_use(where);
             const char *const none[] = {NULL};
             status = mast_launch([path fileSystemRepresentation], flags & MAST_INSTALL_SHOWN ? none : quiet_words(path), &o, &process);
             if (status == MAST_OK) { status = mast_wait(process, &code); mast_release(process); }
             // One that hands its work to another program ends before that does.
-            for (int i = 0; status == MAST_OK && (lacks = still_lacks(real, container, lack->dll)) && in_use(where) && i < 600; i++) usleep(500000);
+            for (int i = 0; status == MAST_OK && (lacks = still_lacks(real, container, lack->dll)) && (busy ? i < 10 : in_use(where) && i < 300); i++) sleep(1);
             add_line(list, [NSString stringWithFormat:@"ended\t%@\t%d\t%@", digest, status == MAST_OK ? code : -1, name]);
             if (exit_code) *exit_code = code;
         }

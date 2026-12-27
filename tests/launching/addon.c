@@ -12,7 +12,9 @@ __declspec(dllimport) int alGetError(void);
 int WINAPI WinMain(HINSTANCE me, HINSTANCE x, LPSTR line, int show) {
     STARTUPINFOA s = {sizeof s};
     PROCESS_INFORMATION p;
-    char program[] = "D:\\game.exe";
+    char program[MAX_PATH];
+    GetModuleFileNameA(NULL, program, sizeof program);
+    strcpy(strrchr(program, '\\'), "\\game.exe");
     if (!CreateProcessA(program, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &s, &p)) return 9;
     WaitForSingleObject(p.hProcess, 20000);
     return 0;
@@ -22,7 +24,7 @@ int WINAPI WinMain(HINSTANCE me, HINSTANCE x, LPSTR line, int show) { return alG
 #endif
 #elif defined INSTALLER
 int WINAPI WinMain(HINSTANCE me, HINSTANCE x, LPSTR line, int show) {
-    char at[MAX_PATH], other[MAX_PATH];
+    char at[MAX_PATH], other[MAX_PATH + 16];
     GetModuleFileNameA(NULL, at, sizeof at);
     *strrchr(at, '\\') = 0;
     snprintf(other, sizeof other, "%s\\runs.txt", at);
