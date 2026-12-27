@@ -155,7 +155,8 @@ fn copy_folder<S: Sys>(s: &S, c: &mut Copying, from: Wide, pattern: Wide, to: Wi
         let w = Wide { at: peek(list + 24 * k), count: peek(list + 24 * k + 8) };
         let (a, b) = (keep_wide(join(s, from, w)), keep_wide(join(s, to, w)));
         // A place inside what is copied isn't copied into itself.
-        if peek(list + 24 * k + 16) & 0x10 != 0 && !(c.failed && !has(c, 99)) && !text::same(a, to) {
+        let bits = peek(list + 24 * k + 16);
+        if bits & 0x10 != 0 && !(c.failed && !has(c, 99)) && !text::same(a, to) && !(bits & 0x400 != 0 && files::turns_back(s, a)) {
             if has(c, 101) && !has(c, 108) { crate::infrun::make_folders(s, b); }
             copy_folder(s, c, a, pattern, b)?;
         }

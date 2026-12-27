@@ -1153,7 +1153,7 @@ fn make_folders<S: Sys>(s: &S, path: Wide) -> bool {
 fn wild(w: Wide) -> bool { w.find(42) < w.count || w.find(63) < w.count }
 fn under<S: Sys>(s: &S, folder: Wide, name: Wide) -> Wide { crate::shellapi::join(s, folder, name) }
 /// The names in a folder that fit a pattern, in the order of the alphabet, as a disk of Windows gives them: a place, units and the
-/// FILE_ATTRIBUTE_ bits of each, 24 bytes. A link of the Mac's has 0x400 too, as nothing goes on into it.
+/// FILE_ATTRIBUTE_ bits of each, 24 bytes. Nothing goes on into a link, which has 0x400.
 fn listing<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Buffer<S> {
     let mut list = Buffer::new(s);
     let Ok(spot) = crate::path::resolve(s, folder) else { return list; };
@@ -1164,10 +1164,10 @@ fn listing<S: Sys>(s: &S, folder: Wide, pattern: Wide) -> Buffer<S> {
         while peek8(at + i + 1 + n) != 0 { n += 1; }
         let (name, _) = text::widen(s, text::UTF8, at + i + 1, n);
         if crate::path::fits(name, pattern) {
-            if let Ok(f) = k_files::found(s, under(s, folder, name)) {
+            if let Ok(f) = k_files::found_itself(s, under(s, folder, name)) {
                 list.u64(name.at);
                 list.u64(name.count);
-                list.u64(file::attributes(s, f.root, &f.stat) | if peek8(at + i) == 10 { 0x400 } else { 0 });
+                list.u64(file::attributes(s, f.root, &f.stat));
             }
         }
         i += n + 2;
@@ -1219,7 +1219,7 @@ fn switch<S: Place>(names: &Buffer<S>, letter: u64) -> Option<Wide> {
     }
     None
 }
-fn attributes_of<S: Sys>(s: &S, name: Wide) -> u64 { match k_files::found(s, name) { Ok(f) => file::attributes(s, f.root, &f.stat), Err(_) => 0xFFFFFFFF } }
+fn attributes_of<S: Sys>(s: &S, name: Wide) -> u64 { match k_files::found_itself(s, name) { Ok(f) => file::attributes(s, f.root, &f.stat), Err(_) => 0xFFFFFFFF } }
 
 /// del and rd. /s goes into the folders below, /q doesn't ask, and /f takes files that are read-only too.
 fn remove<S: Sys>(s: &S, args: Wide, std: [u64; 3], folder: bool) -> Result<(), u64> {
@@ -1233,7 +1233,7 @@ fn remove<S: Sys>(s: &S, args: Wide, std: [u64; 3], folder: bool) -> Result<(), 
         let typed = unquoted(a);
         let name = crate::path::full(s, typed);
         if folder {
-            let ok = if deep { remove_tree(s, name) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 };
+            let ok = if deep { crate::shellapi::remove_all(s, name).unwrap_or(false) } else { k_files::remove_folder(s, name).unwrap_or(0) != 0 };
             if !ok { say_ascii(s, std[2], b"The system cannot find the file specified.\r\n"); return Err(1); }
             continue;
         }
@@ -1464,36 +1464,6 @@ fn command_rename<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
     }
     Ok(())
 }
-/// A folder and all in it.
-fn remove_tree<S: Sys>(s: &S, folder: Wide) -> bool {
-    // A link of the Mac's goes itself, and nothing of what it leads to.
-    let cut = folder.after_last(92);
-    let beside = listing(s, folder.first(cut), folder.from(cut));
-    if beside.size == 24 && peek(beside.at + 16) & 0x400 != 0 { return unlink(s, folder); }
-    remove_below(s, folder)
-}
-fn unlink<S: Sys>(s: &S, link: Wide) -> bool { match crate::path::resolve(s, link) { Ok(spot) => file::remove(s, spot.drive, spot.path, false).is_ok(), Err(_) => false } }
-fn remove_below<S: Sys>(s: &S, folder: Wide) -> bool {
-    let Ok(f) = k_files::found(s, folder) else { return false; };
-    if f.stat.kind != FOLDER { return k_files::delete_file(s, folder).unwrap_or(0) != 0; }
-    let spot = match crate::path::resolve(s, folder) { Ok(spot) => spot, Err(_) => return false };
-    let (at, size) = match file::names(s, spot.drive, spot.path) { Ok(n) => n, Err(_) => return false };
-    let list = keep(size + 1);
-    copy(list, at, size);
-    let mut i = 0u64;
-    while i < size {
-        let mut n = 0u64;
-        while peek8(list + i + 1 + n) != 0 { n += 1; }
-        let (name, _) = text::widen(s, text::UTF8, list + i + 1, n);
-        let sep = ascii(s, b"\\");
-        let one = joined(s, &[folder, sep, name]);
-        if peek8(list + i) == 10 { unlink(s, one); } else { remove_below(s, one); }
-        i += n + 2;
-    }
-    give_back(list);
-    k_files::remove_folder(s, folder).unwrap_or(0) != 0
-}
-
 fn command_set<S: Sys>(s: &S, shell: u64, args: Wide, std: [u64; 3]) -> Result<(), u64> {
     let out = std[1];
     if args.starts(b"/a") { return arithmetic(s, shell, trimmed(args.from(2)), std); }
