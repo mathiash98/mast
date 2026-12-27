@@ -132,6 +132,30 @@ MAST_TRANSLATIONS_SAY=1 "$mast" run "$out/moved/late.exe" > "$out/cached.txt" 2>
 grep -q "blocks from the translation cache for late.dll" "$out/said.txt" || { echo "late.exe: late.dll's translation wasn't taken"; cat "$out/said.txt"; exit 1; }
 cmp -s "$out/cached.txt" "$out/interpreted.txt" || { echo "late.exe: the output differs"; exit 1; }
 echo "translation cache: $(grep -o '[0-9]* blocks from the translation cache for late.dll[a-z, ]*' "$out/said.txt"), loaded by LoadLibrary, the same output"
+# The same file with other code, of the same size and from the same time: what was kept for the old one isn't for it.
+x86_64-w64-mingw32-gcc -O2 -DSALT=9 -shared "$here/shift.c" -o "$out/moved/other.dll"
+[ "$(stat -f %z "$out/moved/other.dll")" = "$(stat -f %z "$out/moved/late.dll")" ] || { echo "the changed late.dll has another size, so it shows less"; exit 1; }
+cp "$out/moved/late.dll" "$out/moved/first.dll"
+touch -r "$out/moved/late.dll" "$out/moved/other.dll" "$out/moved/first.dll"
+cp -p "$out/moved/other.dll" "$out/moved/late.dll"
+MAST_INTERPRET=1 "$mast" run "$out/moved/late.exe" > "$out/changed.txt"
+cmp -s "$out/changed.txt" "$out/interpreted.txt" && { echo "late.exe: the changed late.dll gives the same"; exit 1; }
+MAST_TRANSLATIONS_SAY=1 "$mast" run "$out/moved/late.exe" > "$out/cached.txt" 2> "$out/said.txt"
+cmp -s "$out/cached.txt" "$out/changed.txt" || { echo "late.exe: the changed late.dll ran as it was before"; exit 1; }
+grep -q "blocks from the translation cache for late.dll" "$out/said.txt" && { echo "late.exe: the changed late.dll took the old one's translation"; exit 1; }
+cp -p "$out/moved/first.dll" "$out/moved/late.dll"
+echo "translation cache: a DLL that changed doesn't take what was kept"
+
+# A process that another one writes to before it runs.
+x86_64-w64-mingw32-gcc -O1 -Wall "$here/written.c" -o "$out/written.exe"
+MAST_TRANSLATE_WAIT=1 "$mast" run "$out/written.exe" x || [ $? = 1 ]
+for try in 1 2; do
+  MAST_TRANSLATIONS_SAY=1 "$mast" run "$out/written.exe" 2> "$out/said.txt" | tr -d '\r' > "$out/cached.txt"
+  [ "$(cat "$out/cached.txt")" = "as its file has it: 1
+written: 42" ] || { echo "written.exe: a process ran other code than was written to it"; cat "$out/cached.txt" "$out/said.txt"; exit 1; }
+done
+grep -q "blocks from the translation cache for written.exe" "$out/said.txt" || { echo "written.exe: nothing came from the cache"; cat "$out/said.txt"; exit 1; }
+echo "translation cache: code that another process wrote runs as it was written"
 
 # The limit: with 24 MB allowed, a new translation makes room by dropping other versions' files and then what was used
 # longest ago. What was used since the translator started stays, as that is what the program itself needs, and if that alone

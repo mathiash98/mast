@@ -96,6 +96,7 @@ impl Vm for Mac {
         self.tell(b.at, b.size);
     }
     fn loaded_images(&self, from: u64) { crate::translations::loaded_later(self, from); }
+    fn hash_image(&self, base: u64, size: u64, to: u64) -> bool { crate::translations::hash_image(self, base, size, to) }
     fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, shared: bool) -> bool {
         // MAP_SHARED.
         host::mmap(at, size, READ_WRITE, if shared { 1 } else { PRIVATE } | FIXED, file, offset) == at

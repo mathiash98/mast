@@ -470,6 +470,7 @@ fn put<S: Sys>(s: &S, to: u64, from: u64, size: u64) -> Result<(), u64> {
     if size == 0 { return Ok(()); }
     let code = vm::page(s.t(PAGES), to) & vm::EXECUTE != 0 || vm::page(s.t(PAGES), to + size - 1) & vm::EXECUTE != 0;
     let r = put_all(s, to, from, size);
+    crate::module::written(s, to, size);
     // As on Windows, no FlushInstructionCache is needed after it.
     if code { s.forget_code(to, size); }
     r

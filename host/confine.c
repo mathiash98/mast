@@ -216,6 +216,9 @@ int64_t mast_offline(void) { return offline; }
 // Whether this build carries no developer's certificate, as those that people build for themselves. The Keychain knows an app by its
 // certificate, or without one by its very bytes, so that it would ask the user again after every build.
 static int unsigned_build(void) {
+    // It stays the same while the process lives, and takes the Mac 2 ms to find out, which each load of a DLL took.
+    static _Atomic int known;
+    if (known) return known - 1;
     SecCodeRef self = NULL;
     SecStaticCodeRef still = NULL;
     CFDictionaryRef facts = NULL;
@@ -228,7 +231,9 @@ static int unsigned_build(void) {
     if (facts) CFRelease(facts);
     if (still) CFRelease(still);
     if (self) CFRelease(self);
-    return (flags & kSecCodeSignatureAdhoc) != 0;
+    int found = (flags & kSecCodeSignatureAdhoc) != 0;
+    known = found + 1;
+    return found;
 }
 // The key for the tags of translated code: 0 if the Keychain's counts, 1 if it is in `key` now, or -1. In the sandbox it is a file of
 // the container, and for a build that nobody signed one of the user's that only they can read. Several processes may make it at once:

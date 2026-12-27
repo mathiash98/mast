@@ -47,7 +47,10 @@ pub const FUNCTIONS: u64 = 176;
 const STORAGE: u64 = 192;
 /// The how many-th module to start it was, for the end of the process, which tells them the other way round.
 const TURN: u64 = 208;
-const RECORD: u64 = 216;
+/// 1 and the hash that the image's translations are kept under, as `pe::map` found it, or 0 if it has to be made from memory: then
+/// another process wrote to the image.
+pub const HASH: u64 = 216;
+const RECORD: u64 = 256;
 const MOST: u64 = 1024;
 
 const STARTED: u64 = 1;
@@ -442,7 +445,7 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
         }
         Err(_) => {}
     }
-    let m = enter_file(s, at, file)?;
+    let m = enter_file(s, at, file, own)?;
     // Its import and its entry point are for loaders that don't know .NET, and in the way of a process of the other kind.
     if il { poke(m + STATE, peek(m + STATE) | ONLY_IL); poke(m + ENTRY, 0); }
     // One of Mast's own, also when it is named by its whole path.
@@ -451,9 +454,12 @@ fn enter<S: Sys>(s: &S, at: Wide, native: bool) -> Result<u64, u64> {
 }
 
 /// The same of an open file that is an image for x86-64, which it closes.
-fn enter_file<S: Sys>(s: &S, at: Wide, file: u64) -> Result<u64, u64> {
+fn enter_file<S: Sys>(s: &S, at: Wide, file: u64, own: bool) -> Result<u64, u64> {
     let (id, volume) = match s.stat_open(file) { Ok(stat) => (stat.id, stat.volume), Err(_) => (0, 0) };
-    let mapped = pe::map(s, file);
+    // None of Mast's own is translated ahead.
+    let hash = scratch(s, RECORD - HASH);
+    fill(hash, 0, RECORD - HASH);
+    let mapped = pe::map(s, file, if own { 0 } else { hash });
     s.close(file);
     let (base, h) = mapped?;
     if s.p(MODULE_COUNT) + 1 >= MOST { return Err(NO_MEMORY); }
@@ -462,6 +468,7 @@ fn enter_file<S: Sys>(s: &S, at: Wide, file: u64) -> Result<u64, u64> {
     poke(m + BASE, base);
     poke(m + SIZE, round_up(h.size, 4096));
     poke(m + PREFERRED, h.base);
+    copy(m + HASH, hash, RECORD - HASH);
     poke(m + FILE_ID, id);
     poke(m + FILE_VOLUME, volume);
     // A program that another one loads is there for its resources and exports: none of its code runs.
@@ -501,6 +508,16 @@ pub fn holds<S: Sys>(s: &S, id: u64, volume: u64) -> bool {
         i += 1;
     }
     false
+}
+
+/// Another process writes to this one's memory: the image there is no longer what its file has.
+pub fn written<S: Sys>(s: &S, at: u64, size: u64) {
+    let mut i = 0u64;
+    while i < s.p(MODULE_COUNT) {
+        let m = nth(s, i);
+        if at < peek(m + BASE) + peek(m + SIZE) && peek(m + BASE) < at + size { poke(m + HASH, 0); }
+        i += 1;
+    }
 }
 
 /// Puts the module into the lists of the PEB, which programs walk. These are the guest's.
@@ -687,7 +704,7 @@ fn bring_next<S: Sys>(s: &S, asker: u64, look: Look, depth: u64) -> Result<u64, 
     match loaded(s, at) { Some(m) => { poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } None => {} }
     let Some((file, engine)) = crate::bridge::image(s, own, peek(asker + ENGINE) | crate::bridge::NEXT_ONE) else { return Err(DLL_NOT_FOUND); };
     match loaded(s, at) { Some(m) => { s.close(file); poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } None => {} }
-    let m = enter_file(s, at, file)?;
+    let m = enter_file(s, at, file, true)?;
     poke(m + STATE, SYSTEM);
     poke(m + ENGINE, engine);
     poke(m + REFERENCES, 1);
@@ -722,7 +739,7 @@ fn from_bridge<S: Sys>(s: &S, name: Wide, asker: u64) -> Result<Option<u64>, u64
     // Another thread may have loaded it while the bridge was.
     let at = join(s, path::system_folder(s), name);
     match loaded(s, at) { Some(m) => { s.close(file); return Ok(Some(m)); } None => {} }
-    let m = enter_file(s, at, file)?;
+    let m = enter_file(s, at, file, true)?;
     poke(m + STATE, SYSTEM);
     poke(m + ENGINE, engine);
     Ok(Some(m))
@@ -1126,7 +1143,7 @@ pub fn load_data<S: Sys>(s: &S, wanted: Wide, look: Look) -> Result<u64, u64> {
     let spot = path::resolve(s, at)?;
     let found = file::find(s, spot.drive, spot.path)?;
     let file = s.open(found.root, found.path, O_READ).map_err(from_host)?;
-    let m = enter_file(s, at, file)?;
+    let m = enter_file(s, at, file, true)?;
     poke(m + ENTRY, 0);
     poke(m + STATE, NO_CODE | DATA);
     poke(m + REFERENCES, 1);
