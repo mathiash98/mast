@@ -191,6 +191,8 @@ pub trait Fs: Place {
     fn stat_open(&self, file: u64) -> Result<Stat, u64>;
     fn resize(&self, file: u64, size: u64) -> Done;
     fn flush(&self, file: u64) -> Done;
+    /// Gives whole blocks of a file back to the volume, which read as zeros from then on.
+    fn punch(&self, file: u64, from: u64, size: u64) -> Done;
     fn make_folder(&self, root: u64, path: u64) -> Done;
     fn remove(&self, root: u64, path: u64, folder: bool) -> Done;
     fn rename(&self, root: u64, from: u64, to_root: u64, to: u64) -> Done;
@@ -201,6 +203,8 @@ pub trait Fs: Place {
     /// The last name of a path as its folder has it, which may differ in case. None if the host doesn't say.
     fn name_in_folder(&self, root: u64, path: u64) -> Option<u64>;
     fn set_times(&self, file: u64, accessed: u64, written: u64) -> Done;
+    /// When a file was made. To be set after its other times, as the Mac moves it before them.
+    fn set_born(&self, file: u64, created: u64) -> Done;
     fn attribute(&self, file: u64, name: &[u8], to: u64, size: u64) -> Done;
     fn set_attribute(&self, file: u64, name: &[u8], from: u64, size: u64) -> Done;
     fn terminal(&self, file: u64) -> bool;

@@ -477,7 +477,7 @@ go while it runs the program's code and while it sleeps.
 | `cmd.exe` and the small programs of Windows | Images of the system layer whose code is in the runtime | `cmd.rt`, `tools.rt`, `filetools.rt`, `regtools.rt` |
 | Sockets | On the Mac's, with overlapped requests on kqueue | `winsock.rt` |
 
-**Not there:** `CancelIo` for pipes, some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
+**Not there:** some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
 
 ### C++ and exceptions
 
@@ -661,7 +661,7 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | --- | --- | :-: |
 | **Waits** | Up to 64 objects, any or all. Without a rival no system call is made; shared objects keep their state in mapped memory | ● |
 | **Files** | Drives, sharing, locks, deletion while open, change notifications, overlapped I/O, completion ports. No symbolic links are made | ● |
-| **Alternate data streams** | A file has only its data | ○ |
+| **Alternate data streams** | A file has only its data, which `::$DATA` names too | ○ |
 | **Registry** | Two layers, keys for 32-bit programs, notifications, private hives | ● |
 | **Time and region** | The Mac's clock, zone, region and languages | ◐ |
 | **Security** | One user, with an administrator's token for programs that ask for one. Descriptors are answered, and refuse nothing | ● |

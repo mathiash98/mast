@@ -4,7 +4,9 @@
 // Files between processes and between handles: sharing modes, locks of ranges, and that both go with a process that is killed; what views
 // show, operations that end later, and messages of several threads.
 // What is expected is from the pages of CreateFileW, LockFile, LockFileEx, UnlockFile and _locking, and from MS-FSA.
+#define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <winioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +84,11 @@ static int child(const char *what, const char *name) {
         if (!again || GetLastError() != ERROR_ALREADY_EXISTS) return 902;
         char *w = MapViewOfFile(again, FILE_MAP_READ, 0, 0, 0);
         return w && !strcmp(w + 200, "child") ? 0 : 903;
+    }
+    if (!strcmp(what, "move")) {
+        char to[MAX_PATH + 80];
+        snprintf(to, sizeof to, "%s.moved", name);
+        return MoveFileA(name, to) ? 0 : GetLastError();
     }
     if (!strcmp(what, "code")) {
         h = OpenFileMappingA(FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE, FALSE, "files code");
@@ -434,6 +441,169 @@ static void messages(void) {
     if (arrived != 1200 || spoiled) printf("  %ld came, %ld of them spoiled\n", (long)arrived, (long)spoiled);
 }
 
+// What handles of files and folders tell, and what is done by them.
+static int list_with(HANDLE h, FILE_INFO_BY_HANDLE_CLASS first, FILE_INFO_BY_HANDLE_CLASS then, DWORD name_at, int *twice) {
+    static char seen[64];
+    DWORD64 buffer[80];
+    int n = 0;
+    memset(seen, 0, sizeof seen);
+    *twice = 0;
+    BOOL ok = GetFileInformationByHandleEx(h, first, buffer, sizeof buffer);
+    for (; ok; ok = GetFileInformationByHandleEx(h, then, buffer, sizeof buffer)) {
+        char *e = (char *)buffer;
+        for (;;) {
+            FILE_FULL_DIR_INFO *f = (FILE_FULL_DIR_INFO *)e;
+            WCHAR name[40] = {0};
+            int number;
+            memcpy(name, e + name_at, f->FileNameLength < 78 ? f->FileNameLength : 78);
+            if (swscanf(name, L"File%d.txt", &number) == 1 && number < 64) { if (seen[number]++) ++*twice; else if (f->EndOfFile.QuadPart == number) n++; }
+            if (!f->NextEntryOffset) break;
+            e += f->NextEntryOffset;
+        }
+    }
+    return GetLastError() == ERROR_NO_MORE_FILES ? n : -1;
+}
+static void told(const char *temp) {
+    char folder[MAX_PATH + 40], a[MAX_PATH + 80], b[MAX_PATH + 80], text[600], other[600];
+    DWORD n;
+    snprintf(folder, sizeof folder, "%sFiles-%lu", temp, GetCurrentProcessId());
+    check(CreateDirectoryA(folder, NULL), "a folder");
+    for (int i = 0; i < 50; i++) {
+        snprintf(a, sizeof a, "%s\\File%d.txt", folder, i);
+        HANDLE h = file(a, GENERIC_WRITE, 0, CREATE_NEW);
+        WriteFile(h, "01234567890123456789012345678901234567890123456789", i, &n, NULL);
+        CloseHandle(h);
+    }
+    HANDLE d = CreateFileA(folder, GENERIC_READ, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    int twice;
+    check(list_with(d, FileIdBothDirectoryInfo, FileIdBothDirectoryInfo, 104, &twice) == 50 && !twice, "FileIdBothDirectoryInfo has each file once");
+    check(list_with(d, FileIdBothDirectoryRestartInfo, FileIdBothDirectoryInfo, 104, &twice) == 50 && !twice, "and again from the start");
+    check(list_with(d, FileFullDirectoryRestartInfo, FileFullDirectoryInfo, 68, &twice) == 50 && !twice, "FileFullDirectoryInfo");
+    check(list_with(d, FileIdExtdDirectoryRestartInfo, FileIdExtdDirectoryInfo, 88, &twice) == 50 && !twice, "FileIdExtdDirectoryInfo");
+    char info[128];
+    check(!GetFileInformationByHandleEx(d, FileStreamInfo, info, sizeof info) && GetLastError() == ERROR_HANDLE_EOF, "a folder has no stream");
+
+    snprintf(a, sizeof a, "%s\\FILE7.TXT", folder);
+    HANDLE h = file(a, GENERIC_READ | GENERIC_WRITE | DELETE, 7, OPEN_EXISTING);
+    FILE_STREAM_INFO *s = (FILE_STREAM_INFO *)info;
+    check(GetFileInformationByHandleEx(h, FileStreamInfo, info, sizeof info) && s->StreamNameLength == 14 && s->StreamSize.QuadPart == 7 && !memcmp(s->StreamName, L"::$DATA", 14), "a file has one");
+    check(GetFileInformationByHandleEx(h, FileCompressionInfo, info, 16) && *(LONGLONG *)info == 7 && info[8] == 0, "FileCompressionInfo");
+    check(GetFileInformationByHandleEx(h, FileStorageInfo, info, 28) && *(DWORD *)info == 512, "FileStorageInfo");
+    check(GetFileInformationByHandleEx(h, FileAlignmentInfo, info, 4), "FileAlignmentInfo");
+    DWORD hint = 1;
+    check(SetFileInformationByHandle(h, FileIoPriorityHintInfo, &hint, 4), "FileIoPriorityHintInfo");
+
+    // The volume's number is the same wherever it is told.
+    DWORD wide = 0, narrow = 1, flags = 0;
+    WCHAR volume[80];
+    BY_HANDLE_FILE_INFORMATION facts;
+    FILE_ID_INFO id;
+    GetVolumeInformationA("C:\\", NULL, 0, &narrow, NULL, &flags, NULL, 0);
+    check(GetVolumeInformationW(L"C:\\", NULL, 0, &wide, NULL, NULL, NULL, 0) && wide == narrow && wide, "GetVolumeInformation's number");
+    check(GetFileInformationByHandle(h, &facts) && facts.dwVolumeSerialNumber == wide, "that of a file");
+    check(GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof id) && (DWORD)id.VolumeSerialNumber == wide, "that of FileIdInfo");
+    check(flags & FILE_PERSISTENT_ACLS && flags & FILE_SUPPORTS_SPARSE_FILES, "what the volume can do");
+    check(GetVolumeNameForVolumeMountPointW(L"C:\\", volume, 80) && GetVolumeInformationW(volume, NULL, 0, &narrow, NULL, NULL, NULL, 0) && narrow == wide, "the volume by its name");
+
+    // Names as the folder has them, or as they were given.
+    n = GetFinalPathNameByHandleA(h, text, sizeof text, 0);
+    check(n && strlen(text) == n && !strcmp(text + n - 10, "\\File7.txt"), "GetFinalPathNameByHandle has the folder's spelling");
+    n = GetFinalPathNameByHandleA(h, text, sizeof text, FILE_NAME_OPENED);
+    check(n && !strcmp(text + n - 10, "\\FILE7.TXT"), "or the program's");
+    QueryDosDeviceA("C:", other, sizeof other);
+    n = GetFinalPathNameByHandleA(h, text, sizeof text, VOLUME_NAME_NT);
+    check(n && !strncmp(text, other, strlen(other)) && text[strlen(other)] == '\\', "the device's name");
+    n = GetFinalPathNameByHandleA(h, text, sizeof text, VOLUME_NAME_GUID);
+    WideCharToMultiByte(CP_ACP, 0, volume, -1, other, sizeof other, NULL, NULL);
+    check(n && !strncmp(text, other, strlen(other)) && !strcmp(text + n - 10, "\\File7.txt"), "the volume's name");
+    check(!GetFinalPathNameByHandleA(h, text, sizeof text, 0x10) && GetLastError() == ERROR_INVALID_PARAMETER, "a flag that there isn't");
+    n = GetLongPathNameA(a, text, sizeof text);
+    check(n && !strcmp(text + n - 10, "\\File7.txt"), "GetLongPathName");
+
+    // Another opening of the same file.
+    char c;
+    SetFilePointer(h, 5, NULL, FILE_BEGIN);
+    HANDLE r = ReOpenFile(h, GENERIC_READ, 7, 0);
+    check(r != INVALID_HANDLE_VALUE && SetFilePointer(r, 0, NULL, FILE_CURRENT) == 0 && ReadFile(r, &c, 1, &n, NULL) && c == '0' && SetFilePointer(h, 0, NULL, FILE_CURRENT) == 5, "ReOpenFile has its own place");
+    check(!WriteFile(r, "x", 1, &n, NULL) && GetLastError() == ERROR_ACCESS_DENIED, "and its own access");
+    check(ReOpenFile(r, GENERIC_READ, 0, 0) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION, "and has to fit the others");
+
+    // Times: three, and what is zero or left out stays.
+    FILETIME made = {0x10000000, 0x01C00000}, read = {0x20000000, 0x01D00000}, written = {0x30000000, 0x01B00000}, x, y, z, zero = {0, 0};
+    check(SetFileTime(h, &made, &read, &written) && GetFileTime(h, &x, &y, &z) && !CompareFileTime(&x, &made) && !CompareFileTime(&y, &read) && !CompareFileTime(&z, &written), "three times");
+    check(SetFileTime(h, &zero, NULL, &read) && GetFileTime(h, &x, &y, &z) && !CompareFileTime(&x, &made) && !CompareFileTime(&z, &read), "a time of zero stays");
+
+    // Moved by a whole path: every handle has the new name.
+    WCHAR w[MAX_PATH + 80];
+    char buffer[1200];
+    FILE_RENAME_INFO *move = (FILE_RENAME_INFO *)buffer;
+    snprintf(b, sizeof b, "%s\\Moved.txt", folder);
+    n = MultiByteToWideChar(CP_ACP, 0, b, -1, w, MAX_PATH + 80);
+    memset(buffer, 0, sizeof buffer);
+    move->FileNameLength = 2 * (n - 1);
+    memcpy(move->FileName, w, 2 * n);
+    check(SetFileInformationByHandle(h, FileRenameInfo, move, sizeof *move + 2 * n), "FileRenameInfo with a whole path");
+    n = GetFinalPathNameByHandleA(r, text, sizeof text, 0);
+    check(n && !strcmp(text + n - 10, "\\Moved.txt"), "the other handle knows");
+    CloseHandle(r);
+    CloseHandle(h);
+
+    // A file that goes when it closes is that one, not another with its old name.
+    h = CreateFileA(b, GENERIC_WRITE | DELETE, 7, NULL, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    snprintf(a, sizeof a, "%s\\Later.txt", folder);
+    check(h != INVALID_HANDLE_VALUE && ask("move", b) == 0, "another process moves it");
+    CloseHandle(file(b, GENERIC_WRITE, 7, CREATE_NEW));
+    CloseHandle(h);
+    check(GetFileAttributesA(b) != INVALID_FILE_ATTRIBUTES, "a new file by the name stays");
+    strcat(b, ".moved");
+    check(GetFileAttributesA(b) == INVALID_FILE_ATTRIBUTES, "and the one that was opened goes");
+
+    // Holes.
+    static char block[1 << 20];
+    memset(block, 'x', sizeof block);
+    h = file(a, GENERIC_READ | GENERIC_WRITE, 0, CREATE_NEW);
+    WriteFile(h, block, sizeof block, &n, NULL);
+    LONGLONG zeros[2] = {100001, 900001}, whole[2] = {0, 1 << 20}, ranges[8];
+    check(DeviceIoControl(h, FSCTL_QUERY_ALLOCATED_RANGES, whole, 16, ranges, sizeof ranges, &n, NULL) && n == 16 && ranges[0] == 0 && ranges[1] == 1 << 20, "a file is one range");
+    check(DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &n, NULL) && GetFileInformationByHandle(h, &facts) && facts.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE, "a sparse file says so");
+    check(DeviceIoControl(h, FSCTL_SET_ZERO_DATA, zeros, 16, NULL, 0, &n, NULL), "FSCTL_SET_ZERO_DATA");
+    memset(block, 'y', sizeof block);
+    SetFilePointer(h, 0, NULL, FILE_BEGIN);
+    ReadFile(h, block, sizeof block, &n, NULL);
+    int bad = n != sizeof block;
+    for (int i = 0; i < (int)sizeof block; i++) bad |= block[i] != (i >= 100001 && i < 900001 ? 0 : 'x');
+    check(!bad, "makes zeros there and nowhere else");
+    check(DeviceIoControl(h, FSCTL_QUERY_ALLOCATED_RANGES, whole, 16, ranges, sizeof ranges, &n, NULL) && n == 32 && ranges[0] == 0 && ranges[1] >= 100001 && ranges[1] < 200000 &&
+          ranges[2] <= 900001 && ranges[2] > 800000 && ranges[2] + ranges[3] == 1 << 20, "two ranges are left");
+    check(!DeviceIoControl(h, FSCTL_QUERY_ALLOCATED_RANGES, whole, 16, ranges, 16, &n, NULL) && GetLastError() == ERROR_MORE_DATA && n == 16, "in room for one");
+    USHORT format = 9;
+    check(DeviceIoControl(h, FSCTL_GET_COMPRESSION, NULL, 0, &format, 2, &n, NULL) && format == 0 && DeviceIoControl(h, FSCTL_SET_COMPRESSION, &format, 2, NULL, 0, &n, NULL), "nothing is compressed");
+    CloseHandle(h);
+
+    // The stream without a name is the file.
+    snprintf(text, sizeof text, "%s::$DATA", a);
+    h = file(text, GENERIC_READ, 7, OPEN_EXISTING);
+    check(h != INVALID_HANDLE_VALUE && GetFileSize(h, NULL) == 1 << 20, "::$DATA");
+    CloseHandle(h);
+
+    // Attributes that the Mac has nothing for.
+    check(SetFileAttributesA(a, FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_READONLY) && (GetFileAttributesA(a) & 0x2107) == 7, "a system file");
+    check(SetFileAttributesA(a, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED) && (GetFileAttributesA(a) & 0x2107) == 0x2000 && GetFileAttributesA(a) & FILE_ATTRIBUTE_SPARSE_FILE, "one that isn't searched");
+    WIN32_FIND_DATAA found;
+    CloseHandle(d);
+    d = FindFirstFileA(a, &found);
+    check(d != INVALID_HANDLE_VALUE && (found.dwFileAttributes & 0x2107) == 0x2000, "FindFirstFile says so");
+    FindClose(d);
+    check(SetFileAttributesA(folder, FILE_ATTRIBUTE_READONLY) && GetFileAttributesA(folder) == (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY), "a folder that is read-only");
+    check(SetFileAttributesA(folder, FILE_ATTRIBUTE_NORMAL) && GetFileAttributesA(folder) == FILE_ATTRIBUTE_DIRECTORY && SetFileAttributesA(a, FILE_ATTRIBUTE_NORMAL) && !(GetFileAttributesA(a) & 0x2107), "and nothing of that");
+
+    snprintf(b, sizeof b, "%s\\*", folder);
+    d = FindFirstFileA(b, &found);
+    do { snprintf(b, sizeof b, "%s\\%s", folder, found.cFileName); DeleteFileA(b); } while (FindNextFileA(d, &found));
+    FindClose(d);
+    check(RemoveDirectoryA(folder), "all of it goes");
+}
+
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "child")) return child(argv[2], argv[3]);
     char folder[MAX_PATH], name[MAX_PATH];
@@ -446,6 +616,7 @@ int main(int argc, char **argv) {
     views(name);
     overlapped(name);
     messages();
+    told(folder);
     check(DeleteFileA(name), "nothing has it any more");
     printf("files of %d-bit processes: %d checks, %d wrong\n", (int)(8 * sizeof(void *)), checks, wrong);
     return wrong != 0;

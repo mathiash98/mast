@@ -297,6 +297,7 @@ MoveFileExA bool(str,str,u32) partial
 MoveFileW bool(wstr,wstr) implemented
 MoveFileA bool(str,str) implemented
 GetFileInformationByHandleEx bool(handle,u32,ptr,u32) partial
+ReOpenFile handle(handle,u32,u32,u32) partial winbase
 GetCurrentDirectoryW u32(u32,ptr) implemented
 GetCurrentDirectoryA u32(u32,ptr) implemented
 SetCurrentDirectoryW bool(wstr) implemented
@@ -751,7 +752,6 @@ GetDllDirectoryW u32(u32,ptr) implemented
 NeedCurrentDirectoryForExePathW bool(wstr) implemented processenv
 NeedCurrentDirectoryForExePathA bool(str) implemented processenv
 module system fileapi
-ReOpenFile handle(handle,u32,u32,u32) partial winbase
 FindFirstVolumeW handle(ptr,u32) implemented
 FindNextVolumeW bool(handle,ptr,u32) implemented
 FindVolumeClose bool(handle) implemented

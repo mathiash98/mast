@@ -84,7 +84,7 @@ fn bytes<S: Sys>(s: &S, parts: &[(u64, u64)]) -> u64 {
     for (at, size) in parts.iter() { b.bytes(*at, *size); }
     b.ended()
 }
-fn size(path: u64) -> u64 { let mut n = 0u64; while peek8(path + n) != 0 { n += 1; } n }
+pub fn size(path: u64) -> u64 { let mut n = 0u64; while peek8(path + n) != 0 { n += 1; } n }
 /// Where the last name of a path starts.
 fn name_at(path: u64) -> u64 {
     let mut i = size(path);
@@ -234,8 +234,8 @@ fn lower<S: Sys>(s: &S, path: u64) -> Result<Option<Found>, u64> {
 
 /// Whether a layer below has a path of C: that shows if the container has nothing there.
 fn below<S: Sys>(s: &S, drive: u64, path: u64) -> Result<bool, u64> {
-    if drive != 67 || hidden(s, path)? { return Ok(false); }
-    Ok(lower(s, path)?.is_some() || beneath(s, drive, path).is_some())
+    if drive != 67 { return Ok(false); }
+    Ok((lower(s, path)?.is_some() || beneath(s, drive, path).is_some()) && !hidden(s, path)?)
 }
 fn hide<S: Sys>(s: &S, path: u64) -> Result<(), u64> {
     let (root, to) = place(s, 67, path);
@@ -260,9 +260,10 @@ pub fn find<S: Sys>(s: &S, drive: u64, path: u64) -> Result<Found, u64> {
     let root = path::root(s, drive);
     let below = if drive == 67 { s.p(ROOT_SYSTEM) } else { 0 };
     match look(s, root, path) { Ok(f) => return Ok(f), Err(e) => if e != 2 && e != 20 { return Err(from_host(e)); } }
-    if below != 0 && !hidden(s, path)? {
-        match lower(s, path)? { Some(f) => return Ok(f), None => {} }
-        match beneath(s, drive, path) { Some(f) => return Ok(f), None => {} }
+    if below != 0 {
+        // Marks are looked for, in each folder of the path, only if there is something to hide: most of what isn't there is nowhere.
+        let f = match lower(s, path)? { Some(f) => Some(f), None => beneath(s, drive, path) };
+        if let Some(f) = f { if !hidden(s, path)? { return Ok(f); } }
     }
     let last = name_at(path);
     if last == 0 { return Err(OBJECT_NAME_NOT_FOUND); }
@@ -454,7 +455,7 @@ pub fn create<S: Sys>(s: &S, spot: Spot, wanted: u64, attributes: u64, share: u6
     if did == 0 || did == 3 { match s.resize(file, 0) { Ok(_) => {} Err(e) => { opens::left(s, o); s.close(file); give_back(o); return Err(from_host(e)); } } }
     if did != 1 && !folder {
         if attributes & 2 != 0 { s.set_flags(file, 0x8000); }
-        if attributes & 1 != 0 { s.set_mode(file, false); }
+        if attributes & 0x2104 != 0 { let _ = set_attributes(s, o, attributes); } else if attributes & 1 != 0 { s.set_mode(file, false); }
     }
     poke(o + STATE, (if folder { IS_FOLDER } else if found.stat.kind == PLAIN { SEEKS } else { 0 })
         | if options & DELETE_ON_CLOSE != 0 { DELETE_LATER } else { 0 });
@@ -474,8 +475,8 @@ pub fn closed<S: Sys>(s: &S, o: u64) {
     if peek(o + DEVICE) == crate::path::PIPE_DEVICE { crate::named_pipe::closed(s, o); return; }
     if peek(o + DEVICE) == crate::path::SOCKET_DEVICE { crate::winsock::closed(s, o); return; }
     if peek(o + DEVICE) == 0 { opens::left(s, o); }
+    if peek(o + STATE) & DELETE_LATER != 0 { remove_open(s, o); }
     if peek(o + DEVICE) == 0 && peek(o + STATE) & STANDARD_STREAM == 0 { s.close(peek(o + FD)); }
-    if peek(o + STATE) & DELETE_LATER != 0 { remove(s, peek(o + DRIVE), peek(o + PATH), peek(o + STATE) & IS_FOLDER != 0); }
     for field in [PATH, FULL, PATTERN, LIST].iter() { if peek(o + *field) != 0 { give_back(peek(o + *field)); } }
 }
 
@@ -588,6 +589,29 @@ pub fn remove<S: Sys>(s: &S, drive: u64, path: u64, folder: bool) -> Result<(), 
     s.remove(found.root, found.path, folder).map_err(from_host)?;
     Ok(())
 }
+/// Deletes what an open file is, whatever has the name now that it was opened by: another program may have moved it, or a folder that it
+/// is in, and made a new one.
+fn remove_open<S: Sys>(s: &S, o: u64) {
+    let folder = peek(o + STATE) & IS_FOLDER != 0;
+    let same = |f: &Found| -> bool { f.stat.id == peek(o + ID) && f.stat.volume == peek(o + VOLUME) };
+    let (drive, path) = (peek(o + DRIVE), peek(o + PATH));
+    match find(s, drive, path) { Ok(f) => if same(&f) { let _ = remove(s, drive, path, folder); return; }, Err(_) => {} }
+    let Ok(real) = s.path_of(peek(o + FD)) else { return; };
+    let real = bytes(s, &[(real, size(real))]);
+    let mut letter = 65u64;
+    while letter <= 90 {
+        let root = path::root(s, letter);
+        if root != 0 {
+            if let Ok(top) = s.path_of(root) {
+                let n = size(top);
+                if size(real) > n + 1 && crate::own::same(top, real, n) && peek8(real + n) == 47 {
+                    if let Ok(f) = find(s, letter, real + n + 1) { if same(&f) { let _ = remove(s, letter, real + n + 1, folder); return; } }
+                }
+            }
+        }
+        letter += 1;
+    }
+}
 fn slash<S: Sys>(s: &S) -> u64 { let b = scratch(s, 16); poke8(b, 47); b }
 
 /// Renames what an open file is. `over` lets it replace a file.
@@ -621,6 +645,19 @@ pub fn rename<S: Sys>(s: &S, o: u64, to: Spot, over: bool) -> Result<(), u64> {
         Some(f) => if f.root == root && s.minds_case(root) && !(size(f.path) == size(target) && crate::own::same(f.path, target, size(target))) { s.remove(root, f.path, false); },
         None => {}
     }
+    // The program's other handles of the file have its new name too.
+    let mut i = 2u64;
+    while i < s.p(HANDLE_LIMIT) {
+        let other = peek(s.p(HANDLES) + 8 * i);
+        if other != 0 && other != o && peek(other + object::TYPE) == FILE && peek(other + DEVICE) == 0 && peek(other + PATH) != 0 && peek(other + ID) == from.stat.id
+            && peek(other + VOLUME) == from.stat.volume && peek(other + DRIVE) == drive && size(peek(other + PATH)) == size(peek(o + PATH))
+            && crate::own::same(peek(other + PATH), peek(o + PATH), size(peek(o + PATH))) { renamed(other, to, root); }
+        i += 1;
+    }
+    renamed(o, to, root);
+    Ok(())
+}
+fn renamed(o: u64, to: Spot, root: u64) {
     let kept = keep(size(to.path) + 1);
     copy(kept, to.path, size(to.path));
     give_back(peek(o + PATH));
@@ -631,7 +668,6 @@ pub fn rename<S: Sys>(s: &S, o: u64, to: Spot, over: bool) -> Result<(), u64> {
     let full = keep_wide(to.full);
     poke(o + FULL, full.at);
     poke(o + FULL + 8, full.count);
-    Ok(())
 }
 
 /// Gives a file another name on the same drive. Its names are one file from then on, as on NTFS.
@@ -647,18 +683,61 @@ pub fn link<S: Sys>(s: &S, of: Spot, to: Spot) -> Result<(), u64> {
     Ok(())
 }
 
+/// UF_NODUMP, which tells that a file has more attributes than the Mac has flags for, so that nobody looks for them in all the others,
+/// and where it has them: SYSTEM 4, TEMPORARY 0x100, SPARSE_FILE 0x200, NOT_CONTENT_INDEXED 0x2000, and READONLY 1 of a folder.
+pub const HAS_MORE: u64 = 1;
+pub const MORE: &[u8] = b"mast.attributes";
+pub const SPARSE: u64 = 0x200;
 /// The FILE_ATTRIBUTE_ bits.
 pub fn attributes<S: Sys>(s: &S, root: u64, stat: &Stat) -> u64 {
-    let hidden = if stat.flags & 0x8000 != 0 { 2 } else { 0 };
-    if stat.kind == FOLDER { return 0x10 | hidden; }
+    let more = stat.flags >> 32;
+    let hidden = if stat.flags & 0x8000 != 0 { 2 } else { 0 } | more & 0x2304;
+    if stat.kind == FOLDER { return 0x10 | hidden | more & 1; }
     0x20 | hidden | if stat.writable || lower_layer(s, root) { 0 } else { 1 }
 }
 
 pub fn set_attributes<S: Sys>(s: &S, o: u64, bits: u64) -> Result<(), u64> {
     let stat = s.stat_open(peek(o + FD)).map_err(from_host)?;
-    let flags = (stat.flags & !0x8000) | if bits & 2 != 0 { 0x8000 } else { 0 };
-    if flags != stat.flags { s.set_flags(peek(o + FD), flags).map_err(from_host)?; }
-    if stat.kind != FOLDER && (bits & 1 == 0) != stat.writable { s.set_mode(peek(o + FD), bits & 1 == 0).map_err(from_host)?; }
+    // That a file is sparse stays.
+    set_all(s, o, &stat, bits & !SPARSE | (stat.flags >> 32) & SPARSE)
+}
+/// The attribute of a file that may have holes, which FSCTL_SET_SPARSE sets and takes away.
+pub fn set_sparse<S: Sys>(s: &S, o: u64, on: bool) -> Result<(), u64> {
+    let stat = s.stat_open(peek(o + FD)).map_err(from_host)?;
+    if ((stat.flags >> 32) & SPARSE != 0) == on { return Ok(()); }
+    let bits = attributes(s, peek(o + ROOT), &stat);
+    set_all(s, o, &stat, if on { bits | SPARSE } else { bits & !SPARSE })
+}
+fn set_all<S: Sys>(s: &S, o: u64, stat: &Stat, bits: u64) -> Result<(), u64> {
+    let fd = peek(o + FD);
+    let folder = stat.kind == FOLDER;
+    let (was, mut more) = (stat.flags >> 32, bits & (0x2304 | if folder { 1 } else { 0 }));
+    let mut writable = stat.writable;
+    if more != was {
+        // The Mac adds nothing to a file that can't be written.
+        if !folder && !writable { s.set_mode(fd, true).map_err(from_host)?; writable = true; }
+        let b = scratch(s, 8);
+        poke(b, more);
+        // A volume that keeps nothing beside a file does without them, as one of FAT does.
+        if s.set_attribute(fd, MORE, b, 4).is_err() { more = was; }
+    }
+    let old = stat.flags & 0xFFFFFFFF;
+    let mut flags = (old & !0x8000) | if bits & 2 != 0 { 0x8000 } else { 0 };
+    if more != 0 { flags |= HAS_MORE; } else if was != 0 { flags &= !HAS_MORE; }
+    if flags != old { s.set_flags(fd, flags).map_err(from_host)?; }
+    if !folder && (bits & 1 == 0) != writable { s.set_mode(fd, bits & 1 == 0).map_err(from_host)?; }
+    Ok(())
+}
+
+/// Sets the times of a file that aren't None. The Mac takes a file for no younger than it was written last: when it was made stays.
+pub fn set_times<S: Sys>(s: &S, o: u64, created: Option<u64>, accessed: Option<u64>, written: Option<u64>) -> Result<(), u64> {
+    let fd = peek(o + FD);
+    let stat = s.stat_open(fd).map_err(from_host)?;
+    let w = match written { Some(w) => w, None => stat.written };
+    if accessed.is_some() || written.is_some() { s.set_times(fd, match accessed { Some(a) => a, None => stat.accessed }, w).map_err(from_host)?; }
+    let born = match created { Some(c) => c, None => stat.created };
+    // A volume that doesn't keep it is no reason to fail.
+    if born != stat.created || (written.is_some() && w < stat.created) { let _ = s.set_born(fd, born); }
     Ok(())
 }
 
@@ -753,6 +832,63 @@ pub fn write<S: Sys>(s: &S, o: u64, from: u64, count: u64, offset: Option<u64>) 
     if n < count { return Err(DISK_FULL); }
     set_position(s, o, at + n);
     Ok(n)
+}
+
+/// FSCTL_SET_ZERO_DATA: zeros from one place to before another, but never past the end. Whole blocks go back to the volume.
+pub fn set_zero<S: Sys>(s: &S, o: u64, from: u64, beyond: u64) -> Result<(), u64> {
+    if peek(o + ACCESS) & WRITE_DATA == 0 { return Err(ACCESS_DENIED); }
+    if peek(o + STATE) & SEEKS == 0 || negative(from) || negative(beyond) || beyond < from { return Err(INVALID_PARAMETER); }
+    let fd = peek(o + FD);
+    let end = least(beyond, s.stat_open(fd).map_err(from_host)?.size);
+    if from >= end { return Ok(()); }
+    if opens::held(s, o, from, end - from, true) { return Err(FILE_LOCK_CONFLICT); }
+    let (first, last) = ((from + 4095) & !4095, end & !4095);
+    if first < last && s.punch(fd, first, last - first).is_ok() {
+        zeros(s, fd, from, first)?;
+        return zeros(s, fd, last, end);
+    }
+    zeros(s, fd, from, end)
+}
+fn zeros<S: Sys>(s: &S, fd: u64, from: u64, end: u64) -> Result<(), u64> {
+    let room = least(end - from, 65536);
+    if room == 0 { return Ok(()); }
+    let b = keep(room);
+    let mut at = from;
+    let mut r = Ok(());
+    while at < end && r.is_ok() {
+        match s.write(fd, b, least(room, end - at), Some(at)) { Ok(0) => r = Err(DISK_FULL), Ok(n) => at += n, Err(e) => r = Err(from_host(e)) }
+    }
+    give_back(b);
+    r
+}
+/// FSCTL_QUERY_ALLOCATED_RANGES: the parts between two places that have data, each its start and its length at `to`, `most` at most: how
+/// many, and whether there are more. A file that isn't sparse is one.
+pub fn allocated<S: Sys>(s: &S, o: u64, from: u64, length: u64, to: u64, most: u64) -> Result<(u64, bool), u64> {
+    if peek(o + ACCESS) & READ_DATA == 0 { return Err(ACCESS_DENIED); }
+    if peek(o + STATE) & SEEKS == 0 || negative(from) || negative(length) || negative(from + length) { return Err(INVALID_PARAMETER); }
+    let fd = peek(o + FD);
+    let stat = s.stat_open(fd).map_err(from_host)?;
+    let end = least(from + length, stat.size);
+    let sparse = (stat.flags >> 32) & SPARSE != 0;
+    let was = s.seek(fd, 0, 1);
+    let (mut at, mut n) = (from, 0u64);
+    let mut more = false;
+    while at < end {
+        let (mut start, mut stop) = (at, end);
+        if sparse {
+            // SEEK_DATA and SEEK_HOLE.
+            match s.seek(fd, at, 4) { Ok(x) => start = x, Err(6) => break, Err(_) => {} }
+            match s.seek(fd, start, 3) { Ok(x) => if x > start { stop = least(x, end); }, Err(_) => {} }
+        }
+        if start >= end { break; }
+        if n == most { more = true; break; }
+        poke(to + 16 * n, start);
+        poke(to + 16 * n + 8, stop - start);
+        n += 1;
+        at = stop;
+    }
+    if let Ok(x) = was { let _ = s.seek(fd, x, 0); }
+    Ok((n, more))
 }
 
 /// What was written to an open file reaches the drive, which takes milliseconds: other threads run meanwhile, and one may close it.

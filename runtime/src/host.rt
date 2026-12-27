@@ -38,6 +38,7 @@ pub fn fgetxattr(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 { 0 }
 pub fn fsetxattr(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 { 0 }
 pub fn flock(a: u64, b: u64) -> u64 { 0 }
 pub fn futimens(a: u64, b: u64) -> u64 { 0 }
+pub fn set_born(a: u64, b: u64) -> u64 { 0 }
 pub fn fchflags(a: u64, b: u64) -> u64 { 0 }
 pub fn isatty(a: u64) -> u64 { 0 }
 pub fn openpty(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 { 0 }
