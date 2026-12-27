@@ -324,69 +324,9 @@ QUICK \name
     not r10
     mov [r8 - 8], r10
 .endm
-QUICK RtlAllocateHeap
-    test edx, 0xFFFFFFF2
-    jnz 9f
-    TAKE_BLOCK
-    test dl, 8
-    jz 1f
-    CLEAR_BLOCK
-1:  mov rax, r10
-    ret
-8:  mov rcx, [r9]
-9:
-QUICK RtlFreeHeap
-    test r8, r8
-    jz 1f
-    GIVE_BLOCK
-1:  mov eax, 1
-    ret
-9:
-QUICK malloc
-    mov r8, rcx
-    mov rcx, gs:[0x60]
-    mov rcx, [rcx + 0x30]
-    TAKE_BLOCK
-    mov rax, r10
-    ret
-8:
-9:  mov rcx, r8
-QUICK free
-    test rcx, rcx
-    jz 1f
-    mov r8, rcx
-    mov rcx, gs:[0x60]
-    mov rcx, [rcx + 0x30]
-    GIVE_BLOCK
-1:  xor eax, eax
-    ret
-9:  mov rcx, r8
-
-// realloc(ptr, size): the same as malloc for NULL, and as free for a size of 0. Each QUICK function is a piece of its own,
-// so the macros of malloc and free are used here again. rcx and rdx are as they came when the runtime has to do it.
-QUICK realloc
-    test rcx, rcx
-    jnz 1f
-    mov r8, rdx
-    mov rcx, gs:[0x60]
-    mov rcx, [rcx + 0x30]
-    TAKE_BLOCK
-    mov rax, r10
-    ret
-8:
-9:  xor ecx, ecx
-    jmp 7f
-
-1:  mov r8, rcx
-    mov rcx, gs:[0x60]
-    mov rcx, [rcx + 0x30]
-    test rdx, rdx
-    jnz 1f
-    GIVE_BLOCK
-    xor eax, eax
-    ret
-
-1:  mov r9, [rcx + 0xF08]
+// realloc of a block r8 of the heap rcx to rdx bytes, and back with it: to 9 with r8 and rdx as they were and all else changed.
+.macro RESIZE_BLOCK
+    mov r9, [rcx + 0xF08]
     test r9, r9
     jz 9f
     test r8b, 15
@@ -489,7 +429,102 @@ QUICK realloc
     mov [r8 - 8], rcx
     mov rax, r10
     ret
+.endm
+QUICK RtlAllocateHeap
+    test edx, 0xFFFFFFF2
+    jnz 9f
+    TAKE_BLOCK
+    test dl, 8
+    jz 1f
+    CLEAR_BLOCK
+1:  mov rax, r10
+    ret
+8:  mov rcx, [r9]
+9:
+QUICK RtlFreeHeap
+    test r8, r8
+    jz 1f
+    GIVE_BLOCK
+1:  mov eax, 1
+    ret
+9:
+// HeapReAlloc, with no flags but HEAP_NO_SERIALIZE.
+QUICK RtlReAllocateHeap
+    test edx, 0xFFFFFFFE
+    jnz 8f
+    test r8, r8
+    jz 8f
+    movq xmm3, rcx
+    movd xmm4, edx
+    mov rdx, r9
+    RESIZE_BLOCK
+9:  mov r9, rdx
+    movq rcx, xmm3
+    movd edx, xmm4
+8:
+// The size of a block of a heap that has a stock. What lies before a page's start may not be there, if the program asks for something else.
+QUICK RtlSizeHeap
+    test r8b, 15
+    jnz 9f
+    test r8d, 0xFFF
+    jz 9f
+    cmp r8, 0x10000
+    jb 9f
+    cmp qword ptr [rcx + 0xF08], 0
+    je 9f
+    mov rax, [r8 - 16]
+    lea r9, [rax + rax + 1]
+    xor r9, r8
+    xor r9, [rcx + 0xF00]
+    cmp [r8 - 8], r9
+    jne 9f
+    ret
+9:
+QUICK malloc
+    mov r8, rcx
+    mov rcx, gs:[0x60]
+    mov rcx, [rcx + 0x30]
+    TAKE_BLOCK
+    mov rax, r10
+    ret
+8:
+9:  mov rcx, r8
+QUICK free
+    test rcx, rcx
+    jz 1f
+    mov r8, rcx
+    mov rcx, gs:[0x60]
+    mov rcx, [rcx + 0x30]
+    GIVE_BLOCK
+1:  xor eax, eax
+    ret
+9:  mov rcx, r8
 
+// realloc(ptr, size): the same as malloc for NULL, and as free for a size of 0. Each QUICK function is a piece of its own,
+// so the macros of malloc and free are used here again. rcx and rdx are as they came when the runtime has to do it.
+QUICK realloc
+    test rcx, rcx
+    jnz 1f
+    mov r8, rdx
+    mov rcx, gs:[0x60]
+    mov rcx, [rcx + 0x30]
+    TAKE_BLOCK
+    mov rax, r10
+    ret
+8:
+9:  xor ecx, ecx
+    jmp 7f
+
+1:  mov r8, rcx
+    mov rcx, gs:[0x60]
+    mov rcx, [rcx + 0x30]
+    test rdx, rdx
+    jnz 1f
+    GIVE_BLOCK
+    xor eax, eax
+    ret
+
+1:  RESIZE_BLOCK
 9:  mov rcx, r8
 7:
 

@@ -95,6 +95,12 @@ static DWORD child(const char *self, const char *how) {
 
 // C's realloc: NULL, nothing, the same class and another, and what stays of the bytes.
 static void *(__cdecl *volatile resize_c)(void *, size_t) = realloc;
+static void *__cdecl by_heap(void *p, size_t size) {
+    if (!p) return HeapAlloc(GetProcessHeap(), 0, size);
+    if (size) return HeapReAlloc(GetProcessHeap(), size & 1 ? HEAP_NO_SERIALIZE : 0, p, size);
+    HeapFree(GetProcessHeap(), 0, p);
+    return NULL;
+}
 static void *volatile resized[SLOTS];
 static size_t volatile resized_sizes[SLOTS];
 
@@ -288,6 +294,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 1000; i++) { char *a = malloc(i), *b = calloc(1, i + 1); CHECK(a && b && !b[i]); a = realloc(a, i + 50); CHECK(a != NULL); free(b); free(a); }
 
     reallocs();
+    resize_c = by_heap; reallocs(); resize_c = realloc;
     together(realloc_churn);
     for (int i = 0; i < SLOTS; i++) if (resized[i]) {
         BYTE *a = resized[i];
