@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from drawing_kit import THEMES, WIDTH, Page
+from performance import CODE, CODE_NOTES, WINDOW, WINDOW_NOTES
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PICTURES = []
@@ -560,7 +561,7 @@ def games_state(p):
     games = [('Counter-Strike 2', 2), ('Subnautica 2', 2), ('Deadlock', 2), ('Geometry Dash', 2), ('DOOM', 2), ('Dead Cells', 2),
              ('Combat Master', 2), ('Overwatch 2', 2), ('DREDGE', 2), ('Goat Simulator', 2), ('Rain World', 2), ('Nidhogg 2', 2),
              ('CONTROL Resonant', 2), ('BeamNG.drive', 2), ('PEAK', 2), ('Ori', 2), ('Portal 2', 2), ('Mirror\u2019s Edge', 2),
-             ('Phantom Blade Zero', 2), ('Celeste', 2), ('DOOM Eternal', 2), ('GTA V Enhanced', 2), ('God of War Ragnar\u00f6k', 2), ('Portal with RTX', 0)]
+             ('Phantom Blade Zero', 2), ('Celeste', 2), ('DOOM Eternal', 2), ('GTA V Enhanced', 2), ('God of War Ragnar\u00f6k', 2), ('Marvel Rivals', 2), ('Portal with RTX', 0)]
     each = (p.right - p.left) / 4
     for i, (name, state) in enumerate(games):
         x, y = p.left + each * (i % 4), p.y + 26 * (i // 4)
@@ -666,6 +667,73 @@ def rosetta_two(p):
         ('Windows functions', 'arm64 code', 'the same sources, as x86-64 code'),
         ('To build it', 'a certificate and an entitlement', 'no certificate, no Keychain'),
         ('For', 'everyone', 'older systems, and working on Mast')], (22, 39, 39), path=(1,))
+
+
+# docs/performance.md: the numbers are in tools/performance.py.
+
+@picture('Mast and Wine with FEX, next to native arm64 code')
+def performance_code(p):
+    p.heading('Mast vs Wine with FEX, next to native arm64')
+    p.y -= 2
+    p.y = p.texts(p.left, p.y + 6, 'Time for one step of each test, in nanoseconds. Lower is better. 1.00\u00d7 is as fast as the same code built for arm64 and run '
+                  'directly on the Mac, and 2.00\u00d7 takes twice as long.', p.right - p.left, 13) + 4
+    rows = []
+    for name, native, mast, other, ours, theirs in CODE:
+        ours, theirs = '%.2f' % ours, '%.2f' % theirs
+        time = lambda v: ('%.2f ns' if v >= 10 else '%.3f ns') % v
+        rows.append((name, [(time(native), 0), (time(mast), 0), (ours + '\u00d7', 2 if float(ours) < float(theirs) else 0),
+                            (time(other), 0), (theirs + '\u00d7', 2 if float(theirs) < float(ours) else 0)]))
+    p.numbers('Test', [('', ['Native arm64'], True), ('', ['', 'Mast'], True), ('', ['', 'Wine with FEX'], True)], rows, (24, 18, 15, 14, 14, 17),
+              ['\u25cf Faster of the two. No dot: a tie.'] + CODE_NOTES)
+
+
+@picture('Opening a window in Mast and in Wine with FEX')
+def performance_window(p):
+    p.heading('Opening a window: Mast vs Wine with FEX')
+    p.y -= 2
+    p.y = p.texts(p.left, p.y + 6, 'The same .exe files on both sides. Times are from the launch, in milliseconds, and memory is in MB. Lower is better. Cold: nothing of '
+                  'Wine runs yet. Warm: its background server is up already. Mast has no server, so it has one number.', p.right - p.left, 13) + 4
+    number = '{:,}'.format
+    rows = []
+    for name, *groups in WINDOW:
+        cells = []
+        for g in groups:
+            cells += [(number(v), 1 if v == min(g) else 0) for v in g]
+        rows.append((name, cells))
+    p.numbers('Path', [('Program starts', ['Mast', 'Cold', 'Warm'], True), ('Window shown', ['Mast', 'Cold', 'Warm'], True),
+                       ('First picture', ['Mast', 'Cold', 'Warm'], True), ('Memory, idle', ['Mast', 'Wine'], True)], rows,
+              (19, 7, 8, 7.5, 7, 8, 7.5, 7, 8, 7.5, 7.5, 7.5), WINDOW_NOTES)
+
+
+# docs/releasing.md
+
+@picture('From the sources to a release', True)
+def releasing(p):
+    p.part('Build', 'on a Mac, both from the same commit')
+    p.cells([('The main build', 'an hour, for Apple silicon and macOS 27'), ('The build for Rosetta 2', 'a minute, for macOS 15 and later'), ('All tests', 'on both')], chain=False)
+    p.gap()
+    p.part('Pack', 'tools/release-pack.sh')
+    p.cells([('Two apps', 'one of each build'), ('Two archives', 'for developers'), ('A number', 'of what is in the four files')], chain=False)
+    p.gap()
+    p.part('Sign', 'on GitHub, after the owner\u2019s yes')
+    p.cells([('Check', 'against the number'), ('Sign', 'each part, with Apple\u2019s timestamp'), ('Notarize', 'by Apple'), ('Disk images', 'with the tickets in them')])
+    p.gap()
+    p.part('Try, then publish')
+    p.cells([('Both images', 'on a Mac without Mast'), ('Publish', 'the draft on GitHub'), ('Updates', 'Mast\u2019s own, and Homebrew\u2019s')])
+    p.gap(12)
+
+
+# docs/vr.md
+
+@picture('From a game to the headset')
+def vr(p):
+    p.heading('A game in the headset', 'and what is Mast\u2019s of it')
+    p.cells([('The game', 'draws two pictures, one for each eye'), ('SteamVR or OpenXR', 'in Steam\u2019s container'), ('MetalVR', 'on the Mac, takes them over from Mullion'), ('The headset', 'by Wi-Fi or its cables')])
+    p.gap(18)
+    p.bar('Back again', 'where the head and the hands are, and the controllers\u2019 buttons, go the other way')
+    p.gap(22)
+    p.heading('Between games', '')
+    p.cells([('Mast\u2019s app', 'its window, in the headset\u2019s home'), ('A controller', 'points and clicks in it'), ('Play in VR', 'on a game\u2019s page')])
 
 
 if __name__ == '__main__':

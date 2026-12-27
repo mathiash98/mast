@@ -32,7 +32,7 @@ Mast has no Wine, so some of them mean nothing here. This page goes through all 
 | Shader caches, removed by lane | ● | On the game's page, with sizes, and on Storage for all games. A running game keeps its own |
 | Favorite, hide from library | ● | On the game's page |
 | Card art | ● | From Steam's own cache, else from its public server, or a picture of the person's own |
-| Make report | ◐ | A text file from Settings and the Help menu, without the user name. It has no logs in it |
+| Make report | ● | On the page Logs: a zip with versions, choices, what the program needs and the newest logs, with names and secrets taken out. The page also shows the logs and watches the next game |
 | DLL overrides | ● | For a game: `n`, `b`, `n,b`, `b,n` or `d`, by name or as a whole line from a guide. [An engine of the person's own](README.md#what-works) does it for graphics DLLs |
 | Launch arguments | ● | For a game. They follow Steam's own launch options |
 | Name | ◐ | A game is called what Steam calls it |

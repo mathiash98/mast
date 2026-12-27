@@ -41,6 +41,21 @@ MAST_BRIDGES=DXVK mast run game.exe
 
 For a game in Steam, in Mast's app on the page **Graphics**, or in [the game's options](launching.md#options-of-a-game-and-which-engine-draws-it).
 
+## Add an engine of your own
+
+On the page **Graphics** in Mast's app, **Add a graphics runtime** takes a folder of yours:
+
+| What is in it | What it is |
+| --- | --- |
+| Windows DLLs, such as `d3d11.dll` and `dxgi.dll` | A build of DXVK, dgVoodoo or another. Mast runs them as it runs the game |
+| A `bridge.conf` and a Mac library | A runtime made for Mast, like its own engines. [How to make one](specification.md#14-bridges-and-engines) |
+
+It is then in the list for all games and for each game. No file of Mast's changes, and Mast doesn't have to be built anew.
+
+> [!WARNING]
+> A Mac library runs with your rights, outside what Mast checks. Add only what you trust. macOS refuses such libraries in Mast's usual process, so the games that use one run in a second one that allows them,
+> and voice chat doesn't work there. All other games stay as they are.
+
 ## DLSS and the graphics card
 
 Games see an **NVIDIA GeForce RTX 4080**, so they offer DLSS. MetalFX does the work.

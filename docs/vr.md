@@ -8,6 +8,11 @@
 > No headset has been tried with Mast yet. What was tried is MetalVR 0.4.0 with its made-up headset: it starts, shows Mast's window in its home, and takes a
 > controller's clicks there.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/vr-dark.svg">
+  <img src="../assets/docs/vr-light.svg" width="100%" alt="From a game to the headset: the game draws two pictures, SteamVR or OpenXR takes them in Steam's container, MetalVR takes them over on the Mac, and they go to the headset by Wi-Fi or cable. Where the head and hands are goes the other way. Between games the headset shows Mast's app, where a controller points and clicks.">
+</picture>
+
 ## Set it up
 
 Open **VR headset** in the app, choose yours, and follow the steps. They differ by headset; these are the same for all:

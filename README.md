@@ -105,10 +105,13 @@ ___
 
 ## Contributors
 
-<a href="https://github.com/camhoc"><img src="https://github.com/camhoc.png?size=128" width="64" height="64" alt="camhoc" title="camhoc"></a>
-<a href="https://github.com/dttdrv"><img src="https://github.com/dttdrv.png?size=128" width="64" height="64" alt="dttdrv" title="dttdrv"></a>
-<a href="https://github.com/jasonkneen"><img src="https://github.com/jasonkneen.png?size=128" width="64" height="64" alt="jasonkneen" title="jasonkneen"></a>
-<a href="https://github.com/selimawn"><img src="https://github.com/selimawn.png?size=128" width="64" height="64" alt="selimawn" title="selimawn"></a>
+<a href="https://github.com/camhoc"><img src="https://github.com/camhoc.png?size=128" width="44" height="44" alt="camhoc" title="camhoc"></a>
+<a href="https://github.com/dttdrv"><img src="https://github.com/dttdrv.png?size=128" width="44" height="44" alt="dttdrv" title="dttdrv"></a>
+<a href="https://github.com/himbeles"><img src="https://github.com/himbeles.png?size=128" width="44" height="44" alt="himbeles" title="himbeles"></a>
+<a href="https://github.com/jasonkneen"><img src="https://github.com/jasonkneen.png?size=128" width="44" height="44" alt="jasonkneen" title="jasonkneen"></a>
+<a href="https://github.com/nunnsy"><img src="https://github.com/nunnsy.png?size=128" width="44" height="44" alt="nunnsy" title="nunnsy"></a>
+<a href="https://github.com/selimawn"><img src="https://github.com/selimawn.png?size=128" width="44" height="44" alt="selimawn" title="selimawn"></a>
+<a href="https://github.com/all3n1k"><img src="https://github.com/all3n1k.png?size=128" width="44" height="44" alt="all3n1k" title="all3n1k"></a>
 
 ___
 

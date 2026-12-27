@@ -13,6 +13,31 @@
   <img src="../assets/docs/trouble-light.svg" width="100%" alt="What to do when a program fails, in four steps. Look, before it runs: mast check lists what the program needs and Mast lacks. Read, after it stopped: a crash report is in ~/Library/Logs/Mast, and says where it stopped, the calls that led there and what was missing. Watch, while it runs: mast trace writes every call to Windows to a file, mast debug has the Mac's lldb on the program, mast record keeps a run to play again. Try something else: another engine, or the options of a game.">
 </picture>
 
+## See what happened, and report it
+
+The page **Logs** in Mast's app does this without Terminal:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../app/pictures/logs-dark.png">
+  <img src="../app/pictures/logs-light.png" width="100%" alt="The app's Logs page: a switch to watch the next game, with a choice of how much is written; a report to make, with a program to choose and a field for what happened; and the files that programs, engines and macOS wrote.">
+</picture>
+
+1. **Watch the next game.** Choose how much is written, turn it on, and start the game as always. It is for that one start.
+
+   | Calls to Windows | What is written |
+   | --- | --- |
+   | Only errors | What went wrong, DLLs that are missing, and how each program ended. The game keeps its speed |
+   | The important ones | Also DLLs, files, windows, graphics and other programs that it opens. Good for a game that doesn't start |
+   | All of them | Everything that the game asks of Windows. It gets very slow, and the files very large |
+
+   There is a switch for a detailed log of the graphics engine too.
+2. **Look.** The page lists what was written, with crash reports and the engines' logs, and opens each file.
+3. **Make a report.** Choose the program, say what happened, and press the button. It is one zip file with what is needed to find a mistake. Add it to your [issue](https://github.com/metalsharp/mast/issues/new/choose).
+
+> [!NOTE]
+> **Nothing is sent by itself.** What the page shows and what a report has is cleaned first: your name, folders, Mac's name, mail addresses, Steam account numbers, network addresses, passwords and keys are taken out. A cleaner can miss
+> something, so look through the report before you give it to somebody. The files on your Mac aren't cleaned.
+
 **The command `mast`** is inside the app. Paste this into Terminal once, and the commands below work in that window:
 
 ```sh

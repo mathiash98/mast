@@ -207,6 +207,56 @@ class Page:
             row(cells, False)
         self.frame(self.left, top, total, self.y - top)
 
+    def shade(self, y, h):
+        """A quiet ground for every other row of a table of numbers."""
+        self.out.append('<rect x="%g" y="%g" width="%g" height="%g" rx="4" fill="%s" fill-opacity="0.07"/>' % (self.left - 6, y, self.right - self.left + 12, h, self.c['soft']))
+
+    def numbers(self, first, groups, rows, share, notes=(), size=13, high=30):
+        """A table of numbers. `groups` has the columns, as (title over them, their names, whether a line stands before them); a row has its
+        name and then a cell for each column, as (text, whether it is the best). `share` has the widths, the name's first."""
+        total = self.right - self.left
+        each = [total * s / sum(share) for s in share]
+        ends = [self.left + sum(each[:i + 1]) - 20 for i in range(len(each))]
+        top, over = self.y, any(title for title, _, _ in groups)
+        if over:
+            at = 1
+            for title, names, _ in groups:
+                self.text(ends[at] + 20 - each[at] + 12, self.y + 18, title, size + 1, bold=True)
+                at += len(names)
+            self.y += 28
+        self.text(self.left, self.y + 18, first, size, bold=True)
+        at, walls = 1, []
+        for _, names, wall in groups:
+            if wall:
+                walls.append(ends[at] + 20 - each[at])
+            for name in names:
+                self.text(ends[at], self.y + 18, name, size - (1 if over else 0), 'ink' if name in ('Mast', 'Native arm64') or not over else 'soft', name == 'Mast' or not over, 'end')
+                at += 1
+        self.y += 30
+        self.line([(self.left, self.y), (self.right, self.y)])
+        for i, (name, cells) in enumerate(rows):
+            if i % 2 == 0:
+                self.shade(self.y + 1, high - 2)
+            y = self.y + high / 2 + 4.5
+            self.text(self.left, y, name, size)
+            for at, (words, best) in enumerate(cells, 1):
+                self.text(ends[at], y, words, size, 'ink' if best else 'soft', best, 'end')
+                if best == 2:
+                    self.block_dot(ends[at] + 11, y - 4.5)
+            self.y += high
+        for x in walls:
+            self.line([(x, top), (x, self.y)])
+        self.y += 14
+        for words in notes:
+            x = self.left
+            if words.startswith('\u25cf '):
+                self.block_dot(self.left + 4, self.y + 9.5)
+                words, x = words[2:], self.left + 16
+            self.y = self.texts(x, self.y + 14, words, self.right - x, 12.5) - 10
+
+    def block_dot(self, x, y):
+        self.out.append('<circle cx="%g" cy="%g" r="4" fill="%s"/>' % (x, y, self.c['path']))
+
     def strip(self, rows, label=76, path=(1,), size=12):
         """Rows of short code in columns, each row with a label."""
         count = max(len(r) for _, r in rows)

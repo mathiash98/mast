@@ -152,7 +152,7 @@ game**: no setting is needed. These names are taken from the game's folder:
 - To choose otherwise for one game, give the DLL an override in the game's settings in Mast's app.
 
 Tests: `tests/launching/run.sh` for the apps, and `tests/processes/mods.sh` for the DLLs, with a stand-in for a mod
-loader. ReShade itself hasn't been tried yet.
+loader. ReShade's own setup was tried by hand: it finds the game, installs, and its menu opens in the game.
 
 ## For apps that use the framework
 

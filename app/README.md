@@ -20,8 +20,13 @@ D3DMetal and a VR headset, and keeps itself up to date. It is written in SwiftUI
   <img src="pictures/game-light.png" width="100%" alt="A game's page in the app: its picture with Play on top, then the engines to choose from, and then boxes to open for its other settings.">
 </picture>
 
-Mast is in early development, and so is its app: expect bugs. [Reports](https://github.com/metalsharp/mast/issues) help, and the app's Settings
-save one to send along.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pictures/logs-dark.png">
+  <img src="pictures/logs-light.png" width="100%" alt="The app's Logs page: a switch to watch the next game, with a choice of how much is written; a report to make, with a program to choose and a field for what happened; and the files that programs, engines and macOS wrote.">
+</picture>
+
+Mast is in early development, and so is its app: expect bugs. [Reports](https://github.com/metalsharp/mast/issues) help, and the app's page
+Logs makes one to send along.
 
 | At a glance | |
 | --- | --- |
@@ -66,6 +71,7 @@ After the opening, which takes under a second and ends at a click or a key, a ne
 | Your engines, D3DMetal, VR headset | Adds what Mast comes without, step by step. The build for Rosetta 2 shows D3DMetal only if its framework has the bridge to it |
 | Updates | [Updates](#updates), and sees what is installed |
 | Storage | Clears caches, and looks after containers and folders |
+| Logs | [Watches the next game, makes a report, and shows what was written](../docs/trouble.md#see-what-happened-and-report-it), with names and secrets hidden |
 | Settings | Chooses theme, light or dark, and language, adds libraries, migrates, gets help. Rarely used things are in the box "More" |
 
 What a person starts is shown at the window's lower edge on every page, with what is being waited for: somebody to sign in to Steam, Steam,
@@ -94,9 +100,11 @@ another engine, the missing launcher, or a library to add.
 | Mods | ● Finds the DLL that a loader comes as, and offers the override that it needs |
 | Frame limit, MetalFX, Reflex, Mullion's switches, variables | ◐ Given to the engines by the variables that they read. No game has shown the effect yet |
 | A person's own DLLs as an engine | ◐ Made, checked and kept, and needs a framework with `engines 1` |
+| A person's own [graphics runtime](CORE.md#graphics-runtimes), with a Mac library | ◐ The same, with `runtimes 1`. Tried with a small one of Mast's tests |
+| Logs, watching the next game, and reports | ● Work, with `watch 1` for the next game. Nothing is sent by the app |
 | What the last game really got | ◐ Shown as soon as the core writes it |
 | D3DMetal's setup | ● Works with a stand-in image. Nobody has gone through it with Apple's yet, as that takes a person's own yes to Apple's licence |
-| Updates | ● Work with a stand-in feed, on APFS, HFS+ and ExFAT disks. There is no release yet, and the app says so |
+| Updates | ● Work, on APFS, HFS+ and ExFAT disks |
 
 What waits for the core is described in [What the core reads](CORE.md), and what became of each of MetalSharp's settings in [MetalSharp's settings](SETTINGS.md). A framework says in its file `Resources/features` what it can
 do. Until then the pages say "Kept, but not used yet", and the drawing on the Graphics page shows the engine that games really get.
@@ -136,7 +144,7 @@ In `~/Library/Caches/Mast`, where all of it can be made again:
 | `Bridges` | The engines' caches. The app counts and clears those that it [knows](CORE.md#the-caches-that-the-app-clears), and nothing else |
 | `Translations` | The core's. The app clears it only when no Windows program runs |
 
-Mullion's detailed log and the display log go to `~/Library/Logs/Mast`. D3DMetal's cache is in a folder of Apple's own.
+Mullion's detailed log and the display log go to `~/Library/Logs/Mast`, and what a watched game wrote to a folder with the date in `Watched` there. D3DMetal's cache is in a folder of Apple's own.
 
 ## Migrating
 
@@ -243,7 +251,7 @@ Each of these is a variable for the app's environment. With the first two it lea
 | `MAST_APP_VOLUMES` | Another folder instead of `/Volumes` |
 | `MAST_APP_FEED` | Another address for the list of releases |
 | `MAST_APP_PICTURES` | Another address for pictures of games |
-| `MAST_APP_SECTION` | The page to begin with: `games`, `graphics`, `engines`, `toolkit`, `vr`, `updates`, `storage` or `settings` |
+| `MAST_APP_SECTION` | The page to begin with: `games`, `graphics`, `engines`, `toolkit`, `vr`, `updates`, `storage`, `logs` or `settings` |
 | `MAST_APP_PICTURE` | Debug builds only: draws the window into this PNG file without showing it. `MAST_APP_SIZE`, `MAST_APP_WAIT` and `MAST_APP_SCRIPT`, a state such as `starting` or `found`, go with it |
 | `MAST_APP_GROUP` | Debug builds only: the box that a game's page begins with, as `graphics` |
 

@@ -2,7 +2,7 @@
 
 # Games and programs that were tried
 
-**What was started with Mast, and how far it came.** As of 25 December 2026, on one Mac: an M6 with 16 GB and macOS 27.4. The games were started
+**What was started with Mast, and how far it came.** As of 27 December 2026, on one Mac: an M6 with 16 GB and macOS 27.4. The games were started
 through Steam, and the owner of the project tested each to work, but for Portal with RTX.
 
 > [!IMPORTANT]
@@ -11,7 +11,7 @@ through Steam, and the owner of the project tested each to work, but for Portal 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/games-state-dark.svg">
-  <img src="../assets/docs/games-state-light.svg" width="100%" alt="How far 24 games came. Tested, and they work: Counter-Strike 2, Subnautica 2, Deadlock, Geometry Dash, DOOM (2016), Dead Cells, Combat Master, Overwatch 2, DREDGE, Goat Simulator, Rain World, Nidhogg 2, CONTROL Resonant, BeamNG.drive, PEAK, Ori and the Blind Forest, Portal 2, Mirror's Edge, Phantom Blade Zero, Celeste, DOOM Eternal, GTA V Enhanced, God of War Ragnarök. Doesn't start yet: Portal with RTX.">
+  <img src="../assets/docs/games-state-light.svg" width="100%" alt="How far 25 games came. Tested, and they work: Counter-Strike 2, Subnautica 2, Deadlock, Geometry Dash, DOOM (2016), Dead Cells, Combat Master, Overwatch 2, DREDGE, Goat Simulator, Rain World, Nidhogg 2, CONTROL Resonant, BeamNG.drive, PEAK, Ori and the Blind Forest, Portal 2, Mirror's Edge, Phantom Blade Zero, Celeste, DOOM Eternal, GTA V Enhanced, God of War Ragnarök, Marvel Rivals. Doesn't start yet: Portal with RTX.">
 </picture>
 
 | Sign | Means |
@@ -46,6 +46,7 @@ through Steam, and the owner of the project tested each to work, but for Portal 
 | Celeste | .NET with XNA, 32-bit | ● | Played | |
 | DOOM Eternal | Vulkan | ● | Played, in full screen, with DLSS | Short stalls in its menu on a Mac with 16 GB, of which it takes nearly 10 |
 | GTA V Enhanced | Direct3D 12 | ● | Played on Mullion and D3DMetal, after its launcher signed in. Story mode only | On VKD3D / DXVK / D7VK its menu has no text and no pictures |
+| Marvel Rivals | Direct3D 12 | ● | Played, through its launcher, its agreement and its login | |
 | Portal with RTX | Vulkan by RTX Remix, 32-bit | ○ | Stops at its start | The one game here that isn't proven yet. Needs ray tracing in Vulkan |
 | God of War Ragnarök | Direct3D 12 | ● | Played, with DLSS, at about 48 frames a second | |
 
@@ -68,7 +69,7 @@ Kernel anti-cheat can't run, as Mast has no Windows kernel. VAC isn't of that ki
 | Clang, zstd | ● | The same results as the Mac's own |
 | Setups of Visual C++ 2008 to 2022, DirectX, XNA and PhysX | ● | Run through, silently: [Installers](installers.md#what-games-bring-along) |
 | dgVoodoo 2.87.6 | ◐ | Its control panel works. A 32-bit Direct3D 9 game ran with its DLL through Direct3D 12 on Mullion, at 60 frames a second |
-| ReShade 6.9.1 | ◐ | Loads in the same game, 32 bits with Direct3D 12, and follows its frames |
+| ReShade 6.9.1 | ● | Its setup finds the game, gets its effects and installs, and its menu opens in the game. It also loads in the 32-bit game above |
 
 ## Rules for single games
 

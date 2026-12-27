@@ -16,6 +16,11 @@ Each has a `.sha256` beside it. Mast's own updates look for these names.
 
 ## The steps
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/docs/releasing-dark.svg">
+  <img src="../assets/docs/releasing-light.svg" width="100%" alt="From the sources to a release, in four steps. Build: the main build, the build for Rosetta 2 from the same commit, and all tests on both. Pack: two apps, two archives for developers, and a number of what is in them. Sign, on GitHub after the owner's yes: check against the number, sign each part, notarize, make the disk images. Try both images on a Mac without Mast, publish the draft, and updates follow.">
+</picture>
+
 1. **Build.** `tools/dev build full` for the main build, then its suites: `tools/dev test --all --with main`. The other one, from the same
    commit: `tools/dev build rosetta` and `tools/dev test --with rosetta intel`.
 2. **Pack.** It takes the version and `MAST_IDENTITY`, makes the four files in `build/dist/VERSION`, and prints the number for step 4. It stops if a

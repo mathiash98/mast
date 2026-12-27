@@ -153,9 +153,30 @@ The lock is a file of its own beside the other, `next-used.lock`, which stays th
 
 The app watches the folder. When it sees the number, it takes the section out of the file and shows that things are as before.
 
+**Watching the next game** is the same section with other words, which need `watch 1` in [`features`](#what-the-framework-can-do).
+`bridges` may be missing then, and the game gets its usual engine.
+
+```
+next 1798000000001
+logs /Users/me/Library/Logs/Mast/Watched/2026-12-27 09.30.00
+trace Create*,Reg*
+detail yes
+```
+
+| Word | Value |
+| --- | --- |
+| `logs` | A folder. The core makes it. Each process of the game writes `PROGRAM.exe-ID.txt` in it, with what it says on standard error too: errors, DLLs that didn't load, exceptions, the program's own debugging text and how it ended. Crash reports go there as well |
+| `trace` | Functions of Windows whose calls are written too, as `mast trace --only` takes them; `*` for all. Without the line, none |
+| `detail` | `yes`: the graphics engines write what they do into the same folder |
+
+The core turns these into `MAST_WATCH`, `MAST_LOGS`, `MAST_TRACE_FILES` and `MAST_TRACE` for the game and hands them down, so that a launcher's game
+is watched too. The files have what the program said, private things included. The app cleans what it shows and what it puts into a report, and
+not the files (`Sources/MastKit/Cleaner.swift`).
+
 ## Engines of the person's own
 
-An engine is a folder `Engines/ID`, where ID has 1 to 40 of `a-z`, `0-9` and `-`. In the choices it is `user/ID`, which no
+There are two kinds: a set of Windows DLLs, which the core loads as such, and a [graphics runtime](#graphics-runtimes) with a Mac library, as
+Mast's own engines are. An engine is a folder `Engines/ID`, where ID has 1 to 40 of `a-z`, `0-9` and `-`. In the choices it is `user/ID`, which no
 folder in `Bridges/` can be called.
 
 ```
@@ -195,9 +216,27 @@ narrow d3d11.dll
 6. A DLL that isn't there, is for another processor or is one of the core's own is passed over, and `last-game.conf` says so in a
    `problem` line. One that fails in its `DllMain` isn't passed over.
 
-**Why no Mac libraries.** A dylib that isn't signed with Mast's identity or by Apple can't be loaded into `mast-host`: library
-validation refuses it, and turning that off would weaken every program that Mast runs. The app says so when it is given one,
-and takes Windows DLLs only.
+### Graphics runtimes
+
+A runtime is a folder as in `Bridges/`: a `bridge.conf` and the library that it names, built with [the kit for bridges](../docs/specification.md#14-bridges-and-engines). Its
+`engine.conf` says `bridge yes`. This needs `runtimes 1` in [`features`](#what-the-framework-can-do).
+
+```
+engine 1
+name My runtime
+folder /Users/me/Library/Application Support/Mast/Engines/my-runtime/Programs
+override yes
+bridge yes
+```
+
+1. Which DLLs it has, and for which programs, is read from its `bridge.conf`. `program` and `narrow` aren't needed here.
+2. `override` is the person's: the line `shipped` of the runtime's `bridge.conf` doesn't count. The core's own DLLs are refused here too.
+3. The app copies the folder and takes the quarantine mark from the copy alone. It shows that such a library is code for the Mac, with the
+   person's rights, and that it is theirs to trust.
+
+**Two host apps for it.** A library that is signed by neither Mast's maker nor Apple can't be loaded into `mast-host.app`: library validation
+refuses it, and that stays so. A game whose engines name a runtime of the person's own starts in `mast-host-own.app` or `mast-host-own-game.app` instead, which are the same
+code without that one check. They have no right to the microphone, so voice chat doesn't work there. Every other program keeps the check.
 
 ## What a game got
 
@@ -235,10 +274,12 @@ engines 1
 last-game 1
 options 1
 rules 1
+runtimes 1
+watch 1
 ```
 
 `choices 1` stands for all of [Choices](#choices), `next` and `unset` included. Nothing has read the file before these were added, so the
-version stayed. `options 1` stands for the twelve words that tell a game something or show it differently. `rules 1` stands for `Resources/games.conf` and the words `rules` and `apps`.
+version stayed. `options 1` stands for the twelve words that tell a game something or show it differently. `rules 1` stands for `Resources/games.conf` and the words `rules` and `apps`. `runtimes 1` stands for `bridge yes` in an `engine.conf`, and `watch 1` for `logs`, `trace` and `detail` in `next`.
 
 A framework without the file does none of it. The app looks here and shows "kept, and not used yet" beside what the framework
 in use can't do. The line is added in the same change that makes it true.
