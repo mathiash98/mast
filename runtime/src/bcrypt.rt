@@ -5,6 +5,7 @@
 //! properties, and hashes. `cng` has the keys.
 
 use crate::effects::*;
+use crate::secure;
 use crate::layout::set_handle;
 use crate::status::*;
 use crate::state::*;
@@ -26,7 +27,7 @@ pub fn BCryptGenRandom<S: Sys>(s: &S, algorithm: u64, to: u64, size: u64, flags:
 }
 
 // Algorithm providers and hashes: MD5, SHA1, SHA256, SHA384 and SHA512, keyed with BCRYPT_ALG_HANDLE_HMAC_FLAG, and
-// the random number generator. A hash keeps its data and digests it as it finishes, with the Mac's CommonCrypto.
+// the random number generator. A hash keeps the state of the Mac's CommonCrypto, not its data, which may be a file of many GB.
 
 
 const ALG_MAGIC: u64 = 0x4D415354414C47;
@@ -38,15 +39,13 @@ pub const A_KEYED: u64 = 16;
 const A_SIZE: u64 = 32;
 /// How a cipher's blocks go together: 0 CBC, 1 ECB, 2 GCM.
 pub const A_MODE: u64 = 24;
-// A hash: its mark 0, kind 8, keyed 16, the data 24, its size 32, its room 40, the key 48 and its size 56.
+// A hash: its mark 0, kind 8, keyed 16, the key 24 and its size 32, and the state 40.
 const H_KIND: u64 = 8;
 const H_KEYED: u64 = 16;
-const H_DATA: u64 = 24;
-const H_SIZE: u64 = 32;
-const H_ROOM: u64 = 40;
-const H_KEY: u64 = 48;
-const H_KEY_SIZE: u64 = 56;
-const H_RECORD: u64 = 64;
+const H_KEY: u64 = 24;
+const H_KEY_SIZE: u64 = 32;
+const H_STATE: u64 = 40;
+const H_RECORD: u64 = H_STATE + secure::HASH_STATE;
 /// The size that BCRYPT_OBJECT_LENGTH says: the caller's buffer, which Mast doesn't need.
 const OBJECT_LENGTH: u64 = 64;
 
@@ -181,26 +180,18 @@ pub fn BCryptCreateHash<S: Sys>(s: &S, h: u64, out: u64, _object: u64, _object_s
         poke(o + H_KEY, k);
         poke(o + H_KEY_SIZE, secret_size);
     }
+    begin(s, o);
     set_handle(s, out, o)?;
     Ok(SUCCESS)
 }
+/// The hash has no data yet.
+fn begin<S: Sys>(s: &S, o: u64) { s.secure(secure::HASH_BEGIN, peek(o + H_KIND), peek(o + H_KEYED), o + H_STATE, peek(o + H_KEY), peek(o + H_KEY_SIZE), 0); }
 pub fn BCryptHashData<S: Sys>(s: &S, h: u64, from: u64, size: u64, _flags: u64) -> Answer {
     let Some(o) = hash_of(h) else { return Ok(INVALID_HANDLE); };
     let size = size & 0xFFFFFFFF;
     if size == 0 { return Ok(SUCCESS); }
     let p = s.span(from, size, READ)?;
-    let (have, room) = (peek(o + H_SIZE), peek(o + H_ROOM));
-    if have + size > room {
-        let mut more = if room == 0 { 256 } else { 2 * room };
-        while more < have + size { more = 2 * more; }
-        let new = keep(more);
-        if have != 0 { copy(new, peek(o + H_DATA), have); }
-        if peek(o + H_DATA) != 0 { give_back(peek(o + H_DATA)); }
-        poke(o + H_DATA, new);
-        poke(o + H_ROOM, more);
-    }
-    copy(peek(o + H_DATA) + have, p, size);
-    poke(o + H_SIZE, have + size);
+    s.secure(secure::HASH_MORE, peek(o + H_KIND), peek(o + H_KEYED), o + H_STATE, p, size, 0);
     Ok(SUCCESS)
 }
 /// BCryptFinishHash: the digest, and the hash starts again with no data, as Windows' reusable ones do.
@@ -210,17 +201,15 @@ pub fn BCryptFinishHash<S: Sys>(s: &S, h: u64, to: u64, size: u64, _flags: u64) 
     let n = digest_size(kind);
     if size & 0xFFFFFFFF != n || to == 0 { return Ok(INVALID_PARAMETER); }
     let d = crate::own::scratch(s, 64);
-    let at = if peek(o + H_DATA) != 0 { peek(o + H_DATA) } else { d };
-    s.digest(kind, peek(o + H_KEY), peek(o + H_KEY_SIZE), at, peek(o + H_SIZE), d);
+    s.secure(secure::HASH_END, kind, peek(o + H_KEYED), o + H_STATE, d, 0, 0);
+    begin(s, o);
     s.give(to, d, n)?;
-    poke(o + H_SIZE, 0);
     Ok(SUCCESS)
 }
 pub fn BCryptDestroyHash<S: Sys>(_s: &S, h: u64) -> Answer {
     let Some(o) = hash_of(h) else { return Ok(INVALID_HANDLE); };
-    if peek(o + H_DATA) != 0 { give_back(peek(o + H_DATA)); }
     if peek(o + H_KEY) != 0 { give_back(peek(o + H_KEY)); }
-    poke(o, 0);
+    crate::own::fill(o, 0, H_RECORD);
     give_back(o);
     Ok(SUCCESS)
 }
@@ -229,9 +218,7 @@ pub fn BCryptDuplicateHash<S: Sys>(s: &S, h: u64, out: u64, _object: u64, _objec
     if out == 0 { return Ok(INVALID_PARAMETER); }
     let c = keep(H_RECORD);
     copy(c, o, H_RECORD);
-    poke(c + H_DATA, 0); poke(c + H_ROOM, 0); poke(c + H_KEY, 0);
-    let size = peek(o + H_SIZE);
-    if size != 0 { let d = keep(size); copy(d, peek(o + H_DATA), size); poke(c + H_DATA, d); poke(c + H_ROOM, size); }
+    poke(c + H_KEY, 0);
     let k = peek(o + H_KEY_SIZE);
     if k != 0 { let key = keep(k); copy(key, peek(o + H_KEY), k); poke(c + H_KEY, key); }
     set_handle(s, out, c)?;
@@ -248,7 +235,8 @@ pub fn BCryptHash<S: Sys>(s: &S, h: u64, secret: u64, secret_size: u64, from: u6
     let secret_size = if peek(a + A_KEYED) != 0 { secret_size & 0xFFFFFFFF } else { 0 };
     let d = crate::own::scratch(s, 64);
     let data = if size != 0 { s.span(from, size, READ)? } else { d };
-    let key = if secret_size != 0 { s.span(secret, secret_size, READ)? } else { 0 };
+    // A key of no bytes is a key too.
+    let key = if secret_size != 0 { s.span(secret, secret_size, READ)? } else if peek(a + A_KEYED) != 0 { d } else { 0 };
     s.digest(kind, key, secret_size, data, size, d);
     s.give(to, d, n)?;
     Ok(SUCCESS)

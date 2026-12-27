@@ -1494,7 +1494,7 @@ u64 tape_changes(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 extern u64 mast_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);
 u64 tape_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     // AES-GCM and a key from a password only compute.
-    if (off() || what == 50 || what == 51) return mast_secure(what, a, b, c, d, e, f);
+    if (off() || (what >= 50 && what <= 54)) return mast_secure(what, a, b, c, d, e, f);
     u64 r = ANSWER(T_SECURE, what, 0, mast_secure(what, a, b, c, d, e, f));
     switch (what) {
     // TLS, see mast_tls: a step tells how much it took, a record what it had.

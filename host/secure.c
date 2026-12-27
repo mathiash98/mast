@@ -541,6 +541,51 @@ static uint64_t gcm(const gcm_call *c) {
 
 typedef struct { uint64_t password, password_size, salt, salt_size, hash, rounds, to, size; } derive_call;
 
+/// A digest whose data comes in pieces. The state is the caller's, of 384 bytes, which has room for each kind of the Mac's, and a
+/// copy of it goes on by itself. The kinds are the runtime's: MD5, SHA1, SHA256, SHA384 and SHA512 from 1.
+_Static_assert(sizeof(CCHmacContext) <= 384 && sizeof(CC_SHA512_CTX) <= 384, "HASH_STATE in secure.rt");
+static void hash_begin(uint64_t kind, uint64_t keyed, void *state, const void *key, size_t size) {
+    static const CCHmacAlgorithm keys[] = { 0, kCCHmacAlgMD5, kCCHmacAlgSHA1, kCCHmacAlgSHA256, kCCHmacAlgSHA384, kCCHmacAlgSHA512 };
+    if (kind < 1 || kind > 5) return;
+    if (keyed) { CCHmacInit(state, keys[kind], key ? key : "", size); return; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    switch (kind) {
+    case 1: CC_MD5_Init(state); break;
+    case 2: CC_SHA1_Init(state); break;
+    case 3: CC_SHA256_Init(state); break;
+    case 4: CC_SHA384_Init(state); break;
+    case 5: CC_SHA512_Init(state); break;
+    }
+}
+static void hash_more(uint64_t kind, uint64_t keyed, void *state, const void *data, uint64_t size) {
+    if (keyed) { CCHmacUpdate(state, data, size); return; }
+    while (size) {
+        CC_LONG n = size > 1u << 30 ? 1u << 30 : (CC_LONG)size;
+        switch (kind) {
+        case 1: CC_MD5_Update(state, data, n); break;
+        case 2: CC_SHA1_Update(state, data, n); break;
+        case 3: CC_SHA256_Update(state, data, n); break;
+        case 4: CC_SHA384_Update(state, data, n); break;
+        case 5: CC_SHA512_Update(state, data, n); break;
+        }
+        data = (const char *)data + n;
+        size -= n;
+    }
+}
+static void hash_end(uint64_t kind, uint64_t keyed, void *state, void *to) {
+    if (kind < 1 || kind > 5) return;
+    if (keyed) { CCHmacFinal(state, to); return; }
+    switch (kind) {
+    case 1: CC_MD5_Final(to, state); break;
+    case 2: CC_SHA1_Final(to, state); break;
+    case 3: CC_SHA256_Final(to, state); break;
+    case 4: CC_SHA384_Final(to, state); break;
+    case 5: CC_SHA512_Final(to, state); break;
+    }
+#pragma clang diagnostic pop
+}
+
 uint64_t mast_secure(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     if (what < 13) return mast_tls(what, a, b, c, d, e, f);
     verdict *v = P(a);
@@ -611,6 +656,9 @@ uint64_t mast_secure(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t
         CFRelease(held);
         return N(k);
     }
+    case 52: hash_begin(a, b, P(c), P(d), e); return 0;
+    case 53: hash_more(a, b, P(c), P(d), e); return 0;
+    case 54: hash_end(a, b, P(c), P(d)); return 0;
     // A file with a secret is for its owner alone: whether it is now.
     case 60: return fchmod((int)a, 0600) == 0;
     case 50: return gcm(P(a));

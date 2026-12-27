@@ -14,6 +14,7 @@
 #include <security.h>
 #include <schannel.h>
 #include <wintrust.h>
+#include <psapi.h>
 #include <softpub.h>
 #include <mscat.h>
 #include <stdio.h>
@@ -28,6 +29,108 @@ static int failures;
 typedef std::vector<BYTE> Bytes;
 static Bytes hex(const char *t) { Bytes b; for (; t[0] && t[1]; t += 2) { unsigned v; sscanf(t, "%2x", &v); b.push_back((BYTE)v); } return b; }
 static bool are(const void *at, const char *t) { Bytes b = hex(t); return !memcmp(at, b.data(), b.size()); }
+
+static SIZE_T memory_used() {
+    PROCESS_MEMORY_COUNTERS_EX c = {};
+    c.cb = sizeof c;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&c, sizeof c);
+    return c.WorkingSetSize;
+}
+// Digests of data that comes in pieces, by CNG and by CryptoAPI, against those made at once.
+static void hashes() {
+    static const struct { const WCHAR *name; ALG_ID id; ULONG size; const char *abc; } all[] = {
+        { L"MD5", CALG_MD5, 16, "900150983cd24fb0d6963f7d28e17f72" },
+        { L"SHA1", CALG_SHA1, 20, "a9993e364706816aba3e25717850c26c9cd0d89d" },
+        { L"SHA256", CALG_SHA_256, 32, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+        { L"SHA384", CALG_SHA_384, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7" },
+        { L"SHA512", CALG_SHA_512, 64, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" },
+    };
+    static const ULONG pieces[] = { 1, 63, 64, 65, 0, 128, 4000, 679 };
+    Bytes data(5000), big(1 << 20, 'x');
+    for (size_t i = 0; i < data.size(); i++) data[i] = (BYTE)(i * 7 + i / 256);
+    HCRYPTPROV p = 0;
+    CHECK(CryptAcquireContextA(&p, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT));
+    for (auto &a : all) {
+        BYTE want[64], got[64];
+        BCRYPT_ALG_HANDLE plain, keyed;
+        BCRYPT_HASH_HANDLE h, twin;
+        IS(BCryptOpenAlgorithmProvider(&plain, a.name, NULL, 0), 0);
+        IS(BCryptOpenAlgorithmProvider(&keyed, a.name, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG), 0);
+        IS(BCryptHash(plain, NULL, 0, (PUCHAR)"abc", 3, got, a.size), 0);
+        CHECK(are(got, a.abc));
+        for (int k = 0; k < 2; k++) {
+            ULONG at = 0;
+            IS(BCryptHash(k ? keyed : plain, k ? (PUCHAR)"secret" : NULL, k ? 6 : 0, data.data(), (ULONG)data.size(), want, a.size), 0);
+            IS(BCryptCreateHash(k ? keyed : plain, &h, NULL, 0, k ? (PUCHAR)"secret" : NULL, k ? 6 : 0, 0), 0);
+            // Twice, as a hash begins again once it is finished; and a copy made in the middle goes on by itself.
+            for (int round = 0; round < 2; round++) {
+                at = 0;
+                for (int i = 0; i < 8; i++) {
+                    if (i == 4) IS(BCryptDuplicateHash(h, &twin, NULL, 0, 0), 0);
+                    IS(BCryptHashData(h, data.data() + at, pieces[i], 0), 0);
+                    at += pieces[i];
+                }
+                IS(at, data.size());
+                IS(BCryptFinishHash(h, got, a.size, 0), 0);
+                CHECK(!memcmp(got, want, a.size));
+                IS(BCryptHashData(twin, data.data() + 193, (ULONG)data.size() - 193, 0), 0);
+                IS(BCryptFinishHash(twin, got, a.size, 0), 0);
+                CHECK(!memcmp(got, want, a.size));
+                IS(BCryptDestroyHash(twin), 0);
+            }
+            IS(BCryptDestroyHash(h), 0);
+            // CryptoAPI's: an HMAC has its key as a key's blob, and is told its hash after it was made.
+            HCRYPTHASH c = 0, d = 0;
+            HCRYPTKEY key = 0;
+            if (k) {
+                struct { BLOBHEADER h; DWORD n; BYTE key[6]; } blob = { { PLAINTEXTKEYBLOB, CUR_BLOB_VERSION, 0, CALG_RC2 }, 6, { 's', 'e', 'c', 'r', 'e', 't' } };
+                CHECK(CryptImportKey(p, (BYTE *)&blob, sizeof blob, 0, CRYPT_IPSEC_HMAC_KEY, &key));
+                HMAC_INFO info = {};
+                info.HashAlgid = a.id;
+                CHECK(CryptCreateHash(p, CALG_HMAC, key, 0, &c));
+                CHECK(CryptSetHashParam(c, HP_HMAC_INFO, (BYTE *)&info, 0));
+            } else CHECK(CryptCreateHash(p, a.id, 0, 0, &c));
+            CHECK(CryptHashData(c, data.data(), 100, 0));
+            CHECK(CryptDuplicateHash(c, NULL, 0, &d));
+            CHECK(CryptHashData(c, data.data() + 100, (DWORD)data.size() - 100, 0));
+            CHECK(CryptHashData(d, data.data() + 100, (DWORD)data.size() - 100, 0));
+            HCRYPTHASH both[] = { c, d };
+            for (HCRYPTHASH x : both) {
+                DWORD n = sizeof got;
+                CHECK(CryptGetHashParam(x, HP_HASHVAL, got, &n, 0));
+                CHECK(n == a.size && !memcmp(got, want, n));
+                CHECK(CryptDestroyHash(x));
+            }
+            if (key) CryptDestroyKey(key);
+        }
+        // No data at all, with a key that is none.
+        IS(BCryptHash(keyed, NULL, 0, NULL, 0, want, a.size), 0);
+        IS(BCryptHash(plain, NULL, 0, NULL, 0, got, a.size), 0);
+        CHECK(memcmp(want, got, a.size));
+        IS(BCryptCreateHash(keyed, &h, NULL, 0, NULL, 0, 0), 0);
+        IS(BCryptFinishHash(h, got, a.size, 0), 0);
+        CHECK(!memcmp(want, got, a.size));
+        BCryptDestroyHash(h);
+        BCryptCloseAlgorithmProvider(plain, 0);
+        BCryptCloseAlgorithmProvider(keyed, 0);
+    }
+    // What was hashed isn't kept: a program checks a download of any size this way.
+    BCRYPT_HASH_HANDLE h;
+    HCRYPTHASH c = 0;
+    BYTE one[32], two[32];
+    DWORD n = 32;
+    IS(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &h, NULL, 0, NULL, 0, 0), 0);
+    CHECK(CryptCreateHash(p, CALG_SHA_256, 0, 0, &c));
+    SIZE_T before = memory_used();
+    for (int i = 0; i < 100; i++) { BCryptHashData(h, big.data(), (ULONG)big.size(), 0); CryptHashData(c, big.data(), (DWORD)big.size(), 0); }
+    CHECK(memory_used() < before + (32 << 20));
+    IS(BCryptFinishHash(h, one, 32, 0), 0);
+    CHECK(CryptGetHashParam(c, HP_HASHVAL, two, &n, 0));
+    CHECK(!memcmp(one, two, 32));
+    BCryptDestroyHash(h);
+    CryptDestroyHash(c);
+    CryptReleaseContext(p, 0);
+}
 
 static void keys() {
     BCRYPT_ALG_HANDLE a;
@@ -696,7 +799,7 @@ static void chains() {
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     std::string what = argc > 1 ? argv[1] : "";
-    if (what == "keys") { keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "chains") chains(); else if (what == "learned") learned(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
+    if (what == "keys") { hashes(); keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "chains") chains(); else if (what == "learned") learned(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
     printf("%s: done, %d failed\n", what.c_str(), failures);
     return failures != 0;
 }
