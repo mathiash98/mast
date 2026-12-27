@@ -278,9 +278,15 @@ static int skipped(uint64_t t) {
     return ((const uint8_t *)pc)[-2] == 0x0F && ((const uint8_t *)pc)[-1] == 0x05;
 }
 
+#define CLOCKS 0x7FFE0000ull        // KUSER_SHARED_DATA
+static uint64_t clocks_view;        // where it can be written to
+uint64_t mast_arm_clocks(uint64_t at, uint64_t view);
 // Native code used memory that isn't there, or ran into something else that it shouldn't: the process ends as it would without
 // a handler, once this has said where.
 static void of_native_code(int number, ucontext_t *u) {
+    // But for the page with the clocks, which a function of the API may read for the program.
+    __typeof__(u->uc_mcontext->__es) *e = &u->uc_mcontext->__es;
+    if ((number == SIGSEGV || number == SIGBUS) && clocks_view && (e->__faultvaddr & ~0xFFFull) == CLOCKS && !(e->__err & 2)) { mast_arm_clocks(CLOCKS, clocks_view); return; }
     char line[384];
     Dl_info at = {0};
     uint64_t pc = u->uc_mcontext->__ss.__rip;
@@ -415,6 +421,7 @@ uint64_t mast_arm_view(uint64_t at) {
     mach_vm_address_t view = 0;
     vm_prot_t now, most;
     if (mach_vm_remap(mach_task_self(), &view, 4096, 0, VM_FLAGS_ANYWHERE, mach_task_self(), at, FALSE, &now, &most, VM_INHERIT_NONE)) abort();
+    if (at == CLOCKS) clocks_view = view;
     return view;
 }
 // KUSER_SHARED_DATA, see host/arm.c.
@@ -429,16 +436,27 @@ static void tick(uint64_t k) {
     triple(k + 0x14, clock_gettime_nsec_np(CLOCK_REALTIME) / 100 + 116444736000000000);
     triple(k + 0x320, ticks / 156250);
 }
-static void *keep_time(void *view) {
+// Each service of ntdll's reads the page once, and most programs never again. So after a second the page can't be read any more, and the
+// next one that wants to has the clocks run again: a program that sleeps doesn't wake the Mac a thousand times a second.
+static pthread_mutex_t clocks = PTHREAD_MUTEX_INITIALIZER;
+static int clocks_run;
+static void *keep_time(void *unused) {
+    (void)unused;
     pthread_setname_np("clock of the shared page");
-    for (;;) { tick((uint64_t)view); usleep(1000); }
+    for (int i = 0; i < 1000; i++) { tick(clocks_view); usleep(1000); }
+    pthread_mutex_lock(&clocks);
+    mprotect((void *)CLOCKS, 4096, PROT_NONE);
+    clocks_run = 0;
+    pthread_mutex_unlock(&clocks);
     return NULL;
 }
 uint64_t mast_arm_clocks(uint64_t at, uint64_t view) {
-    static int runs;
+    pthread_mutex_lock(&clocks);
     tick(view);
-    mprotect((void *)at, 4096, PROT_READ);
+    clocks_view = view;
     pthread_t t;
-    if (!runs && !pthread_create(&t, NULL, keep_time, (void *)view)) { runs = 1; pthread_detach(t); }
+    if (!clocks_run && !pthread_create(&t, NULL, keep_time, NULL)) { clocks_run = 1; pthread_detach(t); }
+    mprotect((void *)at, 4096, PROT_READ);
+    pthread_mutex_unlock(&clocks);
     return 0;
 }

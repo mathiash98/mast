@@ -63,7 +63,7 @@ fn unlike<S: Sys>(s: &S, at: u64, kind: u64) {
     let tries = if same { s.t(A_LAST + 16) + 1 } else { 0 };
     s.set_t(A_LAST + 16, tries);
     if tries < 1000 && value & vm::GUARD == 0 {
-        if kind == 0 && at & !0xFFF == vm::SHARED { s.show_clocks(); return; }
+        if kind == 0 && at & !0xFFF == vm::SHARED { s.set_t(A_LAST + 16, 0); s.show_clocks(); return; }
         if value & (match kind { 0 => READ, 1 => WRITE, _ => vm::EXECUTE }) != 0 { if tries != 0 { s.guard(at & !0xFFF, 4096, value); } return; }
     }
     access(s, at, kind)
