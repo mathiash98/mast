@@ -143,6 +143,8 @@ pub fn number(v: Value, to: u64) -> Result<Value, u64> {
             let Some((n, m)) = decimal::to_whole(d) else { return Err(OVERFLOW); };
             return whole(to, n, m);
         }
+        // True is all bits, which in a type without a sign is its greatest number and no overflow.
+        if v.kind == BOOL && !is_signed(to) { return Ok(value(to, tidy(to, tidy(BOOL, v.bits)))); }
         let (n, m) = if v.kind == R4 || v.kind == R8 || v.kind == DATE { whole_real(real(v.kind, v.bits))? } else { size_and_sign(v) };
         return whole(to, n, m);
     }

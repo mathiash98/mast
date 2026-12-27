@@ -20,6 +20,8 @@ static void names() {
     IS(CreateAntiMoniker(&n), S_OK); IS(c->ComposeWith(n, FALSE, &x), S_OK); IS(x->IsEqual(a), S_OK); x->Release(); IS(MonikerCommonPrefixWith(c, a, &x), MK_S_HIM); x->Release();
     // Through a stream.
     IStream *s = NULL; LARGE_INTEGER z = {}; CreateStreamOnHGlobal(NULL, TRUE, &s); IS(OleSaveToStream(c, s), S_OK); s->Seek(z, 0, NULL); IS(OleLoadFromStream(s, IID_IMoniker, (void **)&x), S_OK); if (x) { IS(x->IsEqual(c), S_OK); x->Release(); } s->Release();
+    // One that goes back four thousand million times is no moniker.
+    CreateStreamOnHGlobal(NULL, TRUE, &s); IS(OleSaveToStream(n, s), S_OK); LARGE_INTEGER at; at.QuadPart = 16; DWORD many = 0xFFFFFFFF; s->Seek(at, 0, NULL); s->Write(&many, 4, NULL); s->Seek(z, 0, NULL); x = NULL; CHECK(FAILED(OleLoadFromStream(s, IID_IMoniker, (void **)&x))); if (x) x->Release(); s->Release();
     IS(c->Release(), 0); IS(n->Release(), 0); IS(i->Release(), 0); IS(a->Release(), 0); IS(b->Release(), 0);
     CoUninitialize();
 }

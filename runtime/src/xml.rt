@@ -73,6 +73,7 @@ pub const NO_TOP: u64 = 0xC00CE558;
 const TWO_TOPS: u64 = 0xC00CE555;
 const NO_END: u64 = 0xC00CE553;
 const WRONG_END: u64 = 0xC00CE56D;
+pub const NO_ENCODING: u64 = 0xC00CE56E;
 const BAD_NAME: u64 = 0xC00CE504;
 const BAD_ENTITY: u64 = 0xC00CE50D;
 const TWICE: u64 = 0xC00CE50E;
@@ -92,6 +93,7 @@ pub fn reason(code: u64) -> &'static [u8] {
         BAD_ENTITY => b"Reference to undefined entity.\r\n",
         TWICE => b"Duplicate attribute.\r\n",
         NO_QUOTE => b"A string literal was expected, but no opening quote character was found.\r\n",
+        NO_ENCODING => b"System does not support the specified encoding.\r\n",
         NO_CLOSE => b"Something that was opened was not closed.\r\n",
         PROHIBITED => b"DTD is prohibited.\r\n",
         NOT_FOUND => b"The system cannot locate the object specified.\r\n",
@@ -552,22 +554,37 @@ pub fn read<S: Sys>(s: &S, t: u64, w: Wide) -> bool {
         Err((code, at)) => { emptied(t); set_error(t, code, w, at); false }
     }
 }
-/// The text of a file's bytes: UTF-16 with its mark, else as the declaration says, which is UTF-8 without one.
-pub fn text_of_bytes<S: Sys>(s: &S, at: u64, size: u64) -> Wide {
+/// The code pages of the encodings that a declaration names, with 0 for those that Windows has and Mast doesn't convert, most of them of two bytes to a character.
+const ENCODINGS: [(&[u8], u64); 58] = [
+    (b"utf-8", 65001), (b"utf8", 65001), (b"utf-16", 65001), (b"utf-16le", 65001), (b"utf-16be", 65001), (b"ucs-2", 65001), (b"iso-10646-ucs-2", 65001),
+    (b"us-ascii", 28591), (b"ascii", 28591), (b"iso-8859-1", 28591), (b"iso8859-1", 28591), (b"latin1", 28591), (b"iso-8859-2", 28592), (b"iso-8859-5", 28595),
+    (b"iso-8859-7", 28597), (b"iso-8859-9", 28599), (b"iso-8859-15", 28605), (b"koi8-r", 20866), (b"koi8-u", 21866), (b"ibm437", 437),
+    (b"ibm850", 850), (b"ibm852", 852), (b"cp866", 866), (b"ibm866", 866), (b"windows-874", 874), (b"windows-1250", 1250), (b"windows-1251", 1251),
+    (b"windows-1252", 1252), (b"windows-1253", 1253), (b"windows-1254", 1254), (b"windows-1255", 1255), (b"windows-1256", 1256),
+    (b"windows-1257", 1257), (b"windows-1258", 1258), (b"shift_jis", 0), (b"shift-jis", 0), (b"gb2312", 0), (b"gbk", 0), (b"gb18030", 0), (b"big5", 0),
+    (b"unicode", 65001), (b"x-cp1250", 1250), (b"x-cp1251", 1251), (b"x-ansi", 1252), (b"x-sjis", 0), (b"x-gbk", 0), (b"hz-gb-2312", 0),
+    (b"iso-8859-3", 0), (b"iso-8859-4", 0), (b"iso-8859-6", 0), (b"iso-8859-8", 0), (b"iso-8859-8-i", 0), (b"iso-8859-13", 0), (b"johab", 0),
+    (b"euc-kr", 0), (b"ks_c_5601-1987", 0), (b"euc-jp", 0), (b"iso-2022-jp", 0),
+];
+/// The text of a file's bytes: UTF-16 with its mark, else as the declaration says, which is UTF-8 without one. None if it names
+/// an encoding that isn't there.
+/// Partial: what isn't ASCII in the encodings that Mast doesn't convert is lost.
+pub fn text_of_bytes<S: Sys>(s: &S, at: u64, size: u64) -> Option<Wide> {
     let two = if size > 1 { peek16(at) } else { 0 };
-    if two == 0xFEFF { return Wide { at: at + 2, count: (size - 2) / 2 }; }
+    if two == 0xFEFF { return Some(Wide { at: at + 2, count: (size - 2) / 2 }); }
     // Without a mark a `<` in 16 bits tells it.
-    if two == 0x3C && size > 1 { return Wide { at, count: size / 2 }; }
+    if two == 0x3C && size > 1 { return Some(Wide { at, count: size / 2 }); }
     if two == 0xFFFE || two == 0x3C00 {
         let mut b = Buffer::new(s);
         let mut i = if two == 0xFFFE { 2u64 } else { 0 };
         while i + 1 < size { b.unit(peek8(at + i) << 8 | peek8(at + i + 1)); i += 2; }
-        return Wide { at: b.at, count: b.size / 2 };
+        return Some(Wide { at: b.at, count: b.size / 2 });
     }
-    let (at, size) = if size > 2 && two == 0xBBEF && peek8(at + 2) == 0xBF { (at + 3, size - 3) } else { (at, size) };
+    let marked = size > 2 && two == 0xBBEF && peek8(at + 2) == 0xBF;
+    let (at, size) = if marked { (at + 3, size - 3) } else { (at, size) };
     let mut b = Buffer::new(s);
-    // The declaration is ASCII: with ISO 8859-1 or Windows' 1252 each byte is a character.
-    let mut single = false;
+    // The declaration is ASCII. A mark at the start goes before what it says.
+    let mut page = crate::text::UTF8;
     if size > 5 && peek32(at) == 0x6D783F3C {
         let mut end = 0u64;
         while end < size && end < 200 && peek8(at + end) != 62 { b.unit(peek8(at + end)); end += 1; }
@@ -577,18 +594,24 @@ pub fn text_of_bytes<S: Sys>(s: &S, at: u64, size: u64) -> Wide {
         let quote = w.get(from);
         let name = w.from(from + 1);
         let name = name.first(name.find(quote));
-        single = i < w.count && (name.starts(b"iso-8859-1") || name.is(b"windows-1252") || name.is(b"us-ascii"));
+        if i < w.count && !marked {
+            let mut k = 0usize;
+            while k < ENCODINGS.len() && !name.is(ENCODINGS[k].0) { k += 1; }
+            if k == ENCODINGS.len() { return None; }
+            if ENCODINGS[k].1 != 0 { page = ENCODINGS[k].1; }
+        }
         b.size = 0;
     }
+    if page != crate::text::UTF8 { return Some(crate::text::widen(s, page, at, size).0); }
     let mut i = 0u64;
     while i < size {
         let c = peek8(at + i);
-        if c < 0x80 || single { b.unit(c); i += 1; continue; }
+        if c < 0x80 { b.unit(c); i += 1; continue; }
         let (c, n, _) = crate::text::decode(at + i, size - i);
         if c > 0xFFFF { b.unit(0xD800 + ((c - 0x10000) >> 10)); b.unit(0xDC00 + (c & 0x3FF)); } else { b.unit(c); }
         i += n;
     }
-    Wide { at: b.at, count: b.size / 2 }
+    Some(Wide { at: b.at, count: b.size / 2 })
 }
 
 // Writing.

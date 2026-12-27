@@ -175,7 +175,10 @@ fn single<S: Sys>(s: &S, r: &mut Reader) -> Option<u64> {
     let mut signs = 0u64;
     while r.takes(b"-") { signs += 1; }
     if r.old && r.takes(b"$not$") {
+        if r.depth == 64 { return None; }
+        r.depth += 1;
         let inner = single(s, r)?;
+        r.depth -= 1;
         let call = part(s, O_CALL, inner, 0);
         poke(call + TEST, function(crate::own::ascii(s, b"not")));
         return Some(call);

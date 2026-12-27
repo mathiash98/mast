@@ -83,7 +83,10 @@ const R_NUMBER: u64 = 8;
 const R_OBJECT: u64 = 16;
 const R_FLAGS: u64 = 24;
 const R_IID: u64 = 32;
-const R_SIZE: u64 = 48;
+/// How many calls into the object go on, and whether the record was let go meanwhile: the last of them then gives both back.
+const R_USERS: u64 = 48;
+const R_GONE: u64 = 56;
+const R_SIZE: u64 = 64;
 
 const STANDARD_SIZE: u64 = 68;
 
@@ -154,7 +157,13 @@ fn unmarshal_standard<S: Sys>(s: &S, number: u64, iid: u64, to: u64) -> Answer {
     if r == 0 { return Ok(NOT_CONNECTED); }
     let p = peek(r + R_OBJECT);
     let kind = table(peek(r + R_FLAGS));
-    if kind != 0 { return query_at(s, p, iid, to); }
+    if kind != 0 {
+        poke(r + R_USERS, peek(r + R_USERS) + 1);
+        let done = query_at(s, p, iid, to);
+        poke(r + R_USERS, peek(r + R_USERS) - 1);
+        if peek(r + R_USERS) == 0 && peek(r + R_GONE) != 0 { give_back(r); if kind != 2 { release(s, p)?; } }
+        return done;
+    }
     unlink(s, r);
     give_back(r);
     let done = query_at(s, p, iid, to)?;
@@ -166,6 +175,7 @@ fn release_standard<S: Sys>(s: &S, number: u64) -> Answer {
     let r = if number == 0 { 0 } else { find(s, number) };
     if r == 0 { return Ok(S_OK); }
     unlink(s, r);
+    if peek(r + R_USERS) != 0 { poke(r + R_GONE, 1); return Ok(S_OK); }
     let (p, kind) = (peek(r + R_OBJECT), table(peek(r + R_FLAGS)));
     give_back(r);
     if kind != 2 { release(s, p)?; }
@@ -364,7 +374,8 @@ pub fn MastFree_ReleaseMarshalData<S: Sys>(s: &S, _o: u64, stream: u64) -> Answe
 }
 pub fn MastFree_DisconnectObject<S: Sys>(_s: &S, _o: u64, _reserved: u64) -> Answer { Ok(S_OK) }
 
-// The global interface table: entries of the next, the number and the interface.
+// The global interface table: entries of the next, the number and the interface, how many calls into it go on, and whether
+// it was revoked meanwhile.
 
 pub fn global_table<S: Sys>(s: &S) -> u64 { single(s, GLOBAL_TABLE, C_TABLE, 16) }
 pub fn MastGlobals_RegisterInterfaceInGlobal<S: Sys>(s: &S, _o: u64, object: u64, iid: u64, cookie: u64) -> Answer {
@@ -373,7 +384,7 @@ pub fn MastGlobals_RegisterInterfaceInGlobal<S: Sys>(s: &S, _o: u64, object: u64
     let wanted = guid(s, iid)?;
     let p = query(s, object, wanted)?;
     if p == 0 { return Ok(E_NOINTERFACE); }
-    let g = keep(24);
+    let g = keep(40);
     let number = next_number(s);
     poke(g + 8, number);
     poke(g + 16, p);
@@ -388,6 +399,7 @@ pub fn MastGlobals_RevokeInterfaceFromGlobal<S: Sys>(s: &S, _o: u64, cookie: u64
         let g = peek(at);
         if peek(g + 8) == cookie & 0xFFFFFFFF {
             poke(at, peek(g));
+            if peek(g + 24) != 0 { poke(g + 32, 1); return Ok(S_OK); }
             let p = peek(g + 16);
             give_back(g);
             release(s, p)?;
@@ -403,7 +415,13 @@ pub fn MastGlobals_GetInterfaceFromGlobal<S: Sys>(s: &S, _o: u64, cookie: u64, i
     let mut g = peek(record(s) + C_GLOBALS);
     while g != 0 && peek(g + 8) != cookie & 0xFFFFFFFF { g = peek(g); }
     if g == 0 { return Ok(E_INVALIDARG); }
-    query_at(s, peek(g + 16), iid, to)
+    // Another thread may revoke it while the object's code runs.
+    let p = peek(g + 16);
+    poke(g + 24, peek(g + 24) + 1);
+    let done = query_at(s, p, iid, to);
+    poke(g + 24, peek(g + 24) - 1);
+    if peek(g + 24) == 0 && peek(g + 32) != 0 { give_back(g); release(s, p)?; }
+    done
 }
 
 // Agile references: the interface at 16.
@@ -464,6 +482,7 @@ pub fn CoDisconnectObject<S: Sys>(s: &S, object: u64, reserved: u64) -> Answer {
         let p = peek(r + R_OBJECT);
         if p == object || p == itself {
             poke(at, peek(r + R_NEXT));
+            if peek(r + R_USERS) != 0 { poke(r + R_GONE, 1); continue; }
             poke(list + 8 * dropped, if table(peek(r + R_FLAGS)) == 2 { 0 } else { p });
             dropped += 1;
             give_back(r);

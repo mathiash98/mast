@@ -801,23 +801,29 @@ pub fn StringFromIID<S: Sys>(s: &S, guid: u64, to: u64) -> Answer { StringFromCL
 fn digit(c: u64) -> Option<u64> {
     if c >= 48 && c <= 57 { Some(c - 48) } else if c >= 65 && c <= 70 { Some(c - 55) } else if c >= 97 && c <= 102 { Some(c - 87) } else { None }
 }
-/// A GUID's text, with its braces, into 16 bytes.
-fn parse_guid<S: Sys>(s: &S, w: Wide, to: u64) -> Result<bool, Fault> {
-    if w.count != 38 || w.get(0) != 123 || w.get(37) != 125 { return Ok(false); }
+/// The GUID of a text with its braces.
+pub fn guid_of_text<S: Sys>(s: &S, w: Wide) -> Option<(u64, u64)> {
+    if w.count != 38 || w.get(0) != 123 || w.get(37) != 125 { return None; }
     let b = crate::own::scratch(s, 16);
     let mut at = 1u64;
     let mut i = 0u64;
     while i < 16 {
-        if i == 4 || i == 6 || i == 8 || i == 10 { if w.get(at) != 45 { return Ok(false); } at += 1; }
-        let Some(hi) = digit(w.get(at)) else { return Ok(false); };
-        let Some(lo) = digit(w.get(at + 1)) else { return Ok(false); };
+        if i == 4 || i == 6 || i == 8 || i == 10 { if w.get(at) != 45 { return None; } at += 1; }
+        let hi = digit(w.get(at))?;
+        let lo = digit(w.get(at + 1))?;
         let byte = hi * 16 + lo;
         let place = if i < 4 { 3 - i } else if i < 6 { 4 + 5 - i } else if i < 8 { 6 + 7 - i } else { i };
         poke8(b + place, byte);
         at += 2;
         i += 1;
     }
-    s.give(to, b, 16)?;
+    Some((peek(b), peek(b + 8)))
+}
+/// The same, into 16 bytes.
+fn parse_guid<S: Sys>(s: &S, w: Wide, to: u64) -> Result<bool, Fault> {
+    let Some((a, b)) = guid_of_text(s, w) else { return Ok(false); };
+    s.w64(to, a)?;
+    s.w64(to + 8, b)?;
     Ok(true)
 }
 pub fn IIDFromString<S: Sys>(s: &S, text: u64, to: u64) -> Answer {
@@ -832,10 +838,11 @@ pub fn CLSIDFromString<S: Sys>(s: &S, text: u64, to: u64) -> Answer {
     if w.count != 0 && w.get(0) == 123 { return Ok(if parse_guid(s, w, to)? { S_OK } else { CO_E_CLASSSTRING }); }
     CLSIDFromProgID(s, text, to)
 }
-/// The registry's class of a ProgID: `<ProgID>\CLSID`'s text, the user's classes before the machine's.
+/// The class of a ProgID that the thread's activation context names, or the registry's: `<ProgID>\CLSID`'s text, the user's classes before the machine's.
 pub fn CLSIDFromProgID<S: Sys>(s: &S, text: u64, to: u64) -> Answer {
     if text == 0 || to == 0 { return Ok(E_INVALIDARG); }
     let name = s.wide(text)?;
+    if let Some((a, b)) = crate::k_actctx::class_named(s, name) { s.w64(to, a)?; s.w64(to + 8, b)?; return Ok(S_OK); }
     let mut b = Buffer::new(s);
     b.wide(name);
     b.ascii(b"\\CLSID");

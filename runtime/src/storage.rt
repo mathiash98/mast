@@ -242,7 +242,8 @@ fn open_error<S: Sys>(s: &S) -> u64 {
     match crate::rtl::last_error(s) { 2 => STG_E_FILENOTFOUND, 3 => STG_E_PATHNOTFOUND, 5 | 19 => STG_E_ACCESSDENIED, 32 | 33 => STG_E_SHAREVIOLATION, 80 | 183 => STG_E_FILEALREADYEXISTS, 123 => STG_E_INVALIDNAME, 112 => STG_E_MEDIUMFULL, e => of_win32(e) }
 }
 /// FILE_SHARE_READ 1 and FILE_SHARE_WRITE 2 from the mode, whose sharing says what others may not do.
-fn sharing(mode: u64) -> u64 { match mode & 0x70 { 0x20 => 1, 0x30 => 2, 0x40 => 3, _ => 0 } }
+/// None is STGM_SHARE_DENY_NONE, as the documentation says.
+fn sharing(mode: u64) -> u64 { match mode & 0x70 { 0x20 => 1, 0x30 => 2, 0 | 0x40 => 3, _ => 0 } }
 fn mode_right(mode: u64) -> bool { mode & 3 != 3 && mode & 0x70 <= 0x40 && mode & !0x0FF73073 == 0 && (mode & TRANSACTED != 0 || mode & 0x70 != 0) }
 
 fn create_document<S: Sys>(s: &S, path: u64, mode: u64, version: u64, to: u64) -> Answer {

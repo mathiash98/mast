@@ -21,6 +21,8 @@ static void files() {
     IS(g->OpenStream(L"big", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &s), S_OK); IS(s->Read(back.data(), 100001, &n), S_OK); IS(n, 100000); CHECK(!memcmp(back.data(), big.data(), 100000)); s->Release();
     IEnumSTATSTG *e = NULL; int c = 0; IS(g->EnumElements(0, NULL, 0, &e), S_OK); while (e && e->Next(1, &t, NULL) == S_OK) { c++; CoTaskMemFree(t.pwcsName); } IS(c, 3); if (e) e->Release();
     g->Release();
+    // Without a word on sharing nobody is kept out.
+    IStorage *g2 = NULL; IS(StgOpenStorage(L"one.dat", NULL, STGM_READ | STGM_TRANSACTED, NULL, 0, &g), S_OK); IS(StgOpenStorage(L"one.dat", NULL, STGM_READ | STGM_TRANSACTED, NULL, 0, &g2), S_OK); if (g2) g2->Release(); if (g) g->Release();
     HANDLE h = CreateFileW(L"plain.dat", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD w; WriteFile(h, "plain text", 10, &w, NULL); CloseHandle(h);
     IS(StgIsStorageFile(L"plain.dat"), S_FALSE); IS(StgOpenStorage(L"plain.dat", NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &g), STG_E_FILEALREADYEXISTS);
 }

@@ -160,6 +160,12 @@ static void files() {
     // One of 16 bits a character.
     h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); const wchar_t wide[] = L"\ufeff<?xml version=\"1.0\" encoding=\"UTF-16\"?><w>\u20ac</w>"; WriteFile(h, wide, sizeof wide - 2, &n, NULL); CloseHandle(h);
     yes = 0; IS(e->load(name, &yes), S_OK); IS(e->get_text(&t), S_OK); TEXT_IS(t.b, L"\u20ac"); DeleteFileW(path);
+    // Other code pages, and one that nobody knows, which is an error.
+    struct { const char *bytes; const wchar_t *text; } pages[] = { { "<?xml version='1.0' encoding='windows-1251'?><a>\xcc\xe8\xf0</a>", L"\u041c\u0438\u0440" }, { "<?xml version='1.0' encoding='Windows-1252'?><a>\x80</a>", L"\u20ac" },
+        { "<?xml version='1.0' encoding='ISO-8859-2'?><a>\xb1</a>", L"\u0105" }, { "\xef\xbb\xbf<?xml version='1.0' encoding='windows-1251'?><a>\xc3\xa9</a>", L"\u00e9" } };
+    for (auto &c : pages) { h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(h, c.bytes, (DWORD)strlen(c.bytes), &n, NULL); CloseHandle(h); yes = 0; IS(e->load(name, &yes), S_OK); IS(yes, VARIANT_TRUE); IS(e->get_text(&t), S_OK); TEXT_IS(t.b, c.text); }
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(h, "<?xml version='1.0' encoding='nobody-9'?><a/>", 45, &n, NULL); CloseHandle(h);
+    yes = 5; IS(e->load(name, &yes), S_FALSE); IS(yes, VARIANT_FALSE); Ref<IXMLDOMParseError> wrong; IS(e->get_parseError(&wrong), S_OK); long code = 0; if (wrong.p) wrong->get_errorCode(&code); IS(code, 0xC00CE56E); DeleteFileW(path);
 }
 struct Waiter : IDispatch {
     LONG count = 1; int heard = 0;

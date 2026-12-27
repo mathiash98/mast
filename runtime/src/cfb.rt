@@ -132,19 +132,22 @@ pub fn copy_into(from: u64, to: u64) {
 
 // Reading.
 
-/// A file's bytes and its tables.
-struct File { at: u64, size: u64, shift: u32, fat: u64, sectors: u64 }
+/// A file's bytes and its tables, and how many bytes its chains may still take: many streams of a broken file can name the
+/// same sectors, or ones past its end, and would take far more memory than the file has.
+struct File { at: u64, size: u64, shift: u32, fat: u64, sectors: u64, left: u64 }
 /// Where a sector is, or 0 if the file ends before it.
 fn sector(f: &File, n: u64) -> u64 { if n > 0xFFFFFFF0 { return 0; } let o = (n + 1) << f.shift; if o >= f.size { 0 } else { f.at + o } }
 fn next(f: &File, n: u64) -> u64 { if n >= f.sectors { END } else { peek32(f.fat + 4 * n) } }
 /// The bytes of a chain, in new memory: as many as `most`, or for the unlimited all of it. The last sector of a file
 /// may be cut short.
-fn chain(f: &File, start: u64, limit: u64) -> (u64, u64) {
+fn chain(f: &mut File, start: u64, limit: u64) -> (u64, u64) {
     let size = 1u64 << f.shift;
     let (mut n, mut count) = (start, 0u64);
     while n < 0xFFFFFFF0 && count <= f.sectors { count += 1; n = next(f, n); }
     if count > f.sectors { return (0, 0); }
     let whole = least(count << f.shift, limit);
+    if whole > f.left { return (0, 0); }
+    f.left -= whole;
     let to = keep(whole);
     if to == 0 { return (0, 0); }
     let (mut n, mut done) = (start, 0u64);
@@ -164,7 +167,7 @@ pub fn read(at: u64, size: u64) -> Option<(u64, u64)> {
     if !(version == 3 && shift == 9) && !(version == 4 && shift == 12) { return None; }
     if peek16(at + 32) != 6 || peek32(at + 56) != 4096 { return None; }
     let each = 1u64 << shift;
-    let mut f = File { at, size, shift: shift as u32, fat: 0, sectors: 0 };
+    let mut f = File { at, size, shift: shift as u32, fat: 0, sectors: 0, left: 16 * size + 0x1000000 };
     // The FAT: its first 109 sectors are in the header, and more in the DIFAT's.
     let count = peek32(at + 44);
     if count == 0 || count > size >> shift { return None; }
@@ -181,7 +184,7 @@ pub fn read(at: u64, size: u64) -> Option<(u64, u64)> {
         turns += 1;
     }
     f.sectors = i << (shift - 2);
-    let r = tree(&f, version);
+    let r = tree(&mut f, version);
     give_back(f.fat);
     match r { Some(root) => Some((root, version)), None => None }
 }
@@ -193,7 +196,7 @@ fn load_fat(f: &File, i: u64, n: u64) {
 }
 /// What the directory's entries are read with.
 struct Reader { entries: u64, count: u64, seen: u64, mini: u64, mini_size: u64, minifat: u64, mini_count: u64, short: bool }
-fn tree(f: &File, version: u64) -> Option<u64> {
+fn tree(f: &mut File, version: u64) -> Option<u64> {
     let (entries, size) = chain(f, peek32(f.at + 48), 0x7FFFFFFF);
     if entries == 0 { return None; }
     if size < 128 || peek8(entries + 66) != ROOT { give_back(entries); return None; }
@@ -217,7 +220,7 @@ fn facts(e: u64, n: u64) {
     poke(n + N_CHANGED, peek(e + 108));
 }
 /// Reads the entries of one storage, from the top of its tree. An entry that is met twice is a broken file.
-fn children(f: &File, r: &Reader, top: u64, parent: u64, depth: u64) -> bool {
+fn children(f: &mut File, r: &Reader, top: u64, parent: u64, depth: u64) -> bool {
     if top > 0xFFFFFFFA { return true; }
     if depth > 200 { return false; }
     let stack = keep(8 * (r.count + 2));
@@ -243,7 +246,7 @@ fn children(f: &File, r: &Reader, top: u64, parent: u64, depth: u64) -> bool {
     good
 }
 /// A stream's data. What the chain doesn't have stays zero.
-fn stream(f: &File, r: &Reader, e: u64, n: u64) {
+fn stream(f: &mut File, r: &Reader, e: u64, n: u64) {
     let size = if r.short { peek32(e + 120) } else { peek(e + 120) };
     let start = peek32(e + 116);
     if size == 0 { return; }

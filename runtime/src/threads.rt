@@ -266,7 +266,7 @@ pub fn finish<S: Sys>(s: &S, code: u64) -> ! {
 }
 /// Lets go of what a thread has, and tells those that wait for its end.
 fn wind_up<S: Sys>(s: &S, code: u64) {
-    if s.p(EXITING) == 0 { crate::hooks::thread_ended(s); crate::window::thread_ended(s); crate::timers::thread_ended(s); crate::winevents::thread_ended(s); }
+    if s.p(EXITING) == 0 { crate::hooks::thread_ended(s); crate::window::thread_ended(s); crate::timers::thread_ended(s); crate::winevents::thread_ended(s); crate::apartment::thread_ended(s); }
     let me = s.t(THREAD_ID);
     // Mutants that it has are abandoned: the next thread to wait for one gets it, and is told.
     let mut i = 0u64;

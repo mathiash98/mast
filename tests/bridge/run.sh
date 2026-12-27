@@ -13,7 +13,7 @@ mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 
 # The bridges, signed as Mast is: the hardened runtime loads no others.
 # By the certificate's hash, as two may have the same name.
-codesign -d --extract-certificates="$out/certificate" build/mast.framework/Versions/A/Libraries/libmast.dylib 2>/dev/null || true
+codesign -d --extract-certificates="$out/certificate" "${mast%/Helpers/mast}/Libraries/libmast.dylib" 2>/dev/null || true
 signer=$([ -s "$out/certificate0" ] && shasum "$out/certificate0" | cut -c1-40 || true)
 clang -target "${TARGET:-arm64-apple-macos27.0}" -dynamiclib -O2 -Wall -Werror -fvisibility=hidden -Wl,-no_deduplicate "$here/echo.m" \
   -framework Foundation -framework Metal -o "$out/bridges/echo/libecho.dylib"
