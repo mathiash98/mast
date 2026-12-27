@@ -69,8 +69,25 @@ static int child(const char *what, const char *name) {
         h = (HANDLE)(ULONG_PTR)strtoull(what + 9, NULL, 10);
         return read_at(h, 200) && !read_at(h, 100) && GetLastError() == ERROR_LOCK_VIOLATION ? 0 : 1;
     }
+    if (!strcmp(what, "section")) {
+        // The parent's section of a file by its name: opened, and made again.
+        h = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, "files section");
+        char *v = h ? MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+        if (!v || strcmp(v + 100, "parent")) return 901;
+        strcpy(v + 200, "child");
+        SetLastError(0);
+        HANDLE again = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, "files section");
+        if (!again || GetLastError() != ERROR_ALREADY_EXISTS) return 902;
+        char *w = MapViewOfFile(again, FILE_MAP_READ, 0, 0, 0);
+        return w && !strcmp(w + 200, "child") ? 0 : 903;
+    }
+    if (!strcmp(what, "code")) {
+        h = OpenFileMappingA(FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE, FALSE, "files code");
+        return h && MapViewOfFile(h, FILE_MAP_WRITE | FILE_MAP_EXECUTE, 0, 0, 0) ? 0 : GetLastError();
+    }
     h = file(name, GENERIC_READ | GENERIC_WRITE, 7, OPEN_EXISTING);
     if (h == INVALID_HANDLE_VALUE) return 900;
+    if (!strcmp(what, "put")) { DWORD n; SetFilePointer(h, 70000, NULL, FILE_BEGIN); return WriteFile(h, "process", 8, &n, NULL) ? 0 : 1; }
     if (!strcmp(what, "lock")) return lock(h, NOW | ALONE, 100, 10, NULL) ? 0 : GetLastError();
     if (!strcmp(what, "lock-shared")) return lock(h, NOW, 100, 10, NULL) ? 0 : GetLastError();
     if (!strcmp(what, "lock-beside")) return lock(h, NOW | ALONE, 110, 10, NULL) && lock(h, NOW | ALONE, 90, 10, NULL) ? 0 : GetLastError();
@@ -228,6 +245,55 @@ static void locks(const char *name) {
     CloseHandle(ready);
 }
 
+// A view that only reads has the file's pages: it sees what is written later, also by others.
+static void views(const char *name) {
+    HANDLE a = file(name, GENERIC_READ | GENERIC_WRITE, 7, CREATE_ALWAYS), r = file(name, GENERIC_READ, 7, OPEN_EXISTING);
+    SetFilePointer(a, 100000, NULL, FILE_BEGIN);
+    SetEndOfFile(a);
+    HANDLE m = CreateFileMappingA(a, NULL, PAGE_READWRITE, 0, 0, NULL), n = CreateFileMappingA(r, NULL, PAGE_READONLY, 0, 0, NULL);
+    char *w = MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0), *c = MapViewOfFile(m, FILE_MAP_COPY, 0, 0, 0);
+    const char *v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0), *o = MapViewOfFile(n, FILE_MAP_READ, 0, 65536, 0);
+    check(w && c && v && o, "views");
+    if (!w || !c || !v || !o) return;
+    check(!v[10] && !o[4464], "a new file has zeros");
+    strcpy(w + 10, "view");
+    strcpy(w + 70000, "other");
+    check(!strcmp(v + 10, "view") && !strcmp(o + 4464, "other"), "what another view writes");
+    DWORD got, old;
+    SetFilePointer(a, 10, NULL, FILE_BEGIN);
+    WriteFile(a, "file", 5, &got, NULL);
+    check(!strcmp(v + 10, "file") && !strcmp(w + 10, "file"), "what WriteFile writes");
+    check(ask("put", name) == 0 && !strcmp(v + 70000, "process") && !strcmp(o + 4464, "process"), "what another process writes");
+    strcpy(c + 10, "copy");
+    check(!strcmp(v + 10, "file") && !strcmp(c + 10, "copy"), "a copying view keeps its writes");
+    MEMORY_BASIC_INFORMATION i;
+    check(VirtualQuery(o, &i, sizeof i) && i.Protect == PAGE_READONLY && i.Type == MEM_MAPPED && i.RegionSize == 36864, "its pages");
+    check(!VirtualProtect((void *)o, 10, PAGE_READWRITE, &old), "nobody can make it writable");
+    check(!ReadFile(a, (void *)o, 10, &got, NULL) && GetLastError() == ERROR_NOACCESS, "nor read into it");
+    check(UnmapViewOfFile(v) && UnmapViewOfFile(o) && UnmapViewOfFile(w) && UnmapViewOfFile(c), "unmapped");
+    CloseHandle(m);
+    CloseHandle(n);
+
+    // A section of a file has its name in every process.
+    SetLastError(1);
+    m = CreateFileMappingA(a, NULL, PAGE_READWRITE, 0, 0, "files section");
+    check(m && GetLastError() == 0, "a new section with a name");
+    w = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    strcpy(w + 100, "parent");
+    int said = ask("section", name);
+    check(said == 0, "another process finds it");
+    if (said) printf("  it said %d\n", said);
+    check(!strcmp(w + 200, "child"), "and writes to the file");
+    UnmapViewOfFile(w);
+    CloseHandle(m);
+    check(!OpenFileMappingA(FILE_MAP_READ, FALSE, "files section") && GetLastError() == ERROR_FILE_NOT_FOUND, "it goes with its last handle");
+    m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_EXECUTE_READWRITE, 0, 4096, "files code");
+    check(m && ask("code", name) == 0, "a section of memory for code is one in another process too");
+    CloseHandle(m);
+    CloseHandle(a);
+    CloseHandle(r);
+}
+
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "child")) return child(argv[2], argv[3]);
     char folder[MAX_PATH], name[MAX_PATH];
@@ -237,6 +303,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     sharing(name);
     locks(name);
+    views(name);
     check(DeleteFileA(name), "nothing has it any more");
     printf("files of %d-bit processes: %d checks, %d wrong\n", (int)(8 * sizeof(void *)), checks, wrong);
     return wrong != 0;

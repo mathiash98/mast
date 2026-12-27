@@ -96,9 +96,9 @@ impl Vm for Mac {
         self.tell(b.at, b.size);
     }
     fn loaded_images(&self, from: u64) { crate::translations::loaded_later(self, from); }
-    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, shared: bool) -> bool {
-        // MAP_SHARED.
-        host::mmap(at, size, READ_WRITE, if shared { 1 } else { PRIVATE } | FIXED, file, offset) == at
+    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, how: u64) -> bool {
+        // MAP_SHARED. A file that is open for reading only can't be mapped so with PROT_WRITE.
+        host::mmap(at, size, if how == vm::VIEW_READS { 1 } else { READ_WRITE }, if how == vm::VIEW_OWN { PRIVATE } else { 1 } | FIXED, file, offset) == at
     }
     // MS_SYNC.
     fn flush_view(&self, at: u64, size: u64) -> bool {

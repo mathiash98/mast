@@ -174,7 +174,7 @@ One Windows process is one Mac process. The loader puts the program into it.
 | **Memory** | Pages of 4 KB as on Windows. Reserve and commit, guard pages, stacks that grow, write watch, sections, placeholders | ● |
 | **Threads** | Each is a thread of the Mac's, with x86's memory order and two stacks: the program's, and one for Mast's code | ● |
 | **Child processes** | Get their program, environment, handles and start data through a pipe. Other kinds, such as documents and links, go to the Mac | ● |
-| **Between processes** | Named objects, pipes, sections, windows, memory of another process, remote threads, jobs. Named sections of some kinds are missing | ◐ |
+| **Between processes** | Named objects, pipes, sections, windows, memory of another process, remote threads, jobs | ◐ |
 | **Exceptions** | Found by the program's own tables, with exact registers. C++ exceptions of Visual C++ 2005 to 2022 | ● |
 | **Debugging by a program** | [Events, breakpoints, steps, attaching](#programs-that-debug-others), 64-bit and 32-bit. No breakpoints in debug registers | ● |
 
@@ -477,7 +477,7 @@ go while it runs the program's code and while it sleeps.
 | `cmd.exe` and the small programs of Windows | Images of the system layer whose code is in the runtime | `cmd.rt`, `tools.rt`, `filetools.rt`, `regtools.rt` |
 | Sockets | On the Mac's, with overlapped requests on kqueue | `winsock.rt` |
 
-**Not there:** named sections of some kinds, `CancelIo` for pipes, some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
+**Not there:** `CancelIo` for pipes, some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
 
 ### C++ and exceptions
 

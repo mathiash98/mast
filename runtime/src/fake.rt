@@ -170,7 +170,7 @@ impl Vm for Fake {
     fn commit(&self, _at: u64, _size: u64) -> bool { false }
     fn decommit(&self, _at: u64, _size: u64) {}
     fn renew(&self, _at: u64, _size: u64) {}
-    fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _shared: bool) -> bool { false }
+    fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _how: u64) -> bool { false }
     fn flush_view(&self, _at: u64, _size: u64) -> bool { false }
     fn forget_code(&self, _at: u64, _size: u64) {}
     fn guard(&self, _at: u64, _size: u64, _value: u64) {}

@@ -151,7 +151,7 @@ pub trait Vm: Place {
     fn loaded_images(&self, from: u64);
     /// Puts a file's bytes from `offset` at whole pages of a reserved place: written back to the file if `shared`,
     /// and else the process's own copy.
-    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, shared: bool) -> bool;
+    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, how: u64) -> bool;
     /// Writes what changed in pages of a shared file to the file. Other threads run meanwhile.
     fn flush_view(&self, at: u64, size: u64) -> bool;
 }
