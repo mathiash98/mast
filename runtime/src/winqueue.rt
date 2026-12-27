@@ -219,7 +219,10 @@ pub fn MastRtQueue<S: Sys>(s: &S, q: u64) -> Answer {
     if apartment != 0 { crate::apartment::CoInitializeEx(s, 0, 2)?; }
     let m = room(s, 64);
     if m != 0 && settle(s, q)? {
+        // What each round takes of the scratch memory goes back with the next: this call may last as long as the program.
+        let mark = s.t(crate::own::SCRATCH);
         while peek(q + Q_STATE) != ENDED {
+            s.set_t(crate::own::SCRATCH, mark);
             if crate::user::GetMessageW(s, m, 0, 0, 0)? == 0 { continue; }
             crate::user::TranslateMessage(s, m)?;
             crate::user::DispatchMessageW(s, m)?;

@@ -396,7 +396,10 @@ fn network<S: Sys>(s: &S, slot: u64, a: &[u64]) -> Answer {
 /// The start of the thread that waits for the Mac's addresses to change and then tells who listens. It lasts as long as the process.
 pub fn MastRtNetwork<S: Sys>(s: &S, _none: u64) -> Answer {
     crate::apartment::CoInitializeEx(s, 0, 0)?;
+    // What each round takes of the scratch memory goes back with the next: this call may last as long as the program.
+    let mark = s.t(crate::own::SCRATCH);
     loop {
+        s.set_t(crate::own::SCRATCH, mark);
         crate::netwatch::sleep_until(s, crate::netwatch::ADDRESSES)?;
         // Changes come in groups.
         crate::sync::pause(s, 2000000, false)?;

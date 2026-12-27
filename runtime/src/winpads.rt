@@ -191,7 +191,10 @@ fn tell_one<S: Sys>(s: &S, went: bool) -> Result<bool, Fault> {
 /// The start of the thread that looks for controllers, ten times a second, until nobody listens.
 pub fn MastRtPads<S: Sys>(s: &S, _none: u64) -> Answer {
     crate::apartment::CoInitializeEx(s, 0, 0)?;
+    // What each round takes of the scratch memory goes back with the next: this call may last as long as the program.
+    let mark = s.t(crate::own::SCRATCH);
     while peek(facts(s) + R_WATCHERS) != 0 {
+        s.set_t(crate::own::SCRATCH, mark);
         look(s)?;
         while tell_one(s, true)? {}
         while tell_one(s, false)? {}
