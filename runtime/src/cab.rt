@@ -38,7 +38,17 @@ pub const C_SET: u64 = 208;
 pub const C_NUMBER: u64 = 216;
 /// The name of the next cabinet of a set, kept bytes with a zero, or 0.
 pub const C_NEXT: u64 = 224;
-const C_SIZE: u64 = 232;
+/// The name of the one before it, in the same way.
+pub const C_PREVIOUS: u64 = 232;
+/// The next cabinet once it is open, see `join`, and the one whose blocks are read now: this one, or one behind it.
+const C_MORE: u64 = 240;
+const C_FROM: u64 = 248;
+/// The first file that began in the cabinet before, from 1. Its folder is this one's first. Then the open cabinet where that folder
+/// begins, and what is added to a file's place here for that in the whole folder.
+const C_BEGUN: u64 = 256;
+const C_HOME: u64 = 264;
+const C_SHIFT: u64 = 272;
+const C_SIZE: u64 = 280;
 const F_EACH: u64 = 48;
 
 const BLOCK: u64 = 0x8000;
@@ -81,7 +91,7 @@ fn tables<S: Sys>(_s: &S, c: u64, at: u64, size: u64) -> bool {
     let mut i = 36u64;
     let mut folder_extra = 0u64;
     if flags & 4 != 0 { let head = peek16(at + 36); folder_extra = peek8(at + 38); poke(c + C_DATA_EXTRA, peek8(at + 39)); i = 40 + head; }
-    if flags & 1 != 0 { i = text_end(at, i, size); i = text_end(at, i, size); }
+    if flags & 1 != 0 { poke(c + C_PREVIOUS, at + i); i = text_end(at, i, size); i = text_end(at, i, size); }
     if flags & 2 != 0 { poke(c + C_NEXT, at + i); i = text_end(at, i, size); i = text_end(at, i, size); }
     if i + (8 + folder_extra) * folders > size { return false; }
     for f in [C_LIST, C_FOLDER_LIST].iter() { if peek(c + *f) != 0 { give_back(peek(c + *f)); } }
@@ -107,6 +117,7 @@ fn tables<S: Sys>(_s: &S, c: u64, at: u64, size: u64) -> bool {
         poke(e + 24, peek16(at + i + 10) | peek16(at + i + 12) << 16);
         poke(e + 32, peek16(at + i + 14));
         poke(e + 40, at + i + 16);
+        if peek(e + 16) == 0xFFFD || peek(e + 16) == 0xFFFF { if peek(c + C_BEGUN) == 0 { poke(c + C_BEGUN, k + 1); } }
         i = end;
     }
     poke(c + C_FILES, files);
@@ -146,6 +157,33 @@ pub fn folder(c: u64, i: u64) -> u64 { let f = peek(entry(c, i) + 16); if f == 0
 /// How a folder is packed.
 pub fn kind(c: u64, f: u64) -> u64 { if f < peek(c + C_FOLDERS) { peek(peek(c + C_FOLDER_LIST) + 24 * f + 16) } else { 0 } }
 pub fn goes_on(c: u64, i: u64) -> bool { let f = peek(entry(c, i) + 16); f == 0xFFFE || f == 0xFFFF }
+/// Whether a file began in the cabinet before.
+pub fn begun_before(c: u64, i: u64) -> bool { let f = peek(entry(c, i) + 16); f == 0xFFFD || f == 0xFFFF }
+/// Whether a file is in a folder that began in a cabinet before, which isn't open yet: only from its start can it be unpacked.
+pub fn needs_before(c: u64, i: u64) -> bool { peek(c + C_BEGUN) != 0 && peek(c + C_HOME) == 0 && folder(c, i) == 0 }
+/// Whether the first folder began in a cabinet before.
+pub fn begins_before(c: u64) -> bool { peek(c + C_BEGUN) != 0 }
+/// Whether that is also the last one, which goes on in the next cabinet.
+pub fn goes_through(c: u64) -> bool { peek(c + C_BEGUN) != 0 && peek(c + C_FOLDERS) == 1 }
+/// Joins two open cabinets of a set, of which the second goes on with the last folder of the first. From then on `part` finds
+/// everything in it. The caller keeps them open for as long as it reads. False if the two don't fit.
+pub fn join(c: u64, next: u64) -> bool {
+    let j = peek(next + C_BEGUN);
+    if j == 0 { return false; }
+    let (home, shift) = if goes_through(c) { (peek(c + C_HOME), peek(c + C_SHIFT)) } else { (c, 0) };
+    if home == 0 { return false; }
+    let name = raw_name(next, j - 1);
+    let n = crate::own::size_of_text(name);
+    for k in 0..peek(c + C_FILES) {
+        if !goes_on(c, k) || crate::own::size_of_text(raw_name(c, k)) != n || !crate::own::same(raw_name(c, k), name, n) { continue; }
+        poke(c + C_MORE, next);
+        poke(next + C_HOME, home);
+        // The same file's place in both says how the places of the second count, from the folder's start or its own.
+        poke(next + C_SHIFT, peek(entry(c, k) + 8) + shift - peek(entry(next, j - 1) + 8));
+        return true;
+    }
+    false
+}
 
 fn end_folder<S: Sys>(s: &S, c: u64) {
     if peek(c + C_STATE) != 0 {
@@ -158,6 +196,7 @@ fn begin_folder<S: Sys>(s: &S, c: u64, f: u64) -> bool {
     end_folder(s, c);
     let e = peek(c + C_FOLDER_LIST) + 24 * f;
     let kind = peek(e + 16);
+    poke(c + C_FROM, c);
     poke(c + C_AT, peek(e));
     poke(c + C_BLOCKS, peek(e + 8));
     poke(c + C_KIND, kind);
@@ -169,26 +208,48 @@ fn begin_folder<S: Sys>(s: &S, c: u64, f: u64) -> bool {
     poke(c + C_NOW, f + 1);
     true
 }
-/// The next block of the folder. It is at C_BLOCK, C_GOT bytes.
+/// The next block of the folder. It is at C_BLOCK, C_GOT bytes. One that a cabinet's end cuts has no bytes unpacked there; the
+/// rest of its packed ones, with their number, is the first block of the folder in the next cabinet.
 fn next_block<S: Sys>(s: &S, c: u64) -> bool {
-    let (reader, input, extra) = (c + C_READER, peek(c + C_INPUT), peek(c + C_DATA_EXTRA));
-    if peek(c + C_BLOCKS) == 0 { return false; }
-    source::reader_go(reader, peek(c + C_AT));
-    let head = 8 + extra;
-    if source::read(s, reader, input, head) != head { return false; }
-    let (sum, packed, plain) = (peek32(input), peek16(input + 4), peek16(input + 6));
-    if packed > 0xC000 || plain > BLOCK || source::read(s, reader, input + 0x200, packed) != packed { return false; }
-    // The sum is of the data, then of the two sizes and what the maker of the cabinet reserved.
-    if sum != 0 && add_up(input + 4, 4 + extra, add_up(input + 0x200, packed, 0)) != sum { return false; }
-    poke(c + C_AT, peek(c + C_AT) + head + packed);
-    poke(c + C_BLOCKS, peek(c + C_BLOCKS) - 1);
-    let state = peek(c + C_STATE);
-    let at = if peek(c + C_KIND) & 15 != 0 { s.folder_block(state, input + 0x200, packed, plain) } else { if packed != plain { return false; } copy(state, input + 0x200, packed); state };
-    if at == 0 { return false; }
-    poke(c + C_BLOCK, at);
-    poke(c + C_OUT, peek(c + C_OUT) + plain);
-    poke(c + C_GOT, plain);
-    true
+    let input = peek(c + C_INPUT);
+    let mut had = 0u64;
+    loop {
+        let from = peek(c + C_FROM);
+        if peek(c + C_BLOCKS) == 0 {
+            let next = peek(from + C_MORE);
+            // Only a cabinet's last folder goes on, as the first of the next one.
+            let last = if from == c { peek(c + C_NOW) } else { 1 };
+            if next == 0 || last != peek(from + C_FOLDERS) || peek(next + C_FOLDERS) == 0 { return false; }
+            poke(c + C_FROM, next);
+            poke(c + C_AT, peek(peek(next + C_FOLDER_LIST)));
+            poke(c + C_BLOCKS, peek(peek(next + C_FOLDER_LIST) + 8));
+            continue;
+        }
+        let (reader, extra) = (from + C_READER, peek(from + C_DATA_EXTRA));
+        source::reader_go(reader, peek(c + C_AT));
+        let head = 8 + extra;
+        if source::read(s, reader, input, head) != head { return false; }
+        let (sum, packed, plain) = (peek32(input), peek16(input + 4), peek16(input + 6));
+        let to = input + 0x200 + had;
+        if had + packed > 0xC000 || plain > BLOCK || source::read(s, reader, to, packed) != packed { return false; }
+        // The sum is of the data, then of the two sizes and what the maker of the cabinet reserved.
+        if sum != 0 && add_up(input + 4, 4 + extra, add_up(to, packed, 0)) != sum { return false; }
+        poke(c + C_AT, peek(c + C_AT) + head + packed);
+        poke(c + C_BLOCKS, peek(c + C_BLOCKS) - 1);
+        let packed = had + packed;
+        if plain == 0 && packed != 0 {
+            if peek(c + C_BLOCKS) != 0 || had != 0 { return false; }
+            had = packed;
+            continue;
+        }
+        let state = peek(c + C_STATE);
+        let at = if peek(c + C_KIND) & 15 != 0 { s.folder_block(state, input + 0x200, packed, plain) } else { if packed != plain { return false; } copy(state, input + 0x200, packed); state };
+        if at == 0 { return false; }
+        poke(c + C_BLOCK, at);
+        poke(c + C_OUT, peek(c + C_OUT) + plain);
+        poke(c + C_GOT, plain);
+        return true;
+    }
 }
 fn add_up(at: u64, size: u64, start: u64) -> u64 {
     let mut sum = start;
@@ -201,7 +262,14 @@ fn add_up(at: u64, size: u64, start: u64) -> u64 {
 /// The next part of a file from `done` on: where it is and how much, or nothing if the cabinet is bad.
 pub fn part<S: Sys>(s: &S, c: u64, i: u64, done: u64) -> Option<(u64, u64)> {
     let e = entry(c, i);
-    let (left, place, f) = (peek(e) - done, peek(e + 8) + done, folder(c, i));
+    let (left, mut place, mut f) = (peek(e) - done, peek(e + 8) + done, folder(c, i));
+    let mut c = c;
+    if f == 0 && peek(c + C_BEGUN) != 0 {
+        if peek(c + C_HOME) == 0 { return None; }
+        place += peek(c + C_SHIFT);
+        c = peek(c + C_HOME);
+        f = peek(c + C_FOLDERS) - 1;
+    }
     if left == 0 { return Some((0, 0)); }
     if f >= peek(c + C_FOLDERS) { return None; }
     if (peek(c + C_NOW) != f + 1 || place < peek(c + C_OUT) - peek(c + C_GOT)) && !begin_folder(s, c, f) { return None; }
@@ -220,9 +288,10 @@ pub fn extract<S: Sys>(s: &S, c: u64, i: u64, to: u64) -> bool {
     true
 }
 
-/// The name of the next cabinet of the set.
-pub fn next_name<S: Sys>(s: &S, c: u64) -> Wide {
-    let at = peek(c + C_NEXT);
+/// The name of the next cabinet of the set, and of the one before.
+pub fn next_name<S: Sys>(s: &S, c: u64) -> Wide { name_at(s, peek(c + C_NEXT)) }
+pub fn previous_name<S: Sys>(s: &S, c: u64) -> Wide { name_at(s, peek(c + C_PREVIOUS)) }
+fn name_at<S: Sys>(s: &S, at: u64) -> Wide {
     if at == 0 { let b = Buffer::new(s); return Wide { at: b.at, count: 0 }; }
     text::widen(s, text::ANSI, at, crate::own::size_of_text(at)).0
 }

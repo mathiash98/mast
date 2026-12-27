@@ -13,7 +13,8 @@
 
 static unsigned sum, count;
 static char wrote[64];
-static int stop;
+static int stop, asked;
+static char folder[MAX_PATH];
 
 static void *__cdecl take(ULONG n) { return malloc(n); }
 static void __cdecl give(void *p) { free(p); }
@@ -42,7 +43,7 @@ static INT_PTR __cdecl told(FDINOTIFICATIONTYPE kind, PFDINOTIFICATION n) {
   case fdintCOPY_FILE:
     printf("  %s: %ld bytes, date %04x time %04x attributes %x folder %u\n", n->psz1, n->cb, n->date, n->time, n->attribs, n->iFolder);
     if (stop) return -1;
-    if (!strcmp(n->psz1, "long")) return 0;
+    if (!strcmp(n->psz1, "long") && !*folder) return 0;
     snprintf(wrote, sizeof wrote, "C:\\%s.out", n->psz1);
     sum = count = 0;
     return _open(wrote, _O_BINARY | _O_CREAT | _O_WRONLY | _O_TRUNC, 0600);
@@ -50,6 +51,12 @@ static INT_PTR __cdecl told(FDINOTIFICATIONTYPE kind, PFDINOTIFICATION n) {
     printf("  %s is done: %u bytes, %08x\n", n->psz1, count, sum);
     _close((int)n->hf);
     return 1;
+  case fdintPARTIAL_FILE: printf("  %s began in '%s' on '%s'\n", n->psz1, n->psz2, n->psz3); return 0;
+  case fdintNEXT_CABINET:
+    // At first the folder is a wrong one, so that it is asked again with an error.
+    printf("  goes on in '%s', number %u, error %d\n", n->psz1, n->iCabinet, n->fdie);
+    if (!asked++) strcpy(n->psz3, "C:\\nowhere\\"); else strcpy(n->psz3, folder);
+    return 0;
   default: printf("  something else: %d\n", kind); return 0;
   }
 }
@@ -98,6 +105,13 @@ int main(void) {
   printf("stopped: %d, error %d %d\n", ok, e.erfOper, e.fError);
   ok = FDICopy(h, "nothing.cab", path, 0, told, 0, "mine");
   printf("no file: %d, error %d %d\n", ok, e.erfOper, e.fError);
+  // A file in three cabinets, and the last of them by itself.
+  stop = 0;
+  strcpy(folder, path);
+  ok = FDICopy(h, "d1.cab", path, 0, told, 0, "mine");
+  printf("a set: %d, error %d %d\n", ok, e.erfOper, e.fError);
+  ok = FDICopy(h, "d3.cab", path, 0, told, 0, "mine");
+  printf("its last: %d, error %d %d\n", ok, e.erfOper, e.fError);
   printf("destroyed: %d\n", FDIDestroy(h));
 
   DWORD session = 99, reasons = 99;

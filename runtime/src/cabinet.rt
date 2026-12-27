@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! cabinet.dll: the functions FDI, by which programs take files out of cabinets with files and memory of their own, see
-//! `cab`. A cabinet is read as a whole first. Partial: a file that begins in one cabinet and ends in the next one is an
-//! error, there is no decryption, and FCI, which makes cabinets, isn't there.
+//! `cab`. A cabinet is read as a whole first. Partial: there is no decryption, and FCI, which makes cabinets,
+//! isn't there.
 //!
 //! The ordinals 20, 22 and 23 are those that Microsoft's own setups import, the others are from the import library.
 
@@ -32,6 +32,7 @@ const CORRUPT: u64 = 4;
 const NO_MEMORY: u64 = 5;
 const BAD_KIND: u64 = 6;
 const TARGET: u64 = 8;
+const WRONG_CABINET: u64 = 10;
 const ABORTED: u64 = 11;
 /// What is read and written at once.
 const PIECE: u64 = 0x8000;
@@ -127,6 +128,20 @@ fn guest_bytes<S: Sys>(s: &S, at: u64) -> Answer {
 /// FDICopy: tells the program each file of a cabinet, and writes those that it opens a file for.
 pub fn FDICopy<S: Sys>(s: &S, h: u64, name: u64, folder: u64, _flags: u64, notify: u64, _decrypt: u64, user: u64) -> Answer {
     if h == 0 || s.r64(h)? != MARK { return Ok(0); }
+    let (c, at) = match open_cabinet(s, h, name, folder)? { Ok(r) => r, Err(e) => return failed(s, h, e) };
+    // The other cabinets of its set that were opened for it: the next one in the list, the cabinet and its bytes.
+    let others = keep(8);
+    let code = files(s, h, c, others, folder, notify, user)?;
+    let mut o = peek(others);
+    while o != 0 { let next = peek(o); cab::close(s, peek(o + 8)); give_back(peek(o + 16)); give_back(o); o = next; }
+    give_back(others);
+    cab::close(s, c);
+    give_back(at);
+    failed(s, h, code)?;
+    Ok(if code == 0 { 1 } else { 0 })
+}
+/// Opens a cabinet by the program's functions: the cabinet and its bytes, or what is wrong.
+fn open_cabinet<S: Sys>(s: &S, h: u64, name: u64, folder: u64) -> Result<Result<(u64, u64), u64>, Fault> {
     // The name is behind the folder as it is.
     let (a, b) = (s.length(folder, 1)?, s.length(name, 1)?);
     let path = guest_alloc(s, a + b + 1);
@@ -136,34 +151,36 @@ pub fn FDICopy<S: Sys>(s: &S, h: u64, name: u64, folder: u64, _flags: u64, notif
     // _O_RDONLY and _O_BINARY, and the mode that is for new files.
     let file = s.call(function(s, h, OPEN)?, &[path, 0x8000, 0x180])?;
     guest_free(s, path);
-    if is_none(s, file) { return failed(s, h, NO_CABINET); }
+    if is_none(s, file) { return Ok(Err(NO_CABINET)); }
     let got = whole(s, h, file)?;
     s.call(function(s, h, CLOSE)?, &[file])?;
-    let Some((at, size)) = got else { return failed(s, h, NOT_A_CABINET); };
+    let Some((at, size)) = got else { return Ok(Err(NOT_A_CABINET)); };
     let reader = scratch(s, source::READER);
     source::memory_reader(reader, at, size);
     let c = cab::open(s, reader);
-    let code = if c == 0 { NOT_A_CABINET } else { files(s, h, c, folder, notify, user)? };
-    if c != 0 { cab::close(s, c); }
-    give_back(at);
-    failed(s, h, code)?;
-    Ok(if code == 0 { 1 } else { 0 })
+    if c == 0 { give_back(at); return Ok(Err(NOT_A_CABINET)); }
+    Ok(Ok((c, at)))
 }
-fn files<S: Sys>(s: &S, h: u64, c: u64, folder: u64, notify: u64, user: u64) -> Answer {
+fn files<S: Sys>(s: &S, h: u64, c: u64, others: u64, folder: u64, notify: u64, user: u64) -> Answer {
     let n = Notice { at: guest_alloc(s, 64), function: notify };
     let through = guest_alloc(s, PIECE);
     s.wp(s.part(n.at, 32, 16), user)?;
-    let next = guest_bytes(s, peek(c + cab::C_NEXT))?;
-    let disk = guest_bytes(s, if peek(c + cab::C_NEXT) == 0 { 0 } else { peek(c + cab::C_NEXT) + size_of_text(peek(c + cab::C_NEXT)) + 1 })?;
     let set = [peek(c + cab::C_SET), peek(c + cab::C_NUMBER)];
-    // fdintCABINET_INFO.
-    n.texts(s, [next, disk, folder])?;
-    n.numbers(s, [0, 0, 0, set[0], set[1], 0])?;
-    let mut code = if is_none(s, n.send(s, 0, 0)?) { ABORTED } else { 0 };
+    let mut code = tell_cabinet(s, &n, c, folder)?;
     let mut i = 0u64;
     while i < peek(c + cab::C_FILES) && code == 0 {
         let name = guest_bytes(s, cab::raw_name(c, i))?;
         let t = cab::time(c, i);
+        if cab::begun_before(c, i) {
+            // fdintPARTIAL_FILE: the program gets it with the cabinet where it begins, which this names with its disk.
+            let p = peek(c + cab::C_PREVIOUS);
+            let (from, disk) = (guest_bytes(s, p)?, guest_bytes(s, if p == 0 { 0 } else { p + size_of_text(p) + 1 })?);
+            n.texts(s, [name, from, disk])?;
+            if is_none(s, n.send(s, 1, 0)?) { code = ABORTED; }
+            for g in [name, from, disk].iter() { guest_free(s, *g); }
+            i += 1;
+            continue;
+        }
         n.texts(s, [name, 0, 0])?;
         n.file(s, 0)?;
         n.numbers(s, [t & 0xFFFF, t >> 16 & 0xFFFF, cab::attributes(c, i), set[0], set[1], cab::folder(c, i)])?;
@@ -172,7 +189,9 @@ fn files<S: Sys>(s: &S, h: u64, c: u64, folder: u64, notify: u64, user: u64) -> 
         let to = if s.narrow() { to & 0xFFFFFFFF } else { to };
         if is_none(s, to) { code = ABORTED; }
         else if to != 0 {
-            code = one(s, h, c, i, to, through)?;
+            if cab::needs_before(c, i) { code = behind(s, h, c, others, folder)?; }
+            if code == 0 && cab::goes_on(c, i) { code = split(s, h, &n, c, others, i, folder)?; }
+            if code == 0 { code = one(s, h, c, i, to, through)?; }
             if code == 0 {
                 // fdintCLOSE_FILE_INFO: the program closes it. FALSE stops, and there is no program to run after it.
                 n.texts(s, [name, 0, 0])?;
@@ -184,11 +203,101 @@ fn files<S: Sys>(s: &S, h: u64, c: u64, folder: u64, notify: u64, user: u64) -> 
         guest_free(s, name);
         i += 1;
     }
-    for g in [n.at, through, next, disk].iter() { guest_free(s, *g); }
+    for g in [n.at, through].iter() { guest_free(s, *g); }
     Ok(code)
 }
+/// A file that goes on in the next cabinets: fdintNEXT_CABINET says which one is needed, again and with what is wrong until the
+/// program has the right one there, for which it may give another folder; then fdintCABINET_INFO tells of that one.
+fn split<S: Sys>(s: &S, h: u64, n: &Notice, c: u64, others: u64, i: u64, folder: u64) -> Answer {
+    let place = guest_alloc(s, 256);
+    let a = least(s.length(folder, 1)?, 255);
+    if a != 0 { copy(s.span(place, a, WRITE)?, s.span(folder, a, READ)?, a); }
+    s.w8(place + a, 0)?;
+    let (mut last, mut at, mut count, mut wrong, mut tries, mut code) = (c, i, 0u64, 0u64, 0u64, 0u64);
+    while code == 0 && cab::goes_on(last, at) {
+        let p = peek(last + cab::C_NEXT);
+        if p == 0 || count == 0xFFFF { code = CORRUPT; break; }
+        if tries == 1000 { code = wrong; break; }
+        let (name, disk) = (guest_bytes(s, p)?, guest_bytes(s, p + size_of_text(p) + 1)?);
+        n.texts(s, [name, disk, place])?;
+        n.file(s, 0)?;
+        n.numbers(s, [0, 0, 0, peek(c + cab::C_SET), peek(last + cab::C_NUMBER) + 1, 0])?;
+        s.w32(s.part(n.at, 60, 36), wrong)?;
+        tries += 1;
+        if is_none(s, n.send(s, 4, 0)?) { code = ABORTED; }
+        else {
+            match open_cabinet(s, h, name, place)? {
+                Ok((next, bytes)) => {
+                    // It is among the first there, by the same name.
+                    let mut k = 0u64;
+                    while k < peek(next + cab::C_FILES) && !same_bytes(cab::raw_name(next, k), cab::raw_name(c, i)) { k += 1; }
+                    if peek(next + cab::C_SET) != peek(c + cab::C_SET) || peek(next + cab::C_NUMBER) != peek(last + cab::C_NUMBER) + 1 || k == peek(next + cab::C_FILES) || !cab::begun_before(next, k) {
+                        cab::close(s, next);
+                        give_back(bytes);
+                        wrong = WRONG_CABINET;
+                    } else {
+                        own(others, next, bytes);
+                        count += 1;
+                        if !cab::join(last, next) { code = CORRUPT; break; }
+                        last = next;
+                        at = k;
+                        wrong = 0;
+                        tries = 0;
+                        s.w32(s.part(n.at, 60, 36), 0)?;
+                        code = tell_cabinet(s, n, next, place)?;
+                    }
+                }
+                Err(e) => { wrong = e; }
+            }
+        }
+        guest_free(s, name);
+        guest_free(s, disk);
+    }
+    guest_free(s, place);
+    Ok(code)
+}
+fn own(others: u64, c: u64, bytes: u64) { let o = keep(24); poke(o, peek(others)); poke(o + 8, c); poke(o + 16, bytes); poke(others, o); }
+/// The cabinets before one, as far as the one where its first folder begins: a file behind one that is split comes out only with
+/// what is before it. The program isn't asked for them, as they are where this one is.
+fn behind<S: Sys>(s: &S, h: u64, c: u64, others: u64, folder: u64) -> Answer {
+    let (mut first, mut steps) = (c, 0u64);
+    // They are joined from the first one on: this list has them that way round, as `own` puts each before the last.
+    let list = keep(8);
+    let mut code = 0u64;
+    while (first == c || cab::goes_through(first)) && code == 0 {
+        let p = peek(first + cab::C_PREVIOUS);
+        if p == 0 || steps == 0xFFFF { code = CORRUPT; break; }
+        let name = guest_bytes(s, p)?;
+        match open_cabinet(s, h, name, folder)? {
+            Ok((before, bytes)) => { own(list, before, bytes); first = before; if peek(before + cab::C_SET) != peek(c + cab::C_SET) { code = WRONG_CABINET; } }
+            Err(e) => { code = e; }
+        }
+        guest_free(s, name);
+        steps += 1;
+    }
+    let mut o = peek(list);
+    while o != 0 {
+        let next = peek(o);
+        if code == 0 && !cab::join(peek(o + 8), if next != 0 { peek(next + 8) } else { c }) { code = CORRUPT; }
+        poke(o, peek(others));
+        poke(others, o);
+        o = next;
+    }
+    give_back(list);
+    Ok(code)
+}
+/// fdintCABINET_INFO: 0, or that the program wants no more.
+fn tell_cabinet<S: Sys>(s: &S, n: &Notice, c: u64, folder: u64) -> Answer {
+    let p = peek(c + cab::C_NEXT);
+    let (next, disk) = (guest_bytes(s, p)?, guest_bytes(s, if p == 0 { 0 } else { p + size_of_text(p) + 1 })?);
+    n.texts(s, [next, disk, folder])?;
+    n.numbers(s, [0, 0, 0, peek(c + cab::C_SET), peek(c + cab::C_NUMBER), 0])?;
+    let r = n.send(s, 0, 0)?;
+    for g in [next, disk].iter() { guest_free(s, *g); }
+    Ok(if is_none(s, r) { ABORTED } else { 0 })
+}
+fn same_bytes(a: u64, b: u64) -> bool { let n = size_of_text(a); n == size_of_text(b) && crate::own::same(a, b, n) }
 fn one<S: Sys>(s: &S, h: u64, c: u64, i: u64, to: u64, through: u64) -> Answer {
-    if cab::goes_on(c, i) { return Ok(NO_CABINET); }
     let kind = cab::kind(c, cab::folder(c, i)) & 15;
     if kind != 0 && kind != 1 && kind != 3 { return Ok(BAD_KIND); }
     let mut done = 0u64;
