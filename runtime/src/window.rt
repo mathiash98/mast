@@ -1077,7 +1077,11 @@ pub const SM_ABANDONED: u64 = 72;
 pub const SM_HOST: u64 = 80;
 pub const SM_TOKEN: u64 = 88;
 pub const SM_MORE: u64 = 96;
-pub const SM_SIZE: u64 = 104;
+/// How it was sent, as InSendMessageEx says it: ISMEX_SEND 1 or ISMEX_NOTIFY 2, for which nobody waits.
+pub const SM_KIND: u64 = 104;
+/// A copy of its text in the program's heap, or 0.
+const SM_COPY: u64 = 112;
+pub const SM_SIZE: u64 = 120;
 
 /// A window's record isn't needed any more by a call or a message. That of a destroyed one goes with the last.
 fn less_busy(w: u64) {
@@ -1092,6 +1096,7 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
     poke(m + SM_W, wp);
     poke(m + SM_L, lp);
     poke(m + SM_UNICODE, if unicode { 1 } else { 0 });
+    poke(m + SM_KIND, 1);
     let e = crate::object::new(crate::object::EVENT);
     poke(e + crate::object::LIMIT, 1);
     poke(e + crate::object::COUNT, 1);
@@ -1104,8 +1109,9 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
     let limited = time & 0xFFFFFFFF != 0xFFFFFFFF;
     let until = s.ticks() + 10000 * (time & 0xFFFFFFFF);
     let mut late = false;
+    let mut fault = Ok(());
     while peek(m + SM_DONE) == 0 {
-        serve_sent(s, own)?;
+        if let Err(f) = serve_sent(s, own) { if peek(m + SM_DONE) == 0 { poke(m + SM_ABANDONED, 1); } fault = Err(f); break; }
         if peek(m + SM_DONE) != 0 { break; }
         let oe = peek(own + crate::user::Q_EVENT);
         if peek(own + crate::user::Q_SENT) == 0 { poke(oe + crate::object::SIGNAL, 0); }
@@ -1114,14 +1120,40 @@ fn send_across<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
         let now = s.ticks();
         if limited && now >= until { poke(m + SM_ABANDONED, 1); late = true; break; }
         let units = if limited && until - now < 50000000 { until - now } else { 50000000 };
-        let r = crate::sync::wait(s, list, 2, false, units, false)?;
+        let r = match crate::sync::wait(s, list, 2, false, units, false) { Ok(r) => r, Err(f) => { if peek(m + SM_DONE) == 0 { poke(m + SM_ABANDONED, 1); } fault = Err(f); break; } };
         // A window whose thread is gone answers 0.
         if r == 0x102 && (peek(w + W_FLAGS) & F_DESTROYED != 0 || !crate::user::thread_alive(s, peek(w + W_THREAD))) { poke(m + SM_ABANDONED, 1); break; }
     }
     give_back(list);
     let r = peek(m + SM_RESULT);
     if peek(m + SM_ABANDONED) == 0 { give_back(m); }
+    // One that was abandoned doesn't touch the event any more, see `serve_sent`.
+    crate::object::release(s, e);
+    fault?;
     Ok(if late { None } else { Some(r) })
+}
+/// Sends to a window of another thread without waiting for it. The text of WM_WININICHANGE is copied, as the caller may give
+/// its own back at once.
+fn send_away<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Result<(), Fault> {
+    let mut copied = 0u64;
+    if message & 0xFFFFFFFF == 0x1A && lp != 0 {
+        let size = if unicode { 2 * s.length(lp, 2)? + 2 } else { s.length(lp, 1)? + 1 };
+        let from = s.span(lp, size, READ)?;
+        copied = crate::heap::allocate(s, s.p(HEAP), size, true);
+        if copied == 0 { return Ok(()); }
+        copy(copied, from, size);
+    }
+    let m = keep(SM_SIZE);
+    poke(m + SM_WINDOW, w);
+    poke(m + SM_MESSAGE, message);
+    poke(m + SM_W, wp);
+    poke(m + SM_L, if copied != 0 { copied } else { lp });
+    poke(m + SM_UNICODE, if unicode { 1 } else { 0 });
+    poke(m + SM_KIND, 2);
+    poke(m + SM_COPY, copied);
+    poke(m + SM_ABANDONED, 1);
+    put_sent(s, m);
+    Ok(())
 }
 /// Has a window's thread describe what is in the window, see `voice`: 1 once it did.
 pub fn send_voice<S: Sys>(s: &S, w: u64, v: u64, time: u64) -> Answer { Ok(send_across(s, w, crate::voice::VOICE_MESSAGE, v, 0, true, time)?.unwrap_or(0)) }
@@ -1180,27 +1212,52 @@ pub fn serve_sent<S: Sys>(s: &S, q: u64) -> Result<(), Fault> {
         if m == 0 { return Ok(()); }
         poke(q + crate::user::Q_SENT, peek(m + SM_NEXT));
         let w = peek(m + SM_WINDOW);
-        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); less_busy(w); r?; continue; }
+        let before = peek(q + crate::user::Q_SERVING);
+        poke(q + crate::user::Q_SERVING, m);
+        if peek(m + SM_HOST) != 0 { let r = crate::foreign::serve(s, m); poke(q + crate::user::Q_SERVING, before); less_busy(w); r?; continue; }
         let voice = peek(m + SM_MESSAGE) == crate::voice::VOICE_MESSAGE;
-        let r = if voice { crate::voice::serve(s, m, w); 1 } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { 0 } else {
-            hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)?
+        let r = if voice { crate::voice::serve(s, m, w); Ok(1) } else if peek(w + W_FLAGS) & F_DESTROYED != 0 { Ok(0) } else {
+            hooked(s, w, peek(m + SM_MESSAGE), peek(m + SM_W), peek(m + SM_L), peek(m + SM_UNICODE) != 0, false)
         };
+        let answered = replied(q, m);
+        poke(q + crate::user::Q_SERVING, before);
         less_busy(w);
-        if peek(m + SM_ABANDONED) != 0 { give_back(m); continue; }
-        poke(m + SM_RESULT, r);
-        poke(m + SM_DONE, 1);
-        let e = peek(m + SM_EVENT);
-        poke(e + crate::object::SIGNAL, 1);
-        crate::sync::signal(s, e);
+        // After ReplyMessage the record is the sender's, which may be done with it.
+        if !answered { answer(s, m, match r { Ok(v) => v, Err(_) => 0 }); }
+        r?;
     }
+}
+/// Whether ReplyMessage has answered the message that a thread is in.
+pub fn replied(q: u64, m: u64) -> bool { peek(q + crate::user::Q_SERVING) != m }
+/// Gives a sent message its answer, and lets the sender go on. Nobody waits for one that was abandoned.
+fn answer<S: Sys>(s: &S, m: u64, r: u64) {
+    if peek(m + SM_ABANDONED) != 0 {
+        if peek(m + SM_COPY) != 0 { let _ = crate::heap::free(s, s.p(HEAP), peek(m + SM_COPY)); }
+        give_back(m);
+        return;
+    }
+    poke(m + SM_RESULT, r);
+    poke(m + SM_DONE, 1);
+    let e = peek(m + SM_EVENT);
+    poke(e + crate::object::SIGNAL, 1);
+    crate::sync::signal(s, e);
+}
+/// The top-level windows of the session by their handles, in memory of its own that ends with a 0. Programs are called for each, and
+/// those destroy windows: a record from before the call may be gone.
+pub fn all_handles<S: Sys>(s: &S) -> u64 {
+    let list = crate::foreign::below(s, desktop(s));
+    let mut i = 0u64;
+    while peek(list + 8 * i) != 0 { poke(list + 8 * i, handle(peek(list + 8 * i))); i += 1; }
+    list
 }
 
 fn send_message<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
     if h & 0xFFFFFFFF == HWND_BROADCAST {
-        let list = crate::foreign::below(s, desktop(s));
-        let mut i = 0u64;
-        while peek(list + 8 * i) != 0 { let _ = send_as(s, peek(list + 8 * i), message, wp, lp, unicode)?; i += 1; }
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(0));
+        while peek(list + 8 * i) != 0 && r.is_ok() { let w = any(s, peek(list + 8 * i)); if w != 0 { r = send_as(s, w, message, wp, lp, unicode); } i += 1; }
         give_back(list);
+        r?;
         return Ok(1);
     }
     let w = any(s, h);
@@ -1218,10 +1275,11 @@ fn send_timed<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bo
         send_across(s, w, message, wp, lp, unicode, time)
     };
     if h & 0xFFFFFFFF == HWND_BROADCAST {
-        let list = crate::foreign::below(s, desktop(s));
-        let mut i = 0u64;
-        while peek(list + 8 * i) != 0 { let _ = one(peek(list + 8 * i))?; i += 1; }
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(None));
+        while peek(list + 8 * i) != 0 && r.is_ok() { let w = any(s, peek(list + 8 * i)); if w != 0 { r = one(w); } i += 1; }
         give_back(list);
+        r?;
         s.wantp(result, 1)?;
         return Ok(1);
     }
@@ -1242,18 +1300,53 @@ pub fn SendMessageTimeoutA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64
     if crate::foreign::is(w) { return crate::foreign::send_for(s, w, message, wp, lp, false, flags, time, result); }
     send_timed(s, h, message, wp, lp, false, time, result)
 }
-/// SendNotifyMessage: as SendMessage on the window's thread; to another thread it is posted, without waiting.
-pub fn SendNotifyMessageW<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
-    let w = if h & 0xFFFFFFFF == HWND_BROADCAST { 0 } else { any(s, h) };
-    if crate::foreign::is(w) { return crate::foreign::notify(s, w, message, wp, lp, true); }
-    if w != 0 && peek(w + W_THREAD) != s.thread() { return PostMessageW(s, h, message, wp, lp); }
-    let _ = send_message(s, h, message, wp, lp, true)?;
+/// SendNotifyMessage: as SendMessage on the window's thread; to another thread the message is sent, and nobody waits for it.
+fn send_notify<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
+    if h & 0xFFFFFFFF == HWND_BROADCAST {
+        let list = all_handles(s);
+        let (mut i, mut r) = (0u64, Ok(1));
+        while peek(list + 8 * i) != 0 && r.is_ok() {
+            let w = any(s, peek(list + 8 * i));
+            i += 1;
+            if w == 0 { continue; }
+            // Text for another process goes by a message that is waited for, but not long: that process may look for none.
+            r = if crate::foreign::is(w) && message & 0xFFFFFFFF == 0x1A && lp != 0 { match crate::foreign::send_in(s, w, message, wp, lp, unicode, 100, false) { Ok(_) => Ok(1), Err(e) => Err(e) } }
+                else { notify_one(s, w, message, wp, lp, unicode) };
+        }
+        give_back(list);
+        r?;
+        return Ok(1);
+    }
+    let w = any(s, h);
+    if w == 0 { return crate::k_base::fail(s, 1400); }
+    notify_one(s, w, message, wp, lp, unicode)
+}
+fn notify_one<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: bool) -> Answer {
+    if crate::foreign::is(w) { return crate::foreign::notify(s, w, message, wp, lp, unicode); }
+    let t = peek(w + W_THREAD);
+    if t != 0 && t != s.thread() && peek(w + W_FLAGS) & (F_DESTROYED | F_MUTE) == 0 { send_away(s, w, message, wp, lp, unicode)?; } else { let _ = send_as(s, w, message, wp, lp, unicode)?; }
     Ok(1)
 }
-pub fn SendNotifyMessageA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { SendNotifyMessageW(s, h, message, wp, lp) }
-pub fn InSendMessage<S: Sys>(_s: &S) -> Answer { Ok(0) }
-pub fn InSendMessageEx<S: Sys>(_s: &S, _reserved: u64) -> Answer { Ok(0) }
-pub fn ReplyMessage<S: Sys>(_s: &S, _result: u64) -> Answer { Ok(0) }
+pub fn SendNotifyMessageW<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { send_notify(s, h, message, wp, lp, true) }
+pub fn SendNotifyMessageA<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer { send_notify(s, h, message, wp, lp, false) }
+/// InSendMessage: whether the thread is in a message that another one sent.
+pub fn InSendMessage<S: Sys>(s: &S) -> Answer { Ok(if InSendMessageEx(s, 0)? != 0 { 1 } else { 0 }) }
+/// InSendMessageEx: how it was sent, and ISMEX_REPLIED 8 once ReplyMessage has answered it.
+pub fn InSendMessageEx<S: Sys>(s: &S, _reserved: u64) -> Answer {
+    let m = peek(queue_of(s.thread()) + crate::user::Q_SERVING);
+    Ok(if m < 16 { m } else { peek(m + SM_KIND) })
+}
+/// ReplyMessage: the sender of the message that the thread is in goes on with this answer, while the procedure does more.
+pub fn ReplyMessage<S: Sys>(s: &S, result: u64) -> Answer {
+    let q = queue_of(s.thread());
+    let m = peek(q + crate::user::Q_SERVING);
+    if m < 16 { return Ok(if m != 0 { 1 } else { 0 }); }
+    // One that nobody waits for stays as it is until the procedure is done.
+    if peek(m + SM_ABANDONED) != 0 || peek(m + SM_KIND) != 1 { return Ok(1); }
+    poke(q + crate::user::Q_SERVING, 1 | 8);
+    if peek(m + SM_HOST) != 0 { crate::foreign::replied(s, m, result); } else { answer(s, m, result); }
+    Ok(1)
+}
 
 pub fn post<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64) {
     if crate::foreign::is(w) { let _ = crate::foreign::post(s, w, message, wp, lp); return; }

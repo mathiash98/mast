@@ -572,6 +572,7 @@ fn entry<S: Sys>(s: &S, e: u64) {
             poke(m + window::SM_HOST, from);
             poke(m + window::SM_TOKEN, token);
             poke(m + window::SM_MORE, more);
+            poke(m + window::SM_KIND, if token != 0 { 1 } else { 2 });
             window::put_sent(s, m);
         }
         POST => window::post(s, w, message, wp, arrived(s, lp)),
@@ -1051,11 +1052,14 @@ pub fn send_in<S: Sys>(s: &S, w: u64, message: u64, wp: u64, lp: u64, unicode: b
 pub fn serve<S: Sys>(s: &S, m: u64) -> Result<(), Fault> {
     let (host, token) = (peek(m + window::SM_HOST), peek(m + window::SM_TOKEN));
     let r = served(s, m, host, token);
+    let answered = window::replied(queue_of(s.thread()), m);
     give_back(m);
-    reply(s, host, token, match r { Ok(v) => v, Err(_) => 0 });
+    if !answered { reply(s, host, token, match r { Ok(v) => v, Err(_) => 0 }); }
     r?;
     Ok(())
 }
+/// ReplyMessage's answer to one.
+pub fn replied<S: Sys>(s: &S, m: u64, r: u64) { reply(s, peek(m + window::SM_HOST), peek(m + window::SM_TOKEN), r); }
 fn served<S: Sys>(s: &S, m: u64, host: u64, token: u64) -> Answer {
     let w = peek(m + window::SM_WINDOW);
     let (message, wp, lp, more) = (peek(m + window::SM_MESSAGE), peek(m + window::SM_W), peek(m + window::SM_L), peek(m + window::SM_MORE));

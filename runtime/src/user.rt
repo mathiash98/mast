@@ -38,7 +38,9 @@ pub const Q_EVENT: u64 = 16;
 pub const Q_QUIT: u64 = 24;
 pub const Q_CODE: u64 = 32;
 pub const Q_SENT: u64 = 40;
-const Q_SIZE: u64 = 48;
+/// The sent message that the thread is in, or a number below 16 once ReplyMessage answered it, see `window::serve_sent`.
+pub const Q_SERVING: u64 = 48;
+const Q_SIZE: u64 = 56;
 // A message: the next, then MSG's fields.
 const M_NEXT: u64 = 0;
 const M_MSG: u64 = 8;
