@@ -114,6 +114,36 @@ pub fn facts<S: Sys>(s: &S) -> Facts {
     let count = s.net(NET_FACTS, at, F_MOST, domain, 256, 0, 0).unwrap_or(0);
     Facts { at, count, domain }
 }
+/// The interfaces as Windows lists adapters: the one that leads out of the network first, then others that do, those with an address, those
+/// without, tunnels, and the loopback one last. Unless `all`, without the Mac's own that no program means: for AirDrop and what its chips
+/// talk to each other by, and bridges and tunnels that nobody uses, which have no address but a link's.
+fn in_order<S: Sys>(s: &S, i: &Interfaces, known: &Facts, all: bool) -> Interfaces {
+    let (at, each) = (scratch(s, I_SIZE * i.count + 8), scratch(s, 8 * 64));
+    let (mut count, mut rank) = (0u64, 0u64);
+    while rank < 6 {
+        let mut k = 0u64;
+        while k < i.count {
+            let r = i.at + I_SIZE * k;
+            k += 1;
+            let (index, n) = (peek(r + I_INDEX), addresses_of(i, r, AF_UNSPEC, each));
+            let (mut j, mut real) = (0u64, false);
+            while j < n { if !link_local(peek(peek(each + 8 * j) + 24)) { real = true; } j += 1; }
+            let its = if peek(r + I_TYPE) == IF_TYPE_LOOPBACK { 5 } else if is_first(known, index) { 0 } else if fact(known, index, F_WAY_OUT, AF_UNSPEC) != 0 { 1 }
+                else if peek(r + I_TYPE) == IF_TYPE_TUNNEL { 4 } else if real { 2 } else { 3 };
+            if its != rank { continue; }
+            if !all && !real && rank > 1 && [&b"awdl"[..], b"llw", b"anpi", b"ap", b"gif", b"stf", b"bridge", b"utun"].iter().any(|own| starts(peek(r + I_NAME), own)) { continue; }
+            copy(at + I_SIZE * count, r, I_SIZE);
+            count += 1;
+        }
+        rank += 1;
+    }
+    Interfaces { at, count, list: i.list }
+}
+fn starts(name: u64, with: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < with.len() { if peek8(name + i as u64) != with[i] as u64 { return false; } i += 1; }
+    true
+}
 /// The first fact of a kind from the `i`th on that an interface has, or any with 0, with an address that `family` (Windows') takes:
 /// its place in the list, or their count.
 pub fn next_fact(n: &Facts, from: u64, index: u64, kind: u64, family: u64) -> u64 {
@@ -320,6 +350,8 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
     let skip_friendly = flags & 0x20 != 0;
     let (names, gateways) = (flags & 8 == 0, flags & 0x80 != 0);
     let known = facts(s);
+    // GAA_FLAG_INCLUDE_ALL_INTERFACES 0x100
+    let i = &in_order(s, i, &known, flags & 0x100 != 0);
     let domain = { let (w, _) = text::widen(s, text::UTF8, known.domain, c_length(known.domain)); w };
     // An entry of the lists of servers and of gateways, with its address.
     let entry = if word == 4 { 56u64 } else { 64 };
@@ -497,6 +529,7 @@ fn adapters_info<S: Sys>(s: &S, i: &Interfaces, to: u64, size_at: u64) -> Answer
     let (whole, string) = if word == 4 { (640u64, 40u64) } else { (704, 48) };
     let each = scratch(s, 8 * 64);
     let known = facts(s);
+    let i = &in_order(s, i, &known, false);
     let mut listed = 0u64;
     let mut extra = 0u64;
     let mut k = 0u64;

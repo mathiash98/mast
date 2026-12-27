@@ -930,6 +930,12 @@ static void adapters(void) {
         memset(room, 0x77, size + 16);
         CHECK(GetAdaptersAddresses(f, flags, NULL, (IP_ADAPTER_ADDRESSES *)room, &size) == 0);
         for (int i = 0; i < 16; i++) CHECK(room[size + i] == 0x77);
+        // The one that leads out comes first, and AirDrop's isn't there.
+        if (k && f == AF_INET && !has("none", gateway_wanted)) {
+            IP_ADAPTER_GATEWAY_ADDRESS *g = ((IP_ADAPTER_ADDRESSES *)room)->FirstGatewayAddress;
+            CHECK(g && has(text_of(g->Address.lpSockaddr), gateway_wanted));
+        }
+        for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)room; a; a = a->Next) CHECK(wcsncmp(a->FriendlyName, L"awdl", 4) && (a->Next == NULL) == (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK));
         for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)room; a; a = a->Next) {
             CHECK(a->DnsSuffix != NULL);
             if (!k) CHECK(!a->FirstDnsServerAddress && !a->FirstGatewayAddress);
