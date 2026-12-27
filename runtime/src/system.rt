@@ -403,35 +403,37 @@ pub fn AddDllDirectory<S: Sys>(s: &S, folder: u64) -> Answer {
 pub fn RemoveDllDirectory<S: Sys>(s: &S, cookie: u64) -> Answer {
     let mut link = 0u64;
     let mut e = s.p(DLL_FOLDERS);
-    while e != 0 && e != cookie { link = e; e = peek(e); }
+    // A 32-bit program got the lower half of it.
+    let seen = if s.narrow() { 0xFFFFFFFF } else { u64::MAX };
+    while e != 0 && e & seen != cookie { link = e; e = peek(e); }
     if e == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
     if link == 0 { s.set_p(DLL_FOLDERS, peek(e)); } else { poke(link, peek(e)); }
     give_back(peek(e + 8));
     give_back(e);
     Ok(1)
 }
-/// SetDefaultDllDirectories: which folders LoadLibrary looks in. Mast keeps the flags; it looks in its own DLL set
-/// and the program's folder whatever they say.
+/// SetDefaultDllDirectories: which folders a load looks in that says nothing of it itself, from now on, see `module::Look`.
 pub fn SetDefaultDllDirectories<S: Sys>(s: &S, flags: u64) -> Answer {
     if flags & 0x1F00 == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
-    s.set_p(DLL_SEARCH, flags & 0xFFFFFFFF);
+    s.set_p(DLL_SEARCH, flags & crate::module::ANY_SEARCH);
     Ok(1)
 }
-/// SetDllDirectory: one more folder, looked in after the program's; NULL forgets it.
+/// SetDllDirectory: one more folder, looked in after the program's, and the current one no more. An empty name does the latter alone, and
+/// NULL undoes both.
 pub fn SetDllDirectoryW<S: Sys>(s: &S, folder: u64) -> Answer {
-    let w = if folder == 0 { Wide { at: 0, count: 0 } } else { s.wide(folder)? };
+    let w = if folder == 0 { None } else { Some(s.wide(folder)?) };
     set_dll_directory(s, w)
 }
 pub fn SetDllDirectoryA<S: Sys>(s: &S, folder: u64) -> Answer {
-    let w = if folder == 0 { Wide { at: 0, count: 0 } } else { crate::k_base::narrow_in(s, folder)? };
+    let w = if folder == 0 { None } else { Some(crate::k_base::narrow_in(s, folder)?) };
     set_dll_directory(s, w)
 }
-fn set_dll_directory<S: Sys>(s: &S, w: Wide) -> Answer {
+fn set_dll_directory<S: Sys>(s: &S, w: Option<Wide>) -> Answer {
     if s.p(DLL_FOLDER) != 0 { give_back(s.p(DLL_FOLDER)); }
     s.set_p(DLL_FOLDER, 0);
     s.set_p(DLL_FOLDER + 8, 0);
-    if w.count != 0 {
-        let kept = crate::own::keep_wide(crate::path::full(s, w));
+    if let Some(w) = w {
+        let kept = crate::own::keep_wide(if w.count == 0 { w } else { crate::path::full(s, w) });
         s.set_p(DLL_FOLDER, kept.at);
         s.set_p(DLL_FOLDER + 8, kept.count);
     }
@@ -441,14 +443,14 @@ pub fn GetDllDirectoryW<S: Sys>(s: &S, room: u64, to: u64) -> Answer {
     let w = Wide { at: s.p(DLL_FOLDER), count: s.p(DLL_FOLDER + 8) };
     put_wide(s, to, room & 0xFFFFFFFF, w)
 }
-/// The folders that the program added, for `module::search`: the one SetDllDirectory gave, then AddDllDirectory's.
-pub fn folders<S: Sys>(s: &S, i: u64) -> Option<Wide> {
+/// The folders that the program added, for `module::folders`: the one SetDllDirectory gave, then with `all` AddDllDirectory's.
+pub fn folders<S: Sys>(s: &S, i: u64, all: bool) -> Option<Wide> {
     let mut k = 0u64;
-    if s.p(DLL_FOLDER) != 0 {
+    if s.p(DLL_FOLDER + 8) != 0 {
         if i == 0 { return Some(Wide { at: s.p(DLL_FOLDER), count: s.p(DLL_FOLDER + 8) }); }
         k = 1;
     }
-    let mut e = s.p(DLL_FOLDERS);
+    let mut e = if all { s.p(DLL_FOLDERS) } else { 0 };
     while e != 0 {
         if k == i { return Some(Wide { at: peek(e + 8), count: peek(e + 16) }); }
         k += 1;

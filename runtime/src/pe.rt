@@ -146,6 +146,10 @@ const PLACE_OF: u64 = 8;
 const FACTS: u64 = 16;
 pub const FACT_COUNT: u64 = 6;
 const LAST_PAGE: u64 = 4096;
+/// After the facts: whether the first process made the image's hash, see `Sys::hash_image`, and the hash. It is of the bytes in this very
+/// file, before they were moved, so what is kept under it fits them.
+const HASHED: u64 = FACTS + 8 * FACT_COUNT;
+const HASH_SIZE: u64 = 32;
 /// "MASTIMG1", and what a file says that will never be whole.
 const WHOLE: u64 = 0x31474D49_5453414D;
 const GIVEN_UP: u64 = 1;
@@ -213,8 +217,10 @@ pub fn shared_place<S: Sys>(s: &S, fd: u64, whole: u64, facts: u64) -> Option<u6
     Some(peek(c + PLACE_OF))
 }
 /// Writes the image at `base`, which is whole and moved, to its file, and makes the file's pages the image's.
-fn give_image<S: Sys>(s: &S, fd: u64, h: &Headers, facts: u64, base: u64) {
+fn give_image<S: Sys>(s: &S, fd: u64, h: &Headers, facts: u64, base: u64, hash: u64) {
     let size = round_up(h.size, 4096);
+    // Before the file is said to be whole.
+    if hash != 0 && peek(hash) != 0 { let _ = s.write(fd, hash, 8 + HASH_SIZE, Some(size + HASHED)); }
     if give(s, fd, size, facts, base, base) { s.map_file(base, size, fd, 0, vm::VIEW_OWN); }
 }
 /// Writes the `size` bytes at `from` to such a file, and that it is whole. If it can't, that nobody is to wait for it.
@@ -240,8 +246,9 @@ pub fn ending<S: Sys>(s: &S) {
     while i != 0 { s.unshare(i + I_NAME, peek(i + I_FILE)); i = peek(i + I_NEXT); }
 }
 
-/// Puts an image into the guest's memory: where, and whether that is where it wanted to be.
-pub fn map<S: Sys>(s: &S, file: u64) -> Result<(u64, Headers), u64> {
+/// Puts an image into the guest's memory: where, and whether that is where it wanted to be. `hash` is 0, or room for a word that says
+/// whether the image's hash is there, and for the hash.
+pub fn map<S: Sys>(s: &S, file: u64, hash: u64) -> Result<(u64, Headers), u64> {
     let (h, b) = read_headers(s, file)?;
     let stat = s.stat_open(file).map_err(from_host)?;
     let whole = stat.size;
@@ -253,24 +260,24 @@ pub fn map<S: Sys>(s: &S, file: u64) -> Result<(u64, Headers), u64> {
         poke(facts + 24, stat.written);
         poke(facts + 32, stat.changed);
         poke(facts + 40, h.size);
-        let r = map_shared(s, file, &h, b, whole, facts);
+        let r = map_shared(s, file, &h, b, whole, facts, hash);
         give_back(facts);
         if let Some(r) = r { return r; }
     }
     let Some(base) = vm::image(s, h.base, h.size, h.library) else { return Err(NO_MEMORY); };
-    match fill_image(s, file, &h, b, whole, base) {
+    match fill_from(s, file, &h, b, whole, base, Shared::No, hash) {
         Ok(()) => Ok((base, h)),
         Err(e) => { vm::drop_image(s, base); Err(e) }
     }
 }
 /// The same with the session's file of the image. None if this process has to have pages of its own.
-fn map_shared<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, facts: u64) -> Option<Result<(u64, Headers), u64>> {
+fn map_shared<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, facts: u64, hash: u64) -> Option<Result<(u64, Headers), u64>> {
     let (fd, there) = shared_file(s, round_up(h.size, 4096), facts)?;
     let wanted = if there { shared_place(s, fd, round_up(h.size, 4096), facts)? } else { h.base };
     let base = vm::image(s, wanted, h.size, h.library)?;
     if there && base != wanted { vm::drop_image(s, base); return None; }
     let from = if there { Shared::Has(fd) } else { Shared::Gets(fd, facts) };
-    Some(match fill_from(s, file, h, b, whole, base, from) {
+    Some(match fill_from(s, file, h, b, whole, base, from, hash) {
         Ok(()) => Ok((base, *h)),
         Err(e) => {
             if !there { give_up(s, fd, round_up(h.size, 4096)); }
@@ -284,8 +291,8 @@ fn map_shared<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, facts: 
 #[derive(Clone, Copy)]
 enum Shared { No, Has(u64), Gets(u64, u64) }
 
-pub fn fill_image<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u64) -> Result<(), u64> { fill_from(s, file, h, b, whole, base, Shared::No) }
-fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u64, shared: Shared) -> Result<(), u64> {
+pub fn fill_image<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u64) -> Result<(), u64> { fill_from(s, file, h, b, whole, base, Shared::No, 0) }
+fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u64, shared: Shared, hash: u64) -> Result<(), u64> {
     let has = match shared { Shared::Has(_) => true, _ => false };
     // An image with sections smaller than a page is one block with all rights, at the places of the file.
     let flat = h.alignment < 4096;
@@ -313,6 +320,7 @@ fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u6
         }
         i += 1;
     }
+    if hash != 0 && !has && s.hash_image(base, round_up(h.size, 4096), hash + 8) { poke(hash, 1); }
     if base != h.base && !has {
         relocate(s, base, h)?;
         // Its header says where it is now, as Windows has it.
@@ -320,8 +328,11 @@ fn fill_from<S: Sys>(s: &S, file: u64, h: &Headers, b: u64, whole: u64, base: u6
     }
     match shared {
         Shared::No => {}
-        Shared::Has(fd) => if !s.map_file(base, round_up(h.size, 4096), fd, 0, vm::VIEW_OWN) { return Err(NO_MEMORY); },
-        Shared::Gets(fd, facts) => give_image(s, fd, h, facts, base),
+        Shared::Has(fd) => {
+            if !s.map_file(base, round_up(h.size, 4096), fd, 0, vm::VIEW_OWN) { return Err(NO_MEMORY); }
+            if hash != 0 && s.read(fd, hash, 8 + HASH_SIZE, Some(round_up(h.size, 4096) + HASHED)) != Ok(8 + HASH_SIZE) { poke(hash, 0); }
+        }
+        Shared::Gets(fd, facts) => give_image(s, fd, h, facts, base, hash),
     }
     // The rights come last, since the relocations may be in pages that the program can't write.
     if !flat && !vm::image_pages(s, base, h.headers, 0x02) { return Err(NO_MEMORY); }
@@ -459,6 +470,23 @@ pub fn unrelocate<S: Sys>(s: &S, image: Image, preferred: u64, offset: u64, size
                 i += 2;
             }
         }
+        at += length;
+    }
+    true
+}
+
+/// Whether what is translated of the image can move with it: `unrelocate` says which can't, and its table isn't broken.
+pub fn movable<S: Sys>(s: &S, image: Image) -> bool {
+    let (start, total) = image.directory(s, RELOCATIONS);
+    if s.narrow() || start == 0 || total == 0 { return true; }
+    let mut at = start;
+    while at < start + total {
+        let Ok(b) = image.at(s, at, 8) else { return false; };
+        let length = peek32(b + 4);
+        if length < 8 || length & 1 != 0 || length > start + total - at || image.at(s, at, length).is_err() { return false; }
+        // An address of 32 bits anywhere is rare enough in 64-bit images to not ask whether it is in code.
+        let mut i = 8u64;
+        while i < length { if peek16(b + i) >> 12 == 3 { return false; } i += 2; }
         at += length;
     }
     true

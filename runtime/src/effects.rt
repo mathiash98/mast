@@ -149,6 +149,9 @@ pub trait Vm: Place {
     /// LoadLibrary brought images, from module number `from` on: their translations from the cache, and a
     /// translator in the background for those that have none.
     fn loaded_images(&self, from: u64);
+    /// Puts the hash that its translations are kept under at `to`, 32 bytes, for an image that lies at `base` as its file has it: not moved
+    /// yet, and with nothing written to it. False if none are kept.
+    fn hash_image(&self, base: u64, size: u64, to: u64) -> bool;
     /// Puts a file's bytes from `offset` at whole pages of a reserved place: written back to the file if `shared`,
     /// and else the process's own copy.
     fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, how: u64) -> bool;

@@ -183,6 +183,7 @@ impl Vm for Fake {
     fn always_calm(&self) -> bool { false }
     fn collect_code(&self, _waited: u64, _last: u64) {}
     fn loaded_images(&self, _from: u64) {}
+    fn hash_image(&self, _base: u64, _size: u64, _to: u64) -> bool { false }
 }
 
 impl Fs for Fake {

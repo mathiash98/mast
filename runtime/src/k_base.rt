@@ -703,9 +703,12 @@ pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
 }
 pub fn load_library<S: Sys>(s: &S, name: Wide, flags: u64) -> Answer {
     if name.count == 0 { return fail(s, ERROR_BAD_PARAMETER); }
-    let name = if flags & 0x1F00 == 0x800 { module::of_system(s, name) } else { name };
+    // LOAD_WITH_ALTERED_SEARCH_PATH goes with none of the flags that say where to look, and LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR wants a whole path.
+    if flags & module::ANY_SEARCH != 0 && (flags & 8 != 0 || (flags & 0x100 != 0 && !module::is_whole(name))) { return fail(s, ERROR_BAD_PARAMETER); }
+    let look = module::look(s, name, flags);
+    let name = if look.only_system() { module::of_system(s, name) } else { name };
     // DONT_RESOLVE_DLL_REFERENCES 1, LOAD_LIBRARY_AS_DATAFILE 2, _AS_IMAGE_RESOURCE 0x20 and _AS_DATAFILE_EXCLUSIVE 0x40.
-    match if flags & 0x63 != 0 { module::load_data(s, name) } else { crate::loader_lock::load(s, name)? } {
+    match if flags & 0x63 != 0 { module::load_data(s, name, look) } else { crate::loader_lock::load(s, name, look)? } {
         Ok(m) => Ok(peek(m + module::BASE)),
         Err(e) => {
             // With MAST_TRACE set, the DLL that couldn't be loaded is told, as GetProcAddress tells a name.

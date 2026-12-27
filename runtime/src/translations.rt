@@ -176,17 +176,14 @@ fn wanted(s: &Mac) -> bool {
 /// The modules that are the program's own, not Mast's.
 fn own_module(m: u64) -> bool { peek(m + module::STATE) & module::SYSTEM == 0 }
 
-/// The key of an image: a text of at most NAME_ROOM bytes, and its length. None if it isn't readable. It is the
-/// same wherever the image was mapped: its executable sections are taken as they would be at its preferred base,
-/// and the translations move with the image when they load, see `x86_load`.
-fn key(s: &Mac, m: u64) -> Option<(u64, u64)> {
-    let (base, size) = (peek(m + module::BASE), peek(m + module::SIZE));
-    let Ok(h) = pe::headers(base, size, size) else { return None; };
-    if h.headers > size || h.section_table + 40 * h.sections > size { return None; }
+/// The hash of an image: of its headers and its executable sections as they are at its preferred base, so that it is the same wherever the
+/// image was mapped. The translations move with the image when they load, see `x86_load`. False if it isn't readable.
+fn hash(s: &Mac, base: u64, size: u64, preferred: u64, to: u64) -> bool {
+    let Ok(h) = pe::headers(base, size, size) else { return false; };
+    if h.headers > size || h.section_table + 40 * h.sections > size { return false; }
     // A hash of each part, and then of those.
     let mut hashes = Buffer::new(s);
     hashes.reserve(32);
-    let preferred = peek(m + module::PREFERRED);
     if base == preferred { host::CC_SHA256(base, h.headers, hashes.at); }
     else {
         let mut file = Buffer::new(s);
@@ -210,14 +207,27 @@ fn key(s: &Mac, m: u64) -> Option<(u64, u64)> {
                 let good = pe::unrelocate(s, pe::Image { base, size }, preferred, at, n, copy_at);
                 if good { host::CC_SHA256(copy_at, n, hashes.at + hashes.size); }
                 host::munmap(copy_at, n);
-                if !good { return None; }
+                if !good { return false; }
             }
             hashes.size += 32;
         }
         i += 1;
     }
+    host::CC_SHA256(hashes.at, hashes.size, to);
+    true
+}
+/// The same of one that lies at `base` as its file has it, wherever that is, see `pe::map`: a moved image would have to be moved back in a
+/// copy, which takes as long again as the hash.
+pub fn hash_image(s: &Mac, base: u64, size: u64, to: u64) -> bool {
+    if s.arm() || !wanted(s) || !pe::movable(s, pe::Image { base, size }) { return false; }
+    hash(s, base, size, base, to)
+}
+
+/// The key of an image: a text of at most NAME_ROOM bytes, and its length. None if it isn't readable.
+fn key(s: &Mac, m: u64) -> Option<(u64, u64)> {
     let digest = scratch(s, 32);
-    host::CC_SHA256(hashes.at, hashes.size, digest);
+    if peek(m + module::HASH) != 0 { copy(digest, m + module::HASH + 8, 32); }
+    else if !hash(s, peek(m + module::BASE), peek(m + module::SIZE), peek(m + module::PREFERRED), digest) { return None; }
     let mut b = Buffer::new(s);
     for k in 0..32u64 { b.hex(peek8(digest + k), 2, false); }
     b.text(b"-v");
@@ -421,6 +431,10 @@ fn say(s: &Mac, m: u64, base: u64, what: u64, what_size: u64, key: u64, length: 
 /// started for the others, which it loads as this process did, see MAST_TRANSLATE_ALSO.
 pub fn loaded_later(s: &Mac, from: u64) {
     if !wanted(s) || s.p(GIVEN_ARGUMENTS) == 0 { return; }
+    // Most that programs load as they run are Mast's own, and nothing has to be asked for those.
+    let mut own = from;
+    while own < s.p(MODULE_COUNT) && !own_module(module::nth(s, own)) { own += 1; }
+    if own == s.p(MODULE_COUNT) { return; }
     let Some(fd) = folder(s) else { return; };
     let secret = secret(s);
     let mut also = Buffer::new(s);

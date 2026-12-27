@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // The tables of functions that a program gives for code it made: a large one, in order and not, and unwind information that never
-// ends, which only the thread that asks may suffer from.
+// ends, which only the thread that asks may suffer from. And a function that gives the entries when they are asked for.
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum { COUNT = 20000 };
 static int failures;
@@ -27,6 +28,58 @@ static DWORD WINAPI unwind(void *at) {
     return 8;
 }
 
+static RUNTIME_FUNCTION given;
+static ULONG64 region;
+static int asked, wrong;
+static RUNTIME_FUNCTION *CALLBACK gives(DWORD64 pc, void *context) {
+    asked++;
+    if (context != &given || pc < region || pc >= region + 0x1000) wrong++;
+    return pc - region < 0x100 ? &given : NULL;
+}
+static RUNTIME_FUNCTION *CALLBACK fails(DWORD64 pc, void *context) { asked++; (void)pc; (void)context; RaiseException(0xE0000001, 0, 0, NULL); return NULL; }
+static LONG CALLBACK first(EXCEPTION_POINTERS *e) { return e->ExceptionRecord->ExceptionCode == 0xE0000001 ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH; }
+static int handled;
+static EXCEPTION_DISPOSITION catches(EXCEPTION_RECORD *r, void *frame, CONTEXT *c, void *d) {
+    (void)frame; (void)c; (void)d;
+    if (r->ExceptionFlags & 6 || r->ExceptionCode != 0xE0000002) return ExceptionContinueSearch;
+    handled++;
+    return ExceptionContinueExecution;
+}
+static void raises(void) { RaiseException(0xE0000002, 0, 0, NULL); }
+// Code that the program made calls something that raises, and has a handler, which only the function's entry tells of.
+static void by_callback(void) {
+    unsigned char *code = VirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    ULONG64 base = 1, id = (ULONG64)code | 3;
+    region = (ULONG64)code;
+    // sub rsp, 40; mov rax, raises; call rax; nop, or it returned into the function's end, which has no handler; add rsp, 40; ret. The handler is reached by a jump at 0x80, as its address has 32 bits.
+    unsigned char body[] = { 0x48, 0x83, 0xEC, 40, 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD0, 0x90, 0x48, 0x83, 0xC4, 40, 0xC3 };
+    void *to = raises; memcpy(body + 6, &to, 8); memcpy(code, body, sizeof body);
+    unsigned char jump[] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
+    to = catches; memcpy(jump + 2, &to, 8); memcpy(code + 0x80, jump, sizeof jump);
+    unsigned char info[] = { 1 | UNW_FLAG_EHANDLER << 3, 4, 1, 0, 4, 4 << 4 | 2, 0, 0, 0x80, 0, 0, 0 };
+    memcpy(code + 0x200, info, sizeof info);
+    given.BeginAddress = 0; given.EndAddress = sizeof body; given.UnwindData = 0x200;
+    check(!RtlInstallFunctionTableCallback((ULONG64)code, (ULONG64)code, 0x1000, gives, &given, NULL), "a number without its low bits", 0);
+    check(!RtlLookupFunctionEntry(region + 5, &base, NULL), "an address before there is a function for it", 0);
+    check(RtlInstallFunctionTableCallback(id, region, 0x1000, gives, &given, NULL), "RtlInstallFunctionTableCallback", 0);
+    check(RtlLookupFunctionEntry(region + 5, &base, NULL) == &given && base == region && asked == 1, "the entry that the function gives", asked);
+    check(!RtlLookupFunctionEntry(region + 0x300, &base, NULL) && asked == 2, "an address that it gives none for", asked);
+    check(!RtlLookupFunctionEntry(region + sizeof body, &base, NULL) && asked == 3, "an address past the entry that it gives", asked);
+    check(!RtlLookupFunctionEntry(region + 0x1000, &base, NULL) && asked == 3, "an address past the range", asked);
+    ((void (*)(void))code)();
+    check(handled == 1 && asked > 3 && !wrong, "an exception that goes through the code", handled);
+    check(RtlDeleteFunctionTable((RUNTIME_FUNCTION *)id) && !RtlDeleteFunctionTable((RUNTIME_FUNCTION *)id), "RtlDeleteFunctionTable by the number", 0);
+    asked = 0;
+    check(!RtlLookupFunctionEntry(region + 5, &base, NULL) && !asked, "a range that was taken off", asked);
+    // One that raises an exception itself.
+    void *h = AddVectoredExceptionHandler(1, first);
+    check(RtlInstallFunctionTableCallback(id, region, 0x1000, fails, NULL, NULL), "RtlInstallFunctionTableCallback", 1);
+    check(!RtlLookupFunctionEntry(region + 5, &base, NULL) && asked == 1, "a function that raises", asked);
+    check(!RtlLookupFunctionEntry(region + 5, &base, NULL) && asked == 2, "and is asked again", asked);
+    check(RtlDeleteFunctionTable((RUNTIME_FUNCTION *)id), "RtlDeleteFunctionTable by the number", 1);
+    RemoveVectoredExceptionHandler(h);
+}
+
 int main(void) {
     char *code = VirtualAlloc(NULL, 0x200000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     RUNTIME_FUNCTION *t = calloc(COUNT, sizeof *t); ULONG64 base;
@@ -41,6 +94,7 @@ int main(void) {
     for (int i = 0; i < COUNT; i++) { int j = i * 7919 % COUNT; t[i].BeginAddress = j * 64; t[i].EndAddress = j * 64 + 60; }
     for (int i = 0; i < COUNT; i += 61) { RUNTIME_FUNCTION *f = RtlLookupFunctionEntry((ULONG64)code + t[i].BeginAddress + 9, &base, NULL); check(f == t + i, "the entry in a table without order", i); }
     check(RtlDeleteFunctionTable(t) && !RtlLookupFunctionEntry((ULONG64)code + 5, &base, NULL), "RtlDeleteFunctionTable", 0);
+    by_callback();
     AddVectoredExceptionHandler(1, refused);
     HANDLE h = CreateThread(NULL, 0, unwind, code, 0, NULL); DWORD ended = 0;
     check(WaitForSingleObject(h, 10000) == WAIT_OBJECT_0 && GetExitCodeThread(h, &ended) && ended == 7, "unwind information without an end", (int)ended);
