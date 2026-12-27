@@ -47,6 +47,9 @@ a\one.txt
 a\b\two.txt
 2 File(s) copied
 1 File(s) copied
+b
+one.txt
+two.txt
 one.txt
 A    R                D:\c\one.txt
 

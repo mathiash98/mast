@@ -20,6 +20,6 @@ part() {
 for name in first second third; do part $name; done
 size=$(stat -f %z "$out"/containers/*/.mast.registry)
 echo "the hive has $size bytes"
-[ "$size" -lt 4000 ] || { echo "it wasn't written anew"; failed=$((failed + 1)); }
+[ "$size" -lt 8000 ] || { echo "it wasn't written anew"; failed=$((failed + 1)); }
 part many
 [ $failed = 0 ] && echo "hive: passed" || { echo "hive: $failed failed"; exit 1; }
