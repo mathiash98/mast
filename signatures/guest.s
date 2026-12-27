@@ -528,6 +528,175 @@ QUICK realloc
 9:  mov rcx, r8
 7:
 
+// Events, semaphores and mutexes that no thread waits for, see `cell.rt`: rcx the handle. The slot of a handle says where the word is,
+// of what kind the object is and its generation. A word whose high half is another has a new owner, or is the runtime's at the moment,
+// and nothing here changes it then. All that changes a word is one atomic exchange, so a thread may stop anywhere.
+// r11 = the word's place, r10d = the generation, r9d = the kind: 1 an event that stays set, 2 one that resets, 3 a semaphore, 4 a
+// mutex. To 9 if the handle has none.
+.macro CELL
+    mov r10, gs:[0x60]
+    lea rax, [rcx - 4]
+    cmp rax, [r10 + 0xF10]
+    jae 9f
+    test al, 3
+    jnz 9f
+    mov r11, [r10 + 0xF08]
+    mov r10, [r11 + rax * 2]
+    mov r9d, r10d
+    and r9d, 127
+    jz 9f
+    mov eax, r10d
+    and eax, -128
+    add r11, rax
+    shr r10, 32
+.endm
+// rax = the word, as long as its high half is what the slot said. Else to 9.
+.macro WORD
+    mov rax, [r11]
+    mov r8, rax
+    shr r8, 32
+    cmp r8d, r10d
+    jne 9f
+.endm
+QUICK SetEvent
+    CELL
+    cmp r9d, 2
+    ja 9f
+1:  WORD
+    mov r8, rax
+    or r8, 1
+    lock cmpxchg [r11], r8
+    jne 1b
+    mov eax, 1
+    ret
+9:
+QUICK ResetEvent
+    CELL
+    cmp r9d, 2
+    ja 9f
+1:  WORD
+    mov r8, rax
+    and r8, -2
+    lock cmpxchg [r11], r8
+    jne 1b
+    mov eax, 1
+    ret
+9:
+// Not for a program that wants the count from before.
+QUICK ReleaseSemaphore
+    CELL
+    cmp r9d, 3
+    jne 9f
+    test r8, r8
+    jnz 9f
+    test edx, edx
+    jle 9f
+1:  mov rax, [r11]
+    mov r9, rax
+    shr r9, 32
+    cmp r9d, r10d
+    jne 9f
+    mov r9d, edx
+    add r9, rax
+    cmp r9d, [r11 + 8]
+    ja 9f
+    lock cmpxchg [r11], r9
+    jne 1b
+    mov eax, 1
+    ret
+9:
+QUICK WaitForSingleObject
+    CELL
+    cmp r9d, 3
+    ja 5f
+    je 1f
+    cmp r9d, 1
+    je 3f
+1:  WORD
+    test eax, eax
+    jz 3f
+    lea r8, [rax - 1]
+    lock cmpxchg [r11], r8
+    jne 1b
+2:  xor eax, eax
+    ret
+// The word stays as it is. Programs count on a call like this to keep their reads behind their writes.
+3:  mfence
+    WORD
+    test eax, eax
+    jz 4f
+    cmp r9d, 1
+    je 2b
+    jmp 1b
+4:  test edx, edx
+    jnz 9f
+    mov eax, 0x102
+    ret
+
+// A mutex. Its word has the thread's number, and from bit 54 on how often more than once the thread has it.
+5:  mov r9d, gs:[0x48]
+6:  mov rax, [r11]
+    mov r8, rax
+    shr r8, 32
+    test eax, eax
+    jnz 7f
+    cmp r8d, r10d
+    jne 9f
+    mov r8, rax
+    or r8, r9
+    lock cmpxchg [r11], r8
+    jne 6b
+    xor eax, eax
+    ret
+7:  and r8d, 0xC03FFFFF
+    cmp r8d, r10d
+    jne 9f
+    cmp eax, r9d
+    jne 8f
+    movabs r8, 0x40000000000000
+    add r8, rax
+    bt r8, 62
+    jc 9f
+    lock cmpxchg [r11], r8
+    jne 6b
+    xor eax, eax
+    ret
+8:  test edx, edx
+    jnz 9f
+    mfence
+    cmp [r11], rax
+    jne 6b
+    mov eax, 0x102
+    ret
+9:
+QUICK ReleaseMutex
+    CELL
+    cmp r9d, 4
+    jne 9f
+    mov r9d, gs:[0x48]
+1:  mov rax, [r11]
+    cmp eax, r9d
+    jne 9f
+    mov r8, rax
+    shr r8, 32
+    cmp r8d, r10d
+    jne 2f
+    shl r8, 32
+    lock cmpxchg [r11], r8
+    jne 1b
+    mov eax, 1
+    ret
+2:  and r8d, 0xC03FFFFF
+    cmp r8d, r10d
+    jne 9f
+    movabs r8, -0x40000000000000
+    add r8, rax
+    lock cmpxchg [r11], r8
+    jne 1b
+    mov eax, 1
+    ret
+9:
+
 QUICK RtlEnterCriticalSection
     mov edx, gs:[0x48]
     cmp [rcx + 16], rdx
