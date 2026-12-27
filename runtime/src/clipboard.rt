@@ -26,6 +26,8 @@ const C_VIEWER: u64 = 56;
 const C_LISTENERS: u64 = 64;
 const C_LISTENER_COUNT: u64 = 72;
 const C_HOST_TEXT: u64 = 80;
+/// The pasteboard's count that the listeners know of.
+const C_TOLD: u64 = 88;
 const C_ENTRIES: u64 = 128;
 const MAX_ENTRIES: u64 = 64;
 const C_SIZE: u64 = 128 + 16 * 64;
@@ -165,7 +167,7 @@ pub fn OpenClipboard<S: Sys>(s: &S, h: u64) -> Answer {
     let b = board(s);
     if peek(b + C_OPEN_THREAD) != 0 && peek(b + C_OPEN_THREAD) != s.thread() { return fail(s, ERROR_ACCESS_DENIED); }
     sync(s, b);
-    poke(b + C_OPEN, record(s, h));
+    poke(b + C_OPEN, if record(s, h) != 0 { h } else { 0 });
     poke(b + C_OPEN_THREAD, s.thread());
     poke(b + C_CHANGED, 0);
     Ok(1)
@@ -196,6 +198,7 @@ pub fn CloseClipboard<S: Sys>(s: &S) -> Answer {
 }
 /// WM_CLIPBOARDUPDATE to the listeners, WM_DRAWCLIPBOARD to the first viewer.
 fn changed_notify<S: Sys>(s: &S, b: u64) -> Result<(), Fault> {
+    poke(b + C_TOLD, peek(b + C_HOST));
     let mut i = 0u64;
     while i < peek(b + C_LISTENER_COUNT) {
         let w = record(s, peek(peek(b + C_LISTENERS) + 8 * i));
@@ -205,6 +208,28 @@ fn changed_notify<S: Sys>(s: &S, b: u64) -> Result<(), Fault> {
     let v = record(s, peek(b + C_VIEWER));
     if v != 0 { let _ = window::send(s, v, 0x308, 0, 0)?; }
     Ok(())
+}
+/// The person came back to the program: whether another one put something on the pasteboard meanwhile, which the listeners and the viewer
+/// hear of. This may be the Mac's main thread, so nothing is sent, only posted.
+pub fn look_again<S: Sys>(s: &S) {
+    let b = s.p(CLIPBOARD);
+    if b == 0 || peek(b + C_LISTENER_COUNT) == 0 && peek(b + C_VIEWER) == 0 { return; }
+    let count = s.ui(window::UI_CLIP_COUNT, 0, 0, 0, 0, 0, 0);
+    if count == peek(b + C_TOLD) { return; }
+    poke(b + C_TOLD, count);
+    let mut i = 0u64;
+    while i < peek(b + C_LISTENER_COUNT) {
+        let w = record(s, peek(peek(b + C_LISTENERS) + 8 * i));
+        if w != 0 { window::post(s, w, 0x31D, 0, 0); }
+        i += 1;
+    }
+    let v = record(s, peek(b + C_VIEWER));
+    if v != 0 { window::post(s, v, 0x308, 0, 0); }
+}
+/// The calling thread ends: what it left open is closed, or no other could open the clipboard again.
+pub fn thread_ends<S: Sys>(s: &S) {
+    let b = s.p(CLIPBOARD);
+    if b != 0 && opened_here(s, b) { poke(b + C_OPEN, 0); poke(b + C_OPEN_THREAD, 0); }
 }
 fn render<S: Sys>(s: &S, b: u64, format: u64) -> Result<(), Fault> {
     let owner = record(s, peek(b + C_OWNER));
@@ -216,9 +241,9 @@ pub fn EmptyClipboard<S: Sys>(s: &S) -> Answer {
     if !opened_here(s, b) { return fail(s, ERROR_CLIPBOARD_NOT_OPEN); }
     let old = record(s, peek(b + C_OWNER));
     let open = peek(b + C_OPEN);
-    if old != 0 && old != open { let _ = window::send(s, old, 0x307, 0, 0)?; }
+    if old != 0 && handle(old) != open { let _ = window::send(s, old, 0x307, 0, 0)?; }
     drop_all(s, b);
-    poke(b + C_OWNER, if open != 0 { handle(open) } else { 0 });
+    poke(b + C_OWNER, open);
     poke(b + C_CHANGED, 1);
     Ok(1)
 }
@@ -338,11 +363,12 @@ pub fn GetUpdatedClipboardFormats<S: Sys>(s: &S, to: u64, room: u64, got: u64) -
 }
 pub fn GetClipboardSequenceNumber<S: Sys>(s: &S) -> Answer { let b = board(s); sync(s, b); Ok(peek(b + C_SEQUENCE) & 0xFFFFFFFF) }
 pub fn GetClipboardOwner<S: Sys>(s: &S) -> Answer { let b = board(s); sync(s, b); Ok(peek(b + C_OWNER)) }
-pub fn GetOpenClipboardWindow<S: Sys>(s: &S) -> Answer { let b = board(s); Ok(handle(peek(b + C_OPEN))) }
+pub fn GetOpenClipboardWindow<S: Sys>(s: &S) -> Answer { let h = peek(board(s) + C_OPEN); Ok(if record(s, h) != 0 { h } else { 0 }) }
 pub fn SetClipboardViewer<S: Sys>(s: &S, h: u64) -> Answer {
     let b = board(s);
     let old = peek(b + C_VIEWER);
     poke(b + C_VIEWER, h);
+    if peek(b + C_TOLD) == 0 { poke(b + C_TOLD, s.ui(window::UI_CLIP_COUNT, 0, 0, 0, 0, 0, 0)); }
     let w = record(s, h);
     if w != 0 { let _ = window::send(s, w, 0x308, 0, 0)?; }
     Ok(old)
@@ -363,6 +389,7 @@ pub fn AddClipboardFormatListener<S: Sys>(s: &S, h: u64) -> Answer {
     if n >= 32 { return fail(s, 8); }
     poke(peek(b + C_LISTENERS) + 8 * n, h);
     poke(b + C_LISTENER_COUNT, n + 1);
+    if peek(b + C_TOLD) == 0 { poke(b + C_TOLD, s.ui(window::UI_CLIP_COUNT, 0, 0, 0, 0, 0, 0)); }
     Ok(1)
 }
 pub fn RemoveClipboardFormatListener<S: Sys>(s: &S, h: u64) -> Answer {

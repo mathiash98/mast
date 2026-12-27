@@ -3586,6 +3586,7 @@ fn on_window_event<S: Sys>(s: &S, w: u64, kind: u64, a: u64, b: u64) {
         }
         EV_CLOSE => post(s, w, WM_SYSCOMMAND, 0xF060, 0),
         EV_ACTIVATE => {
+            if a == 1 { crate::clipboard::look_again(s); }
             let f = peek(w + W_FLAGS);
             // 2: all of the program went behind another one, after its window heard that it isn't active.
             poke(w + W_FLAGS, if a == 2 { f | F_BEHIND } else { f & !(F_ACTIVATE | F_DEACTIVATE | F_BEHIND) | if a != 0 { F_ACTIVATE } else { F_DEACTIVATE } });
