@@ -2093,6 +2093,23 @@ static uint64_t counts(uint64_t what, uint64_t *to, uint64_t c) {
         vm_deallocate(mach_task_self(), (vm_address_t)info, words * sizeof(integer_t));
         return n;
     }
+    if (what == 4) {
+        // After how many seconds the Mac turns its screen off and sleeps, 0 for never: with mains, and then the same on its battery. How many there are.
+        static CFDictionaryRef (*active)(void);
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ active = (CFDictionaryRef (*)(void))dlsym(RTLD_DEFAULT, "IOPMCopyActivePMPreferences"); });
+        CFDictionaryRef all = active ? active() : NULL;
+        uint64_t n = 0;
+        for (NSString *supply in @[@"AC Power", @"Battery Power"]) {
+            NSDictionary *own = all && CFGetTypeID(all) == CFDictionaryGetTypeID() ? [(NSDictionary *)all objectForKey:supply] : nil;
+            NSNumber *screen = [own objectForKey:@"Display Sleep Timer"], *whole = [own objectForKey:@"System Sleep Timer"];
+            if (!screen || !whole) break;
+            to[n++] = [screen unsignedIntValue] * 60;
+            to[n++] = [whole unsignedIntValue] * 60;
+        }
+        if (all) CFRelease(all);
+        return n;
+    }
     uint64_t found = 0;
     if (what == 2) {
         // A volume lies on others, down to the disk whose driver counts.

@@ -114,6 +114,18 @@ static void power() {
     GUID *scheme = NULL;
     IS(PowerGetActiveScheme(NULL, &scheme), 0);
     CHECK(scheme != NULL);
+    {   // When the screen goes off, which the Mac says for its mains at least, in whole minutes.
+        const GUID video = { 0x7516b95f, 0xf776, 0x4464, { 0x8c, 0x53, 0x06, 0x16, 0x7f, 0x40, 0xcc, 0x99 } }, off = { 0x3c0bc021, 0xc8a8, 0x4e07, { 0xa9, 0x73, 0x6b, 0x14, 0xcb, 0xcb, 0x2b, 0x7e } };
+        FROM("powrprof.dll", DWORD, PowerReadACValue, (HKEY, const GUID *, const GUID *, const GUID *, DWORD *, BYTE *, DWORD *)) {
+        FROM("powrprof.dll", DWORD, PowerReadACValueIndex, (HKEY, const GUID *, const GUID *, const GUID *, DWORD *)) {
+            DWORD kind = 0, size = 0, v = 1, index = 2;
+            IS(pPowerReadACValue(NULL, scheme, &video, &off, &kind, NULL, &size), 0u); IS(size, 4u); IS(kind, (DWORD)REG_DWORD);
+            size = 2; IS(pPowerReadACValue(NULL, scheme, &video, &off, NULL, (BYTE *)&v, &size), (DWORD)ERROR_MORE_DATA); IS(size, 4u);
+            IS(pPowerReadACValue(NULL, scheme, &video, &off, NULL, (BYTE *)&v, &size), 0u); IS(v % 60, 0u);
+            IS(pPowerReadACValueIndex(NULL, scheme, &video, &off, &index), 0u); IS(index, v);
+            IS(pPowerReadACValueIndex(NULL, scheme, &off, &video, &index), (DWORD)ERROR_FILE_NOT_FOUND);
+        }}
+    }
     LocalFree(scheme);
     DWORD task = 0;
     h = AvSetMmThreadCharacteristicsA("Pro Audio", &task);
