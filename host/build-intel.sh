@@ -86,7 +86,7 @@ compile -dynamiclib -o "$version/Libraries/libmast.dylib" "$objects"/*.o "$work/
   -install_name @rpath/libmast.dylib -Wl,-exported_symbols_list,"$objects/visible" -Wl,-dead_strip -Wl,-rpath,@loader_path \
   -framework Security -framework CoreFoundation -framework CoreGraphics -framework AppKit -framework QuartzCore \
   -framework CoreText -framework ImageIO -framework UniformTypeIdentifiers -framework CoreServices -framework Metal \
-  -framework IOKit -framework IOSurface -framework Carbon -lcups -lcompression
+  -framework IOKit -framework IOSurface -framework Carbon -framework SystemConfiguration -lcups -lcompression
 compile -dynamiclib -x c /dev/null -o "$version/mast" -install_name @rpath/mast.framework/Versions/A/mast \
   -Wl,-reexport_library,"$version/Libraries/libmast.dylib" -Wl,-rpath,@loader_path/Libraries
 # The segment __GUEST has all that programs may have below 8 GB, and the program itself is at 8 GB: only one that doesn't move can say so.

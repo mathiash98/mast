@@ -5,7 +5,7 @@
 //! one address belongs to; and ntdll's texts of addresses. The Mac's own settings of the network aren't changed.
 
 use crate::effects::*;
-use crate::iphlpapi::{by_index, gather, release};
+use crate::iphlpapi::{F_WAY_OUT, by_index, fact, facts, gather, more_servers, put_servers, release};
 use crate::k_base::{maybe_narrow, maybe_wide, put_narrow, put_wide};
 use crate::k_memory::free_guest;
 use crate::own::{Buffer, Wide, ascii, copy, fill, give_back, keep, scratch};
@@ -89,20 +89,26 @@ fn routes<S: Sys>(s: &S) -> Result<(u64, u64), Fault> {
         for m in 0..4 { poke32(p + 40 + 4 * m, 0xFFFFFFFF); }
     };
     let index = way_to(s, FAR)?;
-    if index != 0 { put(k, 0, 0, index, true); k += 1; }
+    if index != 0 {
+        put(k, 0, 0, index, true);
+        // The next hop is the gateway.
+        let way = fact(&facts(s), index, F_WAY_OUT, AF_INET);
+        if way != 0 { poke32(l + 56 * k + 12, peek32(way + 4)); }
+        k += 1;
+    }
     let mut i = 0u64;
     while i < n { let p = a + 24 * i; put(k, peek32(p) & peek32(p + 8), peek32(p + 8), peek32(p + 4), false); k += 1; i += 1; }
     give_back(a);
     Ok((l, k))
 }
-/// GetIpForwardTable. Partial: the next hop of the route to all, the gateway, isn't told and is 0.0.0.0.
+/// GetIpForwardTable.
 pub fn GetIpForwardTable<S: Sys>(s: &S, to: u64, size: u64, _order: u64) -> Answer {
     let (l, n) = routes(s)?;
     let r = table(s, to, size, l, n, 56);
     give_back(l);
     r
 }
-/// GetBestRoute. Partial: as GetIpForwardTable.
+/// GetBestRoute.
 pub fn GetBestRoute<S: Sys>(s: &S, to: u64, _from: u64, row: u64) -> Answer {
     if row == 0 { return Ok(BAD_PARAMETER); }
     let (l, n) = routes(s)?;
@@ -120,7 +126,7 @@ pub fn GetBestRoute<S: Sys>(s: &S, to: u64, _from: u64, row: u64) -> Answer {
     // ERROR_NETWORK_UNREACHABLE
     Ok(if best == 0 { 1231 } else { 0 })
 }
-/// GetIpForwardTable2: MIB_IPFORWARD_ROW2 of 104 bytes, after a count of 8. Partial: those of IPv6 aren't given, nor the gateway.
+/// GetIpForwardTable2: MIB_IPFORWARD_ROW2 of 104 bytes, after a count of 8. Partial: those of IPv6 aren't given.
 pub fn GetIpForwardTable2<S: Sys>(s: &S, family: u64, to: u64) -> Answer {
     let f = family & 0xFFFF;
     if to == 0 || (f != 0 && f != AF_INET && f != AF_INET6) { return Ok(BAD_PARAMETER); }
@@ -142,6 +148,7 @@ pub fn GetIpForwardTable2<S: Sys>(s: &S, family: u64, to: u64) -> Answer {
         poke32(p + 16, peek32(r));
         poke8(p + 40, peek32(r + 4).count_ones() as u64);
         poke16(p + 44, AF_INET);
+        poke32(p + 48, peek32(r + 12));
         poke32(p + 76, 0xFFFFFFFF);
         poke32(p + 80, 0xFFFFFFFF);
         poke32(p + 84, peek32(r + 36));
@@ -266,18 +273,22 @@ pub fn GetIcmpStatisticsEx<S: Sys>(s: &S, to: u64, family: u64) -> Answer { let 
 
 // One interface or address.
 
-/// GetPerAdapterInfo: IP_PER_ADAPTER_INFO. Partial: the servers of names aren't told by interface, so there are none in it.
+/// GetPerAdapterInfo: IP_PER_ADAPTER_INFO, with the interface's servers of names.
 pub fn GetPerAdapterInfo<S: Sys>(s: &S, index: u64, to: u64, size: u64) -> Answer {
     if size == 0 { return Ok(BAD_PARAMETER); }
     let Some(i) = gather(s) else { return Ok(NO_MEMORY); };
     let there = by_index(&i, index & 0xFFFFFFFF) != 0;
     release(s, &i);
     if !there { return Ok(BAD_PARAMETER); }
-    let need = if s.narrow() { 52 } else { 64 };
+    let known = facts(s);
+    let whole = if s.narrow() { 52 } else { 64 };
+    let need = whole + (if s.narrow() { 40 } else { 48 }) * more_servers(&known, index & 0xFFFFFFFF);
     let had = s.r32(size)?;
     s.w32(size, need)?;
     if to == 0 || had < need { return Ok(111); }
-    s.clear(to, need)?;
+    let p = s.span(to, need, WRITE)?;
+    crate::own::fill(p, 0, need);
+    put_servers(s, &known, index & 0xFFFFFFFF, p, to, if s.narrow() { 12 } else { 16 }, whole);
     Ok(0)
 }
 /// GetAdapterIndex: of a name as GetInterfaceInfo gives it.

@@ -734,6 +734,76 @@ static void news(void) {
     CHECK(CancelMibChangeNotify2(a) == NO_ERROR && CancelMibChangeNotify2(i) == NO_ERROR);
 }
 
+// The Mac's servers of names and its way out, which run.sh takes from the Mac's own tools: `net.exe adapters SERVER GATEWAY`, each
+// an IPv4 address or "none".
+static int has(const char *list, const char *one) { return !strcmp(list, one); }
+static char *text_of(SOCKADDR *a) { static char t[64]; *t = 0; if (a->sa_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in *)a)->sin_addr, t, sizeof t); return t; }
+static const char *server_wanted, *gateway_wanted;
+static void adapters(void) {
+    int servers = !strcmp(server_wanted, "none"), gateways = !strcmp(gateway_wanted, "none"), any = 0, old = gateways, count = 0;
+    for (int family = 0; family < 3; family++) for (int k = 0; k < 2; k++) {
+        // Without the servers of names, then with the gateways.
+        ULONG size = 0, flags = k ? GAA_FLAG_INCLUDE_GATEWAYS : GAA_FLAG_SKIP_DNS_SERVER, f = family == 0 ? AF_UNSPEC : family == 1 ? AF_INET : AF_INET6;
+        ULONG r = GetAdaptersAddresses(f, flags, NULL, NULL, &size);
+        CHECK(r == ERROR_BUFFER_OVERFLOW);
+        char *room = malloc(size + 16);
+        memset(room, 0x77, size + 16);
+        CHECK(GetAdaptersAddresses(f, flags, NULL, (IP_ADAPTER_ADDRESSES *)room, &size) == 0);
+        for (int i = 0; i < 16; i++) CHECK(room[size + i] == 0x77);
+        for (IP_ADAPTER_ADDRESSES *a = (IP_ADAPTER_ADDRESSES *)room; a; a = a->Next) {
+            CHECK(a->DnsSuffix != NULL);
+            if (!k) CHECK(!a->FirstDnsServerAddress && !a->FirstGatewayAddress);
+            for (IP_ADAPTER_DNS_SERVER_ADDRESS *d = a->FirstDnsServerAddress; d; d = d->Next) {
+                CHECK(d->Length == sizeof *d && d->Address.iSockaddrLength == (d->Address.lpSockaddr->sa_family == AF_INET ? 16 : 28));
+                CHECK(f == AF_UNSPEC || d->Address.lpSockaddr->sa_family == f);
+                if (has(text_of(d->Address.lpSockaddr), server_wanted)) servers = 1;
+            }
+            for (IP_ADAPTER_GATEWAY_ADDRESS *g = a->FirstGatewayAddress; g; g = g->Next) {
+                CHECK(f == AF_UNSPEC || g->Address.lpSockaddr->sa_family == f);
+                if (has(text_of(g->Address.lpSockaddr), gateway_wanted)) gateways = 1;
+            }
+        }
+        free(room);
+    }
+    CHECK(servers);
+    CHECK(gateways);
+    // The older ways: FIXED_INFO, whose further servers follow it, and IP_ADAPTER_INFO.
+    ULONG size = sizeof(FIXED_INFO);
+    FIXED_INFO *n = calloc(1, size);
+    ULONG r = GetNetworkParams(n, &size);
+    if (r == ERROR_BUFFER_OVERFLOW) { CHECK(size > sizeof *n && (size - sizeof *n) % sizeof(IP_ADDR_STRING) == 0); n = realloc(n, size); r = GetNetworkParams(n, &size); }
+    CHECK(r == 0 && n->HostName[0]);
+    for (IP_ADDR_STRING *d = &n->DnsServerList; d; d = d->Next) { count++; if (has(d->IpAddress.String, server_wanted)) any = 1; }
+    CHECK(any || !strcmp(server_wanted, "none"));
+    CHECK(size == sizeof *n + (count - 1) * sizeof(IP_ADDR_STRING));
+    free(n);
+    size = 0;
+    r = GetAdaptersInfo(NULL, &size);
+    if (r == ERROR_BUFFER_OVERFLOW) {
+        IP_ADAPTER_INFO *all = calloc(1, size);
+        CHECK(GetAdaptersInfo(all, &size) == 0);
+        for (IP_ADAPTER_INFO *a = all; a; a = a->Next) {
+            if (has(a->GatewayList.IpAddress.String, gateway_wanted)) old = 1;
+            CHECK(a->DhcpEnabled ? strcmp(a->DhcpServer.IpAddress.String, "0.0.0.0") : !a->LeaseObtained);
+            CHECK(a->LeaseExpires >= a->LeaseObtained);
+        }
+        free(all);
+    }
+    CHECK(old);
+    // The route to what is on no network of this Mac's goes by the gateway; TEST-NET-1 is nobody's.
+    MIB_IPFORWARDROW row;
+    if (strcmp(gateway_wanted, "none")) {
+        CHECK(GetBestRoute(inet_addr("192.0.2.1"), 0, &row) == 0 && row.dwForwardDest == 0 && row.dwForwardNextHop == inet_addr(gateway_wanted));
+        SOCKADDR_INET far_one = { .Ipv4 = { .sin_family = AF_INET, .sin_addr.s_addr = inet_addr("192.0.2.1") } }, near_one = far_one, mine;
+        near_one.Ipv4.sin_addr.s_addr = inet_addr(gateway_wanted);
+        MIB_IPFORWARD_ROW2 way;
+        CHECK(GetBestRoute2(NULL, 0, NULL, &far_one, 0, &way, &mine) == 0);
+        CHECK(way.NextHop.Ipv4.sin_addr.s_addr == inet_addr(gateway_wanted) && way.DestinationPrefix.PrefixLength == 0);
+        CHECK(GetBestRoute2(NULL, 0, NULL, &near_one, 0, &way, &mine) == 0);
+        CHECK(way.NextHop.Ipv4.sin_addr.s_addr == 0 && way.DestinationPrefix.PrefixLength != 0 && mine.Ipv4.sin_addr.s_addr);
+    }
+}
+
 static int child(char **argv) {
     WSADATA w;
     WSAStartup(MAKEWORD(2, 2), &w);
@@ -756,13 +826,14 @@ int main(int argc, char **argv) {
     }
     WSADATA w;
     if (WSAStartup(MAKEWORD(2, 2), &w) || w.wVersion != MAKEWORD(2, 2)) { printf("WSAStartup failed\n"); return 1; }
+    if (argc > 3 && !strcmp(argv[1], "adapters")) { server_wanted = argv[2]; gateway_wanted = argv[3]; }
     struct { const char *name; void (*run)(void); } checks[] = {
         {"streams", streams}, {"ipv6", ipv6}, {"nonblocking", nonblocking}, {"datagrams", datagrams}, {"closing", closing},
         {"sharing", sharing}, {"options", options}, {"overlapped", overlapped_port}, {"routines", routines_and_events},
-        {"extensions", extensions}, {"files", files}, {"names", names}, {"children", children}, {"news", news},
+        {"extensions", extensions}, {"files", files}, {"names", names}, {"children", children}, {"news", news}, {"adapters", adapters},
     };
     for (unsigned i = 0; i < sizeof checks / sizeof *checks; i++) {
-        if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news) continue;
+        if (argc > 1 ? strcmp(argv[1], checks[i].name) : checks[i].run == news || checks[i].run == adapters) continue;
         int before = failures;
         checks[i].run();
         printf("%-12s %s\n", checks[i].name, failures == before ? "ok" : "FAILED");

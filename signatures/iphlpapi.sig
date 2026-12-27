@@ -1,5 +1,4 @@
-# iphlpapi.dll: the IP Helper, on the host's interfaces. No servers of names or gateways, which the host doesn't
-# tell by interface; changes after the first notification aren't told yet.
+# iphlpapi.dll: the IP Helper, on the host's interfaces and the Mac's settings of the network. Changes after the first notification aren't told yet.
 dll iphlpapi.dll 0x182E00000
 
 module iphlpapi iphlpapi

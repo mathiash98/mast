@@ -1467,6 +1467,14 @@ u64 tape_sockets(u64 process, u64 udp, u64 rows, u64 most) {
     keep(rows, r * 56); // Row in host/sockets.c.
     return r;
 }
+extern u64 mast_network(u64 rows, u64 most, u64 domain, u64 room);
+u64 tape_network(u64 rows, u64 most, u64 domain, u64 room) {
+    if (off()) return mast_network(rows, most, domain, room);
+    u64 r = ANSWER(T_SOCKETS, 2, most, mast_network(rows, most, domain, room));
+    keep(rows, r * 40); // Fact in host/sockets.c.
+    keep(domain, room);
+    return r;
+}
 
 // Mast's own functions with many parts. Each says what it writes where it is; here are the sizes.
 

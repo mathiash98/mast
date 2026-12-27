@@ -67,6 +67,9 @@ pub const NET_ADDRESS_TO_TEXT: u64 = 32;
 /// The sockets that a process of the host's has open: its number, whether UDP's, where they go and how many at most, see
 /// host/sockets.c.
 pub const NET_SOCKETS_OF: u64 = 33;
+/// The servers of names, the ways out and what DHCP gave: where they go and how many at most, and where the domain's name goes and
+/// its room, see host/sockets.c.
+pub const NET_FACTS: u64 = 34;
 
 // Errors of Windows Sockets.
 pub const WSAEINTR: u64 = 10004;

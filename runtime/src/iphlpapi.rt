@@ -3,15 +3,15 @@
 
 //! iphlpapi.dll, the IP Helper: the Mac's network interfaces and their addresses as Windows describes them, from
 //! the host's getifaddrs. An interface keeps its host name (en0, lo0) as its name and its alias; its index is the
-//! host's; its LUID is made of its index and its type; its GUID is Mast's own of its index. The host doesn't say
-//! which servers of names and which gateways an interface has, so none are given.
+//! host's; its LUID is made of its index and its type; its GUID is Mast's own of its index. Its servers of names, its
+//! gateways and what DHCP gave it are the Mac's settings of the network, see `Facts`.
 
 use crate::effects::*;
 use crate::layout::put_word;
 use crate::own::{Buffer, Wide, ascii, copy, fill, scratch};
 use crate::state::*;
 use crate::text;
-use crate::winsock::{NET_ADDRESS_TO_TEXT, NET_CLOSE, NET_CONNECT, NET_FREE_INTERFACES, NET_INTERFACES, NET_OWN_NAME, NET_SOCKET};
+use crate::winsock::{NET_ADDRESS_TO_TEXT, NET_CLOSE, NET_CONNECT, NET_FACTS, NET_FREE_INTERFACES, NET_INTERFACES, NET_OWN_NAME, NET_SOCKET};
 
 const ERROR_INVALID_PARAMETER: u64 = 87;
 const ERROR_INSUFFICIENT_BUFFER: u64 = 122;
@@ -95,7 +95,71 @@ pub fn gather<S: Sys>(s: &S) -> Option<Interfaces> {
 }
 pub fn release<S: Sys>(s: &S, i: &Interfaces) { let _ = s.net(NET_FREE_INTERFACES, i.list, 0, 0, 0, 0, 0); }
 
-fn c_length(at: u64) -> u64 { let mut n = 0u64; while peek8(at + n) != 0 { n += 1; } n }
+/// What the Mac's settings say of its interfaces, a Fact of host/sockets.c each: the interface's index, the kind, and an address of
+/// the host's form or the two times of a lease. And the name of the domain, a C string.
+pub struct Facts { pub at: u64, pub count: u64, pub domain: u64 }
+const F_KIND: u64 = 4;
+pub const F_VALUE: u64 = 8;
+const F_SIZE: u64 = 40;
+const F_MOST: u64 = 128;
+pub const F_NAMES: u64 = 1;
+pub const F_WAY_OUT: u64 = 2;
+const F_DHCP: u64 = 3;
+const F_LEASE: u64 = 4;
+
+pub fn facts<S: Sys>(s: &S) -> Facts {
+    let at = scratch(s, F_SIZE * F_MOST);
+    let domain = scratch(s, 256);
+    fill(domain, 0, 256);
+    let count = s.net(NET_FACTS, at, F_MOST, domain, 256, 0, 0).unwrap_or(0);
+    Facts { at, count, domain }
+}
+/// The first fact of a kind from the `i`th on that an interface has, or any with 0, with an address that `family` (Windows') takes:
+/// its place in the list, or their count.
+pub fn next_fact(n: &Facts, from: u64, index: u64, kind: u64, family: u64) -> u64 {
+    let mut i = from;
+    while i < n.count {
+        let f = n.at + F_SIZE * i;
+        let six = kind != F_LEASE && peek8(f + F_VALUE + 1) == HOST_INET6;
+        if peek32(f + F_KIND) == kind && (index == 0 || peek32(f) == index) && (kind == F_LEASE || (six && family != AF_INET) || (!six && family != AF_INET6)) { return i; }
+        i += 1;
+    }
+    n.count
+}
+/// Where its value is, or 0 if there is none.
+pub fn fact(n: &Facts, index: u64, kind: u64, family: u64) -> u64 {
+    let i = next_fact(n, 0, index, kind, family);
+    if i < n.count { n.at + F_SIZE * i + F_VALUE } else { 0 }
+}
+fn count_facts(n: &Facts, index: u64, kind: u64, family: u64) -> u64 {
+    let (mut found, mut i) = (0u64, next_fact(n, 0, index, kind, family));
+    while i < n.count { found += 1; i = next_fact(n, i + 1, index, kind, family); }
+    found
+}
+/// Whether an interface is the one that the Mac reaches the world by first, which the domain is of.
+fn is_first(n: &Facts, index: u64) -> bool { n.count != 0 && peek32(n.at) == index }
+
+/// The IPv4 servers of names, of an interface or all with 0, as a list of IP_ADDR_STRINGs in what `base` has and the program knows as
+/// `to`: the first is in the structure itself at `first`, and the others follow from `more` on. How many follow.
+pub fn put_servers<S: Sys>(s: &S, n: &Facts, index: u64, base: u64, to: u64, first: u64, more: u64) -> u64 {
+    let word = s.word(to);
+    let string = if word == 4 { 40 } else { 48 };
+    let (mut last, mut count) = (0u64, 0u64);
+    let mut i = next_fact(n, 0, index, F_NAMES, AF_INET);
+    while i < n.count {
+        let at = if count == 0 { first } else { more + string * (count - 1) };
+        if count != 0 { put_word(base + last, word, to + at); }
+        dotted(s, n.at + F_SIZE * i + F_VALUE + 4, base + at + word);
+        last = at;
+        count += 1;
+        i = next_fact(n, i + 1, index, F_NAMES, AF_INET);
+    }
+    if count == 0 { 0 } else { count - 1 }
+}
+/// How many IPv4 servers of names there are after the first.
+pub fn more_servers(n: &Facts, index: u64) -> u64 { let c = count_facts(n, index, F_NAMES, AF_INET); if c == 0 { 0 } else { c - 1 } }
+
+pub fn c_length(at: u64) -> u64 { let mut n = 0u64; while peek8(at + n) != 0 { n += 1; } n }
 /// Whether two C strings are the same.
 fn same_name(a: u64, b: u64) -> bool {
     let n = c_length(a);
@@ -193,6 +257,18 @@ pub fn convert(h: u64, to: u64) -> u64 {
         16
     }
 }
+/// Makes Windows' form of an address that of its network: the bits past the first `bits` are cleared, and the scope.
+fn clear_host(sa: u64, bits: u64) {
+    let (from, length) = if peek16(sa) == AF_INET6 { (8u64, 16u64) } else { (4u64, 4u64) };
+    let mut b = 0u64;
+    while b < length {
+        let keep_bits = if bits >= 8 * (b + 1) { 8 } else if bits > 8 * b { bits - 8 * b } else { 0 };
+        let mask = if keep_bits == 8 { 0xFF } else { (0xFF00 >> keep_bits) & 0xFF };
+        poke8(sa + from + b, peek8(sa + from + b) & mask);
+        b += 1;
+    }
+    if length == 16 { poke32(sa + 24, 0); }
+}
 /// An IPv6 address's scope as Windows' prefix and suffix origins give it: link-local, or not.
 fn link_local(h: u64) -> bool { peek8(h + 1) == HOST_INET6 && peek8(h + 8) == 0xFE && peek8(h + 9) & 0xC0 == 0x80 }
 
@@ -225,8 +301,7 @@ fn index_of_guid(at: u64) -> Option<u64> {
 
 // GetAdaptersAddresses.
 
-/// GetAdaptersAddresses. Partial: no servers of names, gateways, WINS servers, anycast or multicast addresses,
-/// and no DNS suffixes, since the host doesn't tell them for an interface.
+/// GetAdaptersAddresses. Partial: no WINS servers, anycast or multicast addresses, and of the DNS suffixes only the domain's.
 pub fn GetAdaptersAddresses<S: Sys>(s: &S, family: u64, flags: u64, _reserved: u64, to: u64, size_at: u64) -> Answer {
     let family = family & 0xFFFFFFFF;
     if size_at == 0 || (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) { return Ok(ERROR_INVALID_PARAMETER); }
@@ -243,6 +318,11 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
     let skip_unicast = flags & 1 != 0;
     let with_prefixes = flags & 0x10 != 0;
     let skip_friendly = flags & 0x20 != 0;
+    let (names, gateways) = (flags & 8 == 0, flags & 0x80 != 0);
+    let known = facts(s);
+    let domain = { let (w, _) = text::widen(s, text::UTF8, known.domain, c_length(known.domain)); w };
+    // An entry of the lists of servers and of gateways, with its address.
+    let entry = if word == 4 { 56u64 } else { 64 };
     // What it takes: the adapters, then their addresses and prefixes, then their texts, each part aligned to 8.
     let mut need = 0u64;
     let mut listed = 0u64;
@@ -257,8 +337,12 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
             if !skip_unicast { need += n * (unicast + 32); }
             if with_prefixes { need += n * (prefix + 32); }
             let name = name_of(s, r);
-            // The adapter's GUID in ANSI, its empty DNS suffix, its description and its friendly name.
-            need += 40 + 8 + 2 * (2 * name.count + 2) + 8;
+            let index = peek(r + I_INDEX);
+            if names { need += entry * count_facts(&known, index, F_NAMES, family); }
+            if gateways { need += entry * count_facts(&known, index, F_WAY_OUT, family); }
+            if fact(&known, index, F_DHCP, AF_INET) != 0 { need += 32; }
+            // The adapter's GUID in ANSI, its DNS suffix, its description and its friendly name.
+            need += 40 + 2 * domain.count + 2 + 2 * (2 * name.count + 2) + 8;
         }
         k += 1;
     }
@@ -288,7 +372,8 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
         put_word(p + f(16, 12), word, to + next);
         next += 40;
         put_word(p + f(56, 32), word, to + next);
-        next += 8;
+        if is_first(&known, peek(r + I_INDEX)) { copy(base + next, domain.at, 2 * domain.count); }
+        next += 2 * domain.count + 2;
         let name = name_of(s, r);
         copy(base + next, name.at, 2 * name.count);
         put_word(p + f(64, 36), word, to + next);
@@ -354,17 +439,8 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
                 poke32(q, prefix);
                 let sa = q + prefix;
                 let size = convert(h, sa);
-                // The network: the address with the bits past the prefix cleared.
                 let bits = prefix_length(peek(e + 32));
-                let (from, length) = if size == 28 { (8u64, 16u64) } else { (4u64, 4u64) };
-                let mut b = 0u64;
-                while b < length {
-                    let keep_bits = if bits >= 8 * (b + 1) { 8 } else if bits > 8 * b { bits - 8 * b } else { 0 };
-                    let mask = if keep_bits == 8 { 0xFF } else { (0xFF00 >> keep_bits) & 0xFF };
-                    poke8(sa + from + b, peek8(sa + from + b) & mask);
-                    b += 1;
-                }
-                if size == 28 { poke32(sa + 24, 0); }
+                clear_host(sa, bits);
                 put_word(q + f(16, 12), word, to + next + prefix);
                 poke32(q + f(24, 16), size);
                 poke32(q + f(32, 20), bits);
@@ -376,14 +452,37 @@ fn adapters<S: Sys>(s: &S, i: &Interfaces, family: u64, flags: u64, to: u64, siz
         }
         put_word(p + f(24, 16), word, first_unicast);
         put_word(p + f(176, 140), word, first_prefix);
-        // IP_whole_IPV4_ENABLED and IP_whole_IPV6_ENABLED.
-        poke32(p + f(92, 56), (if has4 { 0x80 } else { 0 }) | if has6 { 0x100 } else { 0 });
+        // The servers of names and the gateways, whose entries have the same form.
+        for (wanted, kind, field) in [(names, F_NAMES, f(48, 28)), (gateways, F_WAY_OUT, f(208, 164))].iter() {
+            if !*wanted { continue; }
+            let mut link = p + *field;
+            let mut x = next_fact(&known, 0, peek(r + I_INDEX), *kind, family);
+            while x < known.count {
+                let q = base + next;
+                poke32(q, f(32, 24));
+                put_word(link, word, to + next);
+                link = q + 8;
+                put_word(q + f(16, 12), word, to + next + f(32, 24));
+                poke32(q + f(24, 16), convert(known.at + F_SIZE * x + F_VALUE, q + f(32, 24)));
+                next += entry;
+                x = next_fact(&known, x + 1, peek(r + I_INDEX), *kind, family);
+            }
+        }
+        // Dhcpv4Server, a SOCKET_ADDRESS.
+        let server = fact(&known, peek(r + I_INDEX), F_DHCP, AF_INET);
+        if server != 0 {
+            put_word(p + f(232, 184), word, to + next);
+            poke32(p + f(240, 188), convert(server, base + next));
+            next += 32;
+        }
+        // IP_ADAPTER_DHCP_ENABLED, IP_ADAPTER_IPV4_ENABLED and IP_ADAPTER_IPV6_ENABLED.
+        poke32(p + f(92, 56), (if server != 0 { 4 } else { 0 }) | (if has4 { 0x80 } else { 0 }) | if has6 { 0x100 } else { 0 });
     }
     s.w32(size_at, need)?;
     Ok(0)
 }
 
-/// GetAdaptersInfo: the old list, of IPv4 only. Partial: no gateways, DHCP servers or WINS servers.
+/// GetAdaptersInfo: the old list, of IPv4 only. Partial: no WINS servers.
 pub fn GetAdaptersInfo<S: Sys>(s: &S, to: u64, size_at: u64) -> Answer {
     if size_at == 0 { return Ok(ERROR_INVALID_PARAMETER); }
     let Some(i) = gather(s) else { return Ok(ERROR_NOT_ENOUGH_MEMORY); };
@@ -397,6 +496,7 @@ fn adapters_info<S: Sys>(s: &S, i: &Interfaces, to: u64, size_at: u64) -> Answer
     let f = |wide: u64, narrow: u64| if word == 4 { narrow } else { wide };
     let (whole, string) = if word == 4 { (640u64, 40u64) } else { (704, 48) };
     let each = scratch(s, 8 * 64);
+    let known = facts(s);
     let mut listed = 0u64;
     let mut extra = 0u64;
     let mut k = 0u64;
@@ -431,7 +531,6 @@ fn adapters_info<S: Sys>(s: &S, i: &Interfaces, to: u64, size_at: u64) -> Answer
         poke32(p + f(416, 412), peek(r + I_INDEX));
         // MIB_IF_TYPE_ETHERNET 6, or MIB_IF_TYPE_OTHER 1.
         poke32(p + f(420, 416), if peek(r + I_TYPE) == IF_TYPE_ETHERNET { 6 } else { 1 });
-        poke32(p + f(424, 420), 1);
         let mut j = 0u64;
         let mut last = 0u64;
         while j < n {
@@ -445,11 +544,17 @@ fn adapters_info<S: Sys>(s: &S, i: &Interfaces, to: u64, size_at: u64) -> Answer
             last = item;
             j += 1;
         }
-        // No gateway, DHCP server or WINS server: their strings say none.
-        dotted_zero(p + f(488, 468) + word);
-        dotted_zero(p + f(488, 468) + word + 16);
-        dotted_zero(p + f(536, 508) + word);
-        dotted_zero(p + f(536, 508) + word + 16);
+        // The gateway and DHCP's server. None is told by zeros.
+        for (kind, field) in [(F_WAY_OUT, f(488, 468)), (F_DHCP, f(536, 508))].iter() {
+            let h = fact(&known, peek(r + I_INDEX), *kind, AF_INET);
+            if h != 0 { dotted(s, h + 4, p + *field + word); } else { dotted_zero(p + *field + word); }
+            dotted_zero(p + *field + word + 16);
+            // DhcpEnabled.
+            if *kind == F_DHCP && h != 0 { poke32(p + f(424, 420), 1); }
+        }
+        // LeaseObtained and LeaseExpires, seconds since 1970.
+        let lease = fact(&known, peek(r + I_INDEX), F_LEASE, AF_UNSPEC);
+        if lease != 0 { put_word(p + f(688, 632), word, peek(lease)); put_word(p + f(696, 636), word, peek(lease + 8)); }
         a += 1;
     }
     s.w32(size_at, need)?;
@@ -656,14 +761,16 @@ pub fn GetUnicastIpAddressTable<S: Sys>(s: &S, family: u64, out: u64) -> Answer 
     Ok(0)
 }
 
-/// GetNetworkParams: FIXED_INFO with the host's name. Partial: no servers of names.
+/// GetNetworkParams: FIXED_INFO with the host's name, its domain and the servers of names.
 pub fn GetNetworkParams<S: Sys>(s: &S, to: u64, size_at: u64) -> Answer {
     let fixed = if s.small(to) { 584 } else { 600 };
     if size_at == 0 { return Ok(ERROR_INVALID_PARAMETER); }
     let room = s.r32(size_at)?;
-    if to == 0 || room < fixed { s.w32(size_at, fixed)?; return Ok(ERROR_BUFFER_OVERFLOW); }
-    let p = s.span(to, fixed, WRITE)?;
-    fill(p, 0, fixed);
+    let known = facts(s);
+    let need = fixed + (if fixed == 584 { 40 } else { 48 }) * more_servers(&known, 0);
+    if to == 0 || room < need { s.w32(size_at, need)?; return Ok(ERROR_BUFFER_OVERFLOW); }
+    let p = s.span(to, need, WRITE)?;
+    fill(p, 0, need);
     let name = scratch(s, 256);
     fill(name, 0, 256);
     let _ = s.net(crate::winsock::NET_HOST_NAME, name, 255, 0, 0, 0, 0);
@@ -672,8 +779,11 @@ pub fn GetNetworkParams<S: Sys>(s: &S, to: u64, size_at: u64) -> Answer {
     let mut k = 0u64;
     while k < n { if peek8(name + k) == 46 { n = k; break; } k += 1; }
     copy(p, name, least(n, 131));
-    // HYBRID_NODETYPE.
+    copy(p + 132, known.domain, least(c_length(known.domain), 131));
+    put_servers(s, &known, 0, p, to, if fixed == 584 { 268 } else { 272 }, fixed);
+    // HYBRID_NODETYPE, and EnableDns.
     poke32(p + if fixed == 584 { 308 } else { 320 }, 8);
+    poke32(p + if fixed == 584 { 580 } else { 592 }, 1);
     Ok(0)
 }
 
@@ -812,9 +922,35 @@ fn source_for<S: Sys>(s: &S, h: u64, size: u64, source: u64) -> Option<u64> {
     result
 }
 
-/// GetBestRoute2: the interface and source address for a destination, with the route as the default one.
-/// Partial: the route's next hop isn't known, so it is 0, and a destination on a network of the interface gets
-/// that network as its prefix only for the loopback's.
+/// Whether two of the host's addresses of one family begin with the same `bits` bits.
+fn same_network(a: u64, b: u64, bits: u64) -> bool {
+    let from = if peek8(a + 1) == HOST_INET6 { 8 } else { 4 };
+    let mut k = 0u64;
+    while k < bits {
+        if (peek8(a + from + k / 8) ^ peek8(b + from + k / 8)) & (0x80 >> (k % 8)) != 0 { return false; }
+        k += 1;
+    }
+    true
+}
+/// How many bits the network has that an address is on, by an interface's own addresses, or None if it is on none.
+fn network_of<S: Sys>(s: &S, index: u64, h: u64) -> Option<u64> {
+    let i = gather(s)?;
+    let each = scratch(s, 8 * 64);
+    let r = by_index(&i, index);
+    let n = if r == 0 { 0 } else { addresses_of(&i, r, if peek8(h + 1) == HOST_INET6 { AF_INET6 } else { AF_INET }, each) };
+    let (mut k, mut found) = (0u64, None);
+    while k < n {
+        let e = peek(each + 8 * k);
+        let bits = prefix_length(peek(e + 32));
+        if bits != 0 && found.is_none() && same_network(peek(e + 24), h, bits) { found = Some(bits); }
+        k += 1;
+    }
+    release(s, &i);
+    found
+}
+
+/// GetBestRoute2: the interface and source address for a destination, with the route: to the network of the interface's that it is on,
+/// or to all by the gateway.
 pub fn GetBestRoute2<S: Sys>(s: &S, _luid: u64, _index: u64, _source: u64, destination: u64, _options: u64, route: u64, best: u64) -> Answer {
     if destination == 0 || route == 0 || best == 0 { return Ok(ERROR_INVALID_PARAMETER); }
     let family = s.r16(destination)?;
@@ -834,6 +970,18 @@ pub fn GetBestRoute2<S: Sys>(s: &S, _luid: u64, _index: u64, _source: u64, desti
     poke16(r + 12, if peek8(h + 1) == HOST_INET6 { AF_INET6 } else { AF_INET });
     if kind == IF_TYPE_LOOPBACK { convert(h, r + 12); poke16(r + 14, 0); poke8(r + 40, if peek8(h + 1) == HOST_INET6 { 128 } else { 8 }); }
     poke16(r + 44, if peek8(h + 1) == HOST_INET6 { AF_INET6 } else { AF_INET });
+    if kind != IF_TYPE_LOOPBACK {
+        if let Some(bits) = network_of(s, index, h) {
+            let size = convert(h, r + 12);
+            poke16(r + 14, 0);
+            if size == 28 { poke32(r + 16, 0); }
+            clear_host(r + 12, bits);
+            poke8(r + 40, bits);
+        } else {
+            let way = fact(&facts(s), index, F_WAY_OUT, family);
+            if way != 0 { convert(way, r + 44); }
+        }
+    }
     poke32(r + 76, 0xFFFFFFFF);
     poke32(r + 80, 0xFFFFFFFF);
     poke32(r + 84, if kind == IF_TYPE_LOOPBACK { 256 } else { 25 });
