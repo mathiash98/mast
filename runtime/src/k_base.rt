@@ -401,11 +401,28 @@ fn system_info<S: Sys>(s: &S, to: u64, native: bool) -> Answer {
 }
 pub fn GetNativeSystemInfo<S: Sys>(s: &S, to: u64) -> Answer { system_info(s, to, true) }
 pub fn GetActiveProcessorCount<S: Sys>(s: &S, group: u64) -> Answer { if group != 0 && group != 0xFFFF { return fail(s, ERROR_BAD_PARAMETER); } Ok(s.processors()) }
-pub fn GetCurrentProcessorNumber<S: Sys>(_s: &S) -> Answer { Ok(0) }
-/// PROCESSOR_NUMBER: Group 0, Number 2, Reserved 3. Partial, as GetCurrentProcessorNumber: group 0, processor 0.
+/// GetCurrentProcessorNumber: the one that the Mac says, if the thread may run there, and otherwise the first that it may run on. So a
+/// thread that bound itself to a processor finds itself on it.
+pub fn GetCurrentProcessorNumber<S: Sys>(s: &S) -> Answer {
+    let mask = match object::get(s, object::THIS_THREAD, object::THREAD_OBJECT) { Ok(o) => bound(s, o), Err(_) => processors_mask(s) };
+    let at = s.processor() % most(s.processors(), 1);
+    Ok(if mask >> at & 1 != 0 { at } else { mask.trailing_zeros() as u64 })
+}
+/// All processors, a bit for each.
+pub fn processors_mask<S: Sys>(s: &S) -> u64 { let n = s.processors(); if n >= 64 { 0xFFFFFFFFFFFFFFFF } else { (1u64 << n) - 1 } }
+/// The processors that a thread or a process may run on. A thread's are those of its process while it has none of its own.
+pub fn bound<S: Sys>(s: &S, o: u64) -> u64 {
+    if peek(o + object::AFFINITY) != 0 { return peek(o + object::AFFINITY); }
+    if peek(o + object::TYPE) == object::THREAD_OBJECT {
+        if let Ok(p) = object::get(s, object::THIS_PROCESS, object::PROCESS_OBJECT) { if peek(p + object::AFFINITY) != 0 { return peek(p + object::AFFINITY); } }
+    }
+    processors_mask(s)
+}
+/// PROCESSOR_NUMBER: Group 0, Number 2, Reserved 3.
 pub fn GetCurrentProcessorNumberEx<S: Sys>(s: &S, to: u64) -> Answer {
+    let at = GetCurrentProcessorNumber(s)?;
     s.w16(to, 0)?;
-    s.w8(to + 2, 0)?;
+    s.w8(to + 2, at)?;
     s.w8(to + 3, 0)?;
     Ok(0)
 }
@@ -416,22 +433,26 @@ pub fn GetCurrentPackageId<S: Sys>(s: &S, length: u64, _buffer: u64) -> Answer {
     Ok(15700)
 }
 pub fn GetProcessAffinityMask<S: Sys>(s: &S, h: u64, own: u64, all: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    let mask = (1 << s.processors()) - 1;
-    s.w64(own, mask)?;
-    s.w64(all, mask)?;
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    s.w64(own, bound(s, o))?;
+    s.w64(all, processors_mask(s))?;
     Ok(1)
 }
 pub fn SetProcessAffinityMask<S: Sys>(s: &S, h: u64, mask: u64) -> Answer {
-    match object::get(s, h, object::PROCESS_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    if mask & ((1 << s.processors()) - 1) == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let o = match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    if mask == 0 || mask & !processors_mask(s) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    poke(o + object::AFFINITY, mask);
     Ok(1)
 }
 pub fn SetThreadAffinityMask<S: Sys>(s: &S, h: u64, mask: u64) -> Answer {
-    match object::get(s, h, object::THREAD_OBJECT) { Ok(_) => {}, Err(e) => return refuse(s, e) }
-    let all = (1 << s.processors()) - 1;
-    if mask & all == 0 { return fail(s, ERROR_BAD_PARAMETER); }
-    Ok(all)
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    let may = match object::get(s, object::THIS_PROCESS, object::PROCESS_OBJECT) { Ok(p) => bound(s, p), Err(_) => processors_mask(s) };
+    if mask == 0 || mask & !may != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let before = bound(s, o);
+    poke(o + object::AFFINITY, mask);
+    // What another thread binds is told by GetCurrentProcessorNumber alone.
+    if let Ok(own) = object::get(s, object::THIS_THREAD, object::THREAD_OBJECT) { if own == o { s.set_t(crate::state::BOUND, mask); } }
+    Ok(before)
 }
 pub fn GetPriorityClass<S: Sys>(s: &S, h: u64) -> Answer { match object::get(s, h, object::PROCESS_OBJECT) { Ok(o) => Ok(if peek(o + object::OWNER) == 0 { 0x20 } else { peek(o + object::OWNER) }), Err(e) => refuse(s, e) } }
 pub fn SetPriorityClass<S: Sys>(s: &S, h: u64, class: u64) -> Answer {
@@ -443,14 +464,34 @@ pub fn SetPriorityClass<S: Sys>(s: &S, h: u64, class: u64) -> Answer {
 pub fn GetThreadPriority<S: Sys>(s: &S, h: u64) -> Answer { match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => Ok(signed32(peek(o + object::OWNER))), Err(e) => { refuse(s, e)?; Ok(0x7FFFFFFF) } } }
 pub fn SetThreadPriority<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
     let level = signed32(level);
+    // THREAD_MODE_BACKGROUND_BEGIN and END, for the thread itself: less weight until it ends the mode, then what it
+    // had. Not the Mac's own background class, which would keep it off the fast processors even while they rest, as Windows doesn't.
+    if level == 0x10000 || level == 0x20000 {
+        let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+        if threads::records_of(o) != s.thread() { return fail(s, ERROR_BAD_PARAMETER); }
+        let (kept, begins) = (peek(o + object::IDEAL), level == 0x10000);
+        if (kept & object::BACKGROUND != 0) == begins { return fail(s, if begins { 400 } else { 401 }); }
+        poke(o + object::IDEAL, kept ^ object::BACKGROUND);
+        threads::prioritize(s, o, if begins { minus(2) } else { signed32(peek(o + object::OWNER)) });
+        return Ok(1);
+    }
     match object::get(s, h, object::THREAD_OBJECT) {
-        Ok(o) => if level.wrapping_add(2) <= 4 || level == 15 || level == minus(15) { poke(o + object::OWNER, level); threads::prioritize(s, o, level); Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) },
+        Ok(o) => if level.wrapping_add(2) <= 4 || level == 15 || level == minus(15) { poke(o + object::OWNER, level); if peek(o + object::IDEAL) & object::BACKGROUND == 0 { threads::prioritize(s, o, level); } Ok(1) } else { fail(s, ERROR_BAD_PARAMETER) },
         Err(e) => refuse(s, e),
     }
 }
 /// The whole time of the process counts as its own, since it has no other measure yet.
 pub fn GetProcessTimes<S: Sys>(s: &S, h: u64, made: u64, ended: u64, kernel: u64, user: u64) -> Answer {
     let o = match object::any(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    // Of one that this process started and that has ended, what the Mac counted until then.
+    if peek(o + object::TYPE) == object::PROCESS_OBJECT && peek(o + object::ENDED) != 0 {
+        let born = crate::peers::born(o);
+        s.w64(made, if born != 0 { born } else { peek(o + object::BORN) })?;
+        s.w64(ended, peek(o + object::ENDED))?;
+        s.w64(kernel, peek(o + object::SYSTEM_TIME))?;
+        s.w64(user, peek(o + object::USER_TIME))?;
+        return Ok(1);
+    }
     let ran = s.ticks() - s.p(START_TICKS);
     // What the Mac counted, or how long this process runs.
     let (in_user, in_system) = match crate::k_process::counted(s, o) { Some((user, system)) => (user * 5 / 12, system * 5 / 12), None => (if crate::child::other(o) { 0 } else { ran }, 0) };
@@ -512,13 +553,17 @@ pub fn version_holds<S: Sys>(s: &S, from: u64, which: u64, mask: u64) -> Result<
 pub fn VerifyVersionInfoW<S: Sys>(s: &S, from: u64, which: u64, mask: u64) -> Answer {
     if version_holds(s, from, which, mask)? { Ok(1) } else { fail(s, 1150) }
 }
+/// How much memory nobody needs or can go at once. The Mac keeps little of it, as it fills memory with files and makes room by compressing
+/// what rests, so that a program finds at least a quarter: games choose their pictures' sizes by this, and some don't start with less.
+fn left_memory<S: Sys>(s: &S) -> u64 { let all = s.memory(); most(least(crate::k_power::free_memory(s).0, all), all / 4) }
 pub fn GlobalMemoryStatusEx<S: Sys>(s: &S, to: u64) -> Answer {
     if s.r32(to)? != 64 { return fail(s, ERROR_BAD_PARAMETER); }
     let b = s.span(to, 64, WRITE)?;
     let all = s.memory();
-    poke32(b + 4, 50);
+    let left = left_memory(s);
+    poke32(b + 4, 100 - (left >> 20) * 100 / most(all >> 20, 1));
     poke(b + 8, all);
-    poke(b + 16, all / 2);
+    poke(b + 16, left);
     poke(b + 24, all * 2);
     poke(b + 32, all + all / 2);
     let room = if s.narrow() { s.p(NARROW) } else { 0x7FFFFFFE0000 };
@@ -639,11 +684,11 @@ pub fn GetModuleFileNameA<S: Sys>(s: &S, base: u64, to: u64, room: u64) -> Answe
 }
 pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
     let m = match if base == 0 { Some(module::nth(s, 0)) } else { module::at_base(s, base) } { Some(m) => m, None => return fail(s, ERROR_MOD_NOT_FOUND) };
-    let r = if name >> 16 == 0 { module::by_number(s, m, name, 0) } else {
+    let asked = if name >> 16 == 0 { module::Asked { name: 0, count: 0, number: name } } else {
         let n = s.length(name, 1)?;
-        module::by_name(s, m, s.span(name, n + 1, READ)?, n, 0)
+        module::Asked { name: s.span(name, n + 1, READ)?, count: n, number: 0 }
     };
-    match r {
+    match crate::loader_lock::address(s, m, asked)? {
         Ok(at) => Ok(at),
         Err(_) => {
             // With MAST_TRACE set, the name that isn't there is told.
@@ -663,8 +708,12 @@ pub fn GetProcAddress<S: Sys>(s: &S, base: u64, name: u64) -> Answer {
 }
 pub fn load_library<S: Sys>(s: &S, name: Wide, flags: u64) -> Answer {
     if name.count == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    // LOAD_WITH_ALTERED_SEARCH_PATH goes with none of the flags that say where to look, and LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR wants a whole path.
+    if flags & module::ANY_SEARCH != 0 && (flags & 8 != 0 || (flags & 0x100 != 0 && !module::is_whole(name))) { return fail(s, ERROR_BAD_PARAMETER); }
+    let look = module::look(s, name, flags);
+    let name = if look.only_system() { module::of_system(s, name) } else { name };
     // DONT_RESOLVE_DLL_REFERENCES 1, LOAD_LIBRARY_AS_DATAFILE 2, _AS_IMAGE_RESOURCE 0x20 and _AS_DATAFILE_EXCLUSIVE 0x40.
-    match if flags & 0x63 != 0 { module::load_data(s, name) } else { crate::loader_lock::load(s, name)? } {
+    match if flags & 0x63 != 0 { module::load_data(s, name, look) } else { crate::loader_lock::load(s, name, look)? } {
         Ok(m) => Ok(peek(m + module::BASE)),
         Err(e) => {
             // With MAST_TRACE set, the DLL that couldn't be loaded is told, as GetProcAddress tells a name.
@@ -980,7 +1029,7 @@ pub fn ReleaseSemaphore<S: Sys>(s: &S, h: u64, by: u64, old: u64) -> Answer { le
 const WAIT_FAILED: u64 = 0xFFFFFFFF;
 fn waited<S: Sys>(s: &S, r: u64) -> Answer { if r & 0x80000000 != 0 { refuse(s, r)?; Ok(WAIT_FAILED) } else { Ok(r) } }
 pub fn WaitForSingleObjectEx<S: Sys>(s: &S, h: u64, time: u64, alertable: u64) -> Answer {
-    let r = match object::any(s, h) {
+    let r = match object::awaited(s, h) {
         Ok(o) => if peek(o + object::TYPE) == object::KEY { OBJECT_TYPE_MISMATCH } else { let list = scratch(s, 8); poke(list, o); sync::wait(s, list, 1, false, sync::milliseconds(time), alertable & 0xFFFFFFFF != 0)? },
         Err(e) => e,
     };
@@ -1145,8 +1194,10 @@ pub const SECTION_SIZE: u64 = 72;
 const SECTION_PROTECT: u64 = 80;
 /// The host's file of a section of memory and 1, which its views share, or 0.
 const SECTION_MEMORY: u64 = 88;
-/// The name of that file in the session folder, a kept C string, when other processes may open it.
+/// The name of that file in the session folder, a kept C string, when other processes may open it. Or of the note about the file.
 const SECTION_SHARED: u64 = 96;
+/// The note that tells other processes which file a section with a name is of, and 1, or 0.
+const SECTION_NOTE: u64 = 112;
 /// Whether its creator gave it a DACL of its own: no handle then gets more access than the one it is made from.
 const SECTION_SEALED: u64 = 104;
 const FILE_MAP_COPY: u64 = 1;
@@ -1231,8 +1282,9 @@ pub fn new_section<S: Sys>(s: &S, h: u64, protect: u64, size: u64, name: Wide) -
     let (handle, old) = nt::create_object(s, SECTION, name, 0, 0, 0)?;
     if old { return Ok((handle, true)); }
     let o = object::get(s, handle, SECTION)?;
-    if file != 0 { poke(file + object::COUNT, peek(file + object::COUNT) + 1); }
     let mut existed = false;
+    // Another process may have a section of the other kind by this name.
+    if name.count != 0 && (if memory { from_note(s, o, name) } else { from_memory(s, o, name) }) { return Ok((handle, true)); }
     if memory {
         // Memory that its views share: by its name in the session, which other processes may open, or by none.
         let shared = if name.count != 0 { Some(shared_name(s, name)) } else { None };
@@ -1246,15 +1298,93 @@ pub fn new_section<S: Sys>(s: &S, h: u64, protect: u64, size: u64, name: Wide) -
                 if let Some(n) = shared { poke(o + SECTION_SHARED, keep_c(n)); }
                 existed = there;
                 whole = size;
+                let b = crate::own::scratch(s, 8);
+                poke(b, p);
+                if there { return Ok((handle, { poke(o + SECTION_SIZE, whole); poke(o + SECTION_PROTECT, memory_protect(s, fd)); true })); }
+                if shared.is_some() { let _ = s.set_attribute(fd, PROTECT, b, 8); }
             }
             // Without the session's folder, each view has its own pages.
             Err(_) => {}
         }
     }
+    let p = if image { p | IMAGE_SECTION } else { p };
+    if file != 0 {
+        if name.count != 0 && !note(s, o, name, file, whole, p) { return Ok((handle, true)); }
+        poke(file + object::COUNT, peek(file + object::COUNT) + 1);
+    }
     poke(o + SECTION_FILE, file);
     poke(o + SECTION_SIZE, whole);
-    poke(o + SECTION_PROTECT, if image { p | IMAGE_SECTION } else { p });
+    poke(o + SECTION_PROTECT, p);
     Ok((handle, existed))
+}
+/// Where a section's file in the session folder has the protection that it was made with.
+const PROTECT: &[u8] = b"mast.protect";
+fn memory_protect<S: Sys>(s: &S, fd: u64) -> u64 { let b = crate::own::scratch(s, 8); poke(b, 0); if s.attribute(fd, PROTECT, b, 8) == Ok(8) && peek(b) != 0 { peek(b) } else { 0x04 } }
+
+// The note about a section of a file: whether the rest is written, the section's size and protection, the file's volume and
+// number, the access that its handle had, and its path.
+const NOTE_ROOM: u64 = 4096;
+const NOTE_PATH: u64 = 56;
+/// Tells the session's other processes which file the new section `o` is of. False if another process had one by this name just
+/// then, which `o` is now.
+fn note<S: Sys>(s: &S, o: u64, name: Wide, file: u64, size: u64, protect: u64) -> bool {
+    let path = Wide { at: peek(file + crate::file::FULL), count: peek(file + crate::file::FULL + 8) };
+    if path.count == 0 || NOTE_PATH + 2 * path.count > NOTE_ROOM { return true; }
+    let n = note_name(s, name);
+    let Ok((fd, there, _)) = s.share(n, NOTE_ROOM) else { return true; };
+    if there { s.unshare(n, fd); if from_note(s, o, name) { return false; } return true; }
+    let b = crate::own::scratch(s, NOTE_ROOM);
+    let facts = [1, size, protect, peek(file + crate::file::VOLUME), peek(file + crate::file::ID), peek(file + crate::file::ACCESS), path.count];
+    for i in 0..7usize { poke(b + 8 * i as u64, facts[i]); }
+    crate::own::copy(b + NOTE_PATH, path.at, 2 * path.count);
+    let _ = s.write(fd, b + 8, NOTE_PATH - 8 + 2 * path.count, Some(8));
+    let _ = s.write(fd, b, 8, Some(0));
+    poke(o + SECTION_NOTE, fd + 1);
+    poke(o + SECTION_SHARED, keep_c(n));
+    true
+}
+fn note_name<S: Sys>(s: &S, name: Wide) -> u64 { let n = shared_name(s, name); poke8(n, 110); n }
+/// Makes `o` the section of a file that another process has by this name, if there is one.
+fn from_note<S: Sys>(s: &S, o: u64, name: Wide) -> bool {
+    let n = note_name(s, name);
+    let Ok((fd, _)) = s.open_shared(n) else { return false; };
+    let b = crate::own::scratch(s, NOTE_ROOM);
+    let mut tries = 0u64;
+    // It may be being written.
+    while tries < 100 { poke(b, 0); if s.read(fd, b, NOTE_ROOM, Some(0)).is_ok() && peek(b) != 0 { break; } s.sleep(1000); tries += 1; }
+    let file = if tries < 100 { noted_file(s, b) } else { 0 };
+    if file == 0 { s.unshare(n, fd); return false; }
+    poke(o + SECTION_NOTE, fd + 1);
+    poke(o + SECTION_SHARED, keep_c(n));
+    poke(o + SECTION_FILE, file);
+    poke(o + SECTION_SIZE, peek(b + 8));
+    poke(o + SECTION_PROTECT, peek(b + 16));
+    true
+}
+/// An object for the file of a note, or 0 if its path is another file's by now.
+fn noted_file<S: Sys>(s: &S, b: u64) -> u64 {
+    let path = Wide { at: b + NOTE_PATH, count: least(peek(b + 48), (NOTE_ROOM - NOTE_PATH) / 2) };
+    let Ok(spot) = crate::path::resolve(s, path) else { return 0; };
+    let Ok(f) = crate::file::find(s, spot.drive, spot.path) else { return 0; };
+    if f.stat.volume != peek(b + 24) || f.stat.id != peek(b + 32) { return 0; }
+    let p = peek(b + 16);
+    let Ok(fd) = s.open(f.root, f.path, if p == 0x04 || p == 0x40 { O_BOTH } else { O_READ }) else { return 0; };
+    let file = object::new(object::FILE);
+    let full = crate::own::keep_wide(path);
+    poke(file + object::COUNT, 1);
+    for (field, value) in [(crate::file::FD, fd), (crate::file::ACCESS, peek(b + 40)), (crate::file::SHARE, 7), (crate::file::STATE, crate::file::SEEKS),
+        (crate::file::VOLUME, f.stat.volume), (crate::file::ID, f.stat.id), (crate::file::FULL, full.at), (crate::file::FULL + 8, full.count)].iter() { poke(file + *field, *value); }
+    file
+}
+/// The same for a section of memory.
+fn from_memory<S: Sys>(s: &S, o: u64, name: Wide) -> bool {
+    let n = shared_name(s, name);
+    let Ok((fd, size)) = s.open_shared(n) else { return false; };
+    poke(o + SECTION_MEMORY, fd + 1);
+    poke(o + SECTION_SHARED, keep_c(n));
+    poke(o + SECTION_SIZE, size);
+    poke(o + SECTION_PROTECT, memory_protect(s, fd));
+    true
 }
 /// The name of a section's file in the session folder: a hash of its name, in which case matters as it does on
 /// Windows.
@@ -1278,6 +1408,7 @@ fn keep_c(c: u64) -> u64 { let k = keep(24); crate::own::copy(k, c, 18); k }
 pub fn section_closed<S: Sys>(s: &S, o: u64) {
     let file = peek(o + SECTION_FILE);
     if file != 0 { object::release(s, file); }
+    if peek(o + SECTION_NOTE) != 0 { s.unshare(peek(o + SECTION_SHARED), peek(o + SECTION_NOTE) - 1); give_back(peek(o + SECTION_SHARED)); }
     let memory = peek(o + SECTION_MEMORY);
     if memory != 0 {
         let shared = peek(o + SECTION_SHARED);
@@ -1314,23 +1445,17 @@ pub fn section_taken<S: Sys>(s: &S, fd: u64, host: u64, size: u64, protect: u64,
 }
 /// A section that another process of the session made, by its name.
 fn shared_section<S: Sys>(s: &S, name: Wide) -> Answer {
-    let host = shared_name(s, name);
-    let Ok((fd, size)) = s.open_shared(host) else { return fail(s, ERROR_FILE_NOT_FOUND); };
-    let (handle, _) = match nt::create_object(s, SECTION, name, 0, 0, 0) { Ok(x) => x, Err(e) => { s.unshare(host, fd); return refuse(s, e); } };
-    let o = object::get(s, handle, SECTION).unwrap_or(0);
-    poke(o + SECTION_MEMORY, fd + 1);
-    poke(o + SECTION_SHARED, keep_c(host));
-    poke(o + SECTION_SIZE, size);
-    poke(o + SECTION_PROTECT, 0x04);
-    Ok(handle)
+    let o = object::new(SECTION);
+    if !from_memory(s, o, name) && !from_note(s, o, name) { give_back(o); return fail(s, ERROR_FILE_NOT_FOUND); }
+    object::set_name(o, object::full_name(s, name));
+    object::open(s, o)
 }
 pub fn open_section<S: Sys>(s: &S, name: Wide) -> Answer {
     if object::named(s, object::full_name(s, name)).is_some() { return opened(s, SECTION, name); }
     shared_section(s, name)
 }
 
-/// Partial: of the security attributes' descriptor only whether there is a DACL counts. A section of a file that has a name is one other processes
-/// can't open.
+/// Partial: of the security attributes' descriptor only whether there is a DACL counts.
 pub fn CreateFileMappingW<S: Sys>(s: &S, h: u64, security: u64, protect: u64, high: u64, low: u64, name: u64) -> Answer {
     let w = object_text(s, name, false)?;
     let on = passes(s, security)?;
@@ -1369,11 +1494,20 @@ pub fn new_view_in<S: Sys>(s: &S, h: u64, access: u64, offset: u64, size: u64, a
     let Some(base) = vm::view_at(s, at, length, protect, grain) else { return Err(if at != 0 { CONFLICTING_ADDRESSES } else { NO_MEMORY }); };
     if grain != 0xFFFF { vm::mark_replaced(s, base); }
     let whole = (length + 0xFFF) & !0xFFF;
-    if file != 0 && !s.map_file(base, whole, peek(file + crate::file::FD), offset, writes) { vm::drop_view(s, base); return Err(NO_MEMORY); }
+    // A view that only reads has the file's pages as well: it sees what others write. One for code keeps its own, as the Mac may
+    // want code signed, and a tape has them as they were.
+    let mut how = if writes { vm::VIEW_WRITES } else if copies || executes || s.taped() { vm::VIEW_OWN } else { vm::VIEW_READS };
+    if file != 0 {
+        let fd = peek(file + crate::file::FD);
+        if how == vm::VIEW_READS && !s.map_file(base, whole, fd, offset, how) { how = vm::VIEW_OWN; }
+        if how != vm::VIEW_READS && !s.map_file(base, whole, fd, offset, how) { vm::drop_view(s, base); return Err(NO_MEMORY); }
+    }
     // Every view of a section of memory has its pages, unless it copies what it writes.
     let memory = peek(o + SECTION_MEMORY);
-    if memory != 0 && !s.map_file(base, whole, memory - 1, offset, !copies) { vm::drop_view(s, base); return Err(NO_MEMORY); }
-    if !vm::view_pages(s, base, whole, protect) { vm::drop_view(s, base); return Err(NO_MEMORY); }
+    if memory != 0 { how = if copies { vm::VIEW_OWN } else { vm::VIEW_WRITES }; }
+    if memory != 0 && !s.map_file(base, whole, memory - 1, offset, how) { vm::drop_view(s, base); return Err(NO_MEMORY); }
+    if file == 0 && memory == 0 { how = vm::VIEW_OWN; }
+    if !vm::view_pages(s, base, whole, protect, how) { vm::drop_view(s, base); return Err(NO_MEMORY); }
     Ok(base)
 }
 /// A view of an image's section: the whole image, laid out as the loader lays out one, with its sections' rights
@@ -1439,9 +1573,10 @@ pub fn GlobalMemoryStatus<S: Sys>(s: &S, to: u64) -> Answer {
     let all = if s.narrow() { least(s.memory(), 0x7FFFFFFF) } else { s.memory() };
     let b = s.span(to, 56, WRITE)?;
     poke32(b, 56);
-    poke32(b + 4, 50);
+    let left = left_memory(s);
+    poke32(b + 4, 100 - (left >> 20) * 100 / most(s.memory() >> 20, 1));
     poke(b + 8, all);
-    poke(b + 16, all / 2);
+    poke(b + 16, least(left, all));
     poke(b + 24, if s.narrow() { 0xFFFFFFFF } else { all * 2 });
     poke(b + 32, if s.narrow() { 0xFFFFFFFF } else { all + all / 2 });
     let room = if s.narrow() { s.p(NARROW) } else { 0x7FFFFFFE0000 };

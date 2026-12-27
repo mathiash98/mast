@@ -47,6 +47,10 @@ const ENDED: u64 = 128;
 pub const MAILSLOT: u64 = 256;
 /// Among what another process gets to know, not in P_STATE: an instance that still listens, with the pipe's socket.
 const LISTENS: u64 = 512;
+/// A thread reads a message of it, whose size comes first: another one's turn is after that.
+const READING: u64 = 2048;
+/// A thread writes what there was no room for at once: the Mac would let others' bytes in between.
+const WRITING: u64 = 4096;
 /// No pipe, but where they are: what `\\??\\pipe\\` opens. Names start from it.
 const ALL_PIPES: u64 = 1024;
 
@@ -69,25 +73,33 @@ const ERROR_PIPE_BUSY: u64 = 231;
 const ERROR_NO_DATA: u64 = 232;
 const ERROR_PIPE_CONNECTED: u64 = 535;
 const ERROR_PIPE_LISTENING: u64 = 536;
-const ERROR_IO_INCOMPLETE: u64 = 996;
 const ERROR_IO_PENDING: u64 = 997;
 const ERROR_SEM_TIMEOUT: u64 = 121;
 
 // What a thread of the host does for a request.
 const DO_ACCEPT: u64 = 1;
 const DO_READ: u64 = 2;
+const DO_WRITE: u64 = 3;
 /// A record for `child::watch` of this kind is a request on a pipe.
 pub const PIPE_WORK: u64 = 1;
 
 fn is_hid(n: Wide) -> bool { text::upper(n.get(0)) == 72 && text::upper(n.get(1)) == 73 && text::upper(n.get(2)) == 68 && n.get(3) == 35 }
 /// The name of a pipe without `\\.\pipe\`, or None for a name that isn't one.
 pub fn pipe_name(name: Wide) -> Option<Wide> {
+    // Slashes serve as well after a dot, and the machine may be said by the name that each has for itself.
+    if meant(name, b"\\\\.\\pipe\\") { return Some(name.from(9)); }
+    if meant(name, b"\\\\localhost\\pipe\\") { return Some(name.from(17)); }
     // Node.js makes those between it and a child by the name \\?\pipe\uv\..., and so does every launcher made with Electron.
-    if name.starts(b"\\\\.\\pipe\\") || name.starts(b"\\\\?\\pipe\\") || name.starts(b"\\??\\pipe\\") { return Some(name.from(9)); }
+    if name.starts(b"\\\\?\\pipe\\") || name.starts(b"\\??\\pipe\\") { return Some(name.from(9)); }
     // A HID device is the pipe of its path, which the input bridge serves, see bridges/input/hid.cpp.
     if name.count > 8 && (name.starts(b"\\\\?\\") || name.starts(b"\\\\.\\")) && is_hid(name.from(4)) { return Some(name.from(4)); }
     if name.starts(b"\\Device\\NamedPipe\\") { return Some(name.from(18)); }
     None
+}
+fn meant(name: Wide, start: &[u8]) -> bool {
+    if name.count < start.len() as u64 { return false; }
+    for i in 0..start.len() { let c = name.get(i as u64); if crate::own::lower(if c == 47 { 92 } else { c }) != start[i] as u64 { return false; } }
+    true
 }
 /// The name of its socket in the session folder: a hash of the name in capitals, as Windows' names of pipes
 /// differ in no case, as a C string.
@@ -97,7 +109,7 @@ fn host_name<S: Sys>(s: &S, rest: Wide) -> u64 {
     if rest.count > 4 && is_hid(rest) { h ^= s.id() & !3; }
     let mut i = 0u64;
     while i < rest.count {
-        let c = text::upper(rest.get(i));
+        let c = if rest.get(i) == 47 { 92 } else { text::upper(rest.get(i)) };
         h = (h ^ (c & 0xFF)).wrapping_mul(0x100000001B3);
         h = (h ^ (c >> 8)).wrapping_mul(0x100000001B3);
         i += 1;
@@ -372,6 +384,24 @@ pub fn receive<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Result<(u64, bool),
         if n == 0 && size != 0 { return Err(PIPE_BROKEN); }
         return Ok((n, false));
     }
+    // One reader at a time: between a message's size and the message another would read a piece of it as a size.
+    loop {
+        if peek(o + P_STATE) & READING != 0 { crate::sync::pause(s, 1000, false).map_err(|_| PIPE_BROKEN)?; continue; }
+        if peek(o + P_LEFT) != 0 { break; }
+        // The look itself lets others run, one of which may have begun to read.
+        let there = s.readable(fd, 0);
+        if peek(o + P_STATE) & READING != 0 { continue; }
+        if there { break; }
+        s.readable(fd, crate::sync::FOREVER);
+    }
+    if peek(o + FD) != fd { return Err(PIPE_BROKEN); }
+    poke(o + P_STATE, peek(o + P_STATE) | READING);
+    let r = message(s, o, fd, to, size);
+    poke(o + P_STATE, peek(o + P_STATE) & !READING);
+    r
+}
+/// The same of a pipe of messages, for the one reader that it has now.
+fn message<S: Sys>(s: &S, o: u64, fd: u64, to: u64, size: u64) -> Result<(u64, bool), u64> {
     if peek(o + P_LEFT) == 0 {
         let header = scratch(s, 8);
         poke(header, 0);
@@ -384,7 +414,7 @@ pub fn receive<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Result<(u64, bool),
     let want = if size < left { size } else { left };
     if want != 0 && !fill(s, fd, to, want)? { return Err(PIPE_BROKEN); }
     poke(o + P_LEFT, left - want);
-    Ok((want, left > want && state & READ_MESSAGES != 0))
+    Ok((want, left > want && peek(o + P_STATE) & READ_MESSAGES != 0))
 }
 /// Reads so many bytes, or tells that the stream ended first.
 pub fn fill<S: Sys>(s: &S, fd: u64, to: u64, size: u64) -> Result<bool, u64> {
@@ -401,13 +431,67 @@ fn send<S: Sys>(s: &S, o: u64, from: u64, size: u64) -> Result<u64, u64> {
     let state = peek(o + P_STATE);
     if state & CONNECTED == 0 { return Err(if state & SERVER != 0 && fd == NONE_FD { PIPE_LISTENING } else { PIPE_CLOSING }); }
     let broken = |e: u64| if e == 32 || e == 57 { PIPE_CLOSING } else { from_host(e) };
-    if state & MESSAGES != 0 {
-        let header = scratch(s, 8);
-        poke32(header, size);
-        s.write(fd, header, 4, None).map_err(broken)?;
+    while peek(o + P_STATE) & WRITING != 0 || writes_wait(o, 0) { crate::sync::pause(s, 1000, false).map_err(|_| PIPE_CLOSING)?; }
+    if peek(o + FD) != fd { return Err(PIPE_CLOSING); }
+    // The size and the message at once: what another thread or process writes comes before or after both.
+    let own = if state & MESSAGES != 0 { with_size(from, size) } else { 0 };
+    let (at, all) = if own != 0 { (own, size + 4) } else { (from, size) };
+    let r = match push(s, fd, scratch(s, 64), at, all) {
+        Ok(n) if n < all => {
+            poke(o + P_STATE, peek(o + P_STATE) | WRITING);
+            let r = s.write(fd, at + n, all - n, None).map_err(broken);
+            poke(o + P_STATE, peek(o + P_STATE) & !WRITING);
+            r
+        }
+        r => r,
+    };
+    if own != 0 { give_back(own); }
+    r.map(|_| size)
+}
+fn with_size(from: u64, size: u64) -> u64 {
+    let whole = keep(size + 4);
+    poke32(whole, size);
+    crate::own::copy(whole + 4, from, size);
+    whole
+}
+/// Writes as much as fits now, from `at` with a msghdr's room at `m`: how much that was.
+fn push<S: Sys>(s: &S, fd: u64, m: u64, at: u64, size: u64) -> Result<u64, u64> {
+    let mut done = 0u64;
+    while done < size {
+        for i in 0..6u64 { poke(m + 8 * i, 0); }
+        poke(m + 16, m + 48);
+        poke32(m + 24, 1);
+        poke(m + 48, at + done);
+        poke(m + 56, size - done);
+        // MSG_DONTWAIT, which the Mac doesn't keep to for a local socket that sends, and MSG_NBIO of its kernel, which it does.
+        match s.net(crate::winsock::NET_SEND_MESSAGE, fd, m, 0x20080, 0, 0, 0) {
+            Ok(n) => done += n,
+            Err(4) => {}
+            Err(35) => break,
+            Err(e) => return Err(if e == 32 || e == 57 { PIPE_CLOSING } else { from_host(e) }),
+        }
     }
-    if size != 0 { s.write(fd, from, size, None).map_err(broken)?; }
-    Ok(size)
+    Ok(done)
+}
+fn writes_wait(o: u64, before: u64) -> bool {
+    let mut at = peek(o + P_REQUESTS);
+    while at != 0 && at != before { if peek(at + W_DO) == DO_WRITE { return true; } at = peek(at + W_NEXT); }
+    false
+}
+/// A write that may end later: SUCCESS if all of it fitted, PENDING if the rest goes on.
+fn write_later<S: Sys>(s: &S, o: u64, from: u64, size: u64, asked: Asked) -> Result<u64, Fault> {
+    let state = peek(o + P_STATE);
+    if peek(o + ACCESS) & 2 == 0 { return Ok(ACCESS_DENIED); }
+    if state & CONNECTED == 0 { return Ok(if state & SERVER != 0 && peek(o + FD) == NONE_FD { PIPE_LISTENING } else { PIPE_CLOSING }); }
+    let own = if state & MESSAGES != 0 { with_size(from, size) } else { 0 };
+    let (at, all) = if own != 0 { (own, size + 4) } else { (from, size) };
+    let sent = if state & WRITING != 0 || writes_wait(o, 0) { Ok(0) } else { push(s, peek(o + FD), scratch(s, 64), at, all) };
+    let status = match sent {
+        Ok(n) => if n == all { SUCCESS } else { return begin(s, o, DO_WRITE, at, all, asked, own, n); },
+        Err(e) => e,
+    };
+    if own != 0 { give_back(own); }
+    Ok(status)
 }
 /// What file::read does with a pipe.
 pub fn read<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Result<u64, u64> { receive(s, o, to, size).map(|(n, _)| n) }
@@ -425,7 +509,7 @@ pub fn read_file<S: Sys>(s: &S, o: u64, place: u64, size: u64, got: u64, overlap
     let fd = peek(o + FD);
     let ready = state & CONNECTED == 0 || peek(o + P_LEFT) != 0 || s.readable(fd, 0);
     if !ready {
-        if overlapped != 0 && state & OVERLAPPED != 0 { return begin(s, o, DO_READ, place, size, overlapped); }
+        if overlapped != 0 && state & OVERLAPPED != 0 { return pending(s, begin(s, o, DO_READ, place, size, by_overlapped(s, overlapped), 0, 0)?); }
         if state & NOWAIT != 0 { return fail(s, ERROR_NO_DATA); }
         if !await_data(s, fd) {
             k_files::finished(s, o, overlapped, CANCELLED, 0)?;
@@ -438,17 +522,39 @@ pub fn read_file<S: Sys>(s: &S, o: u64, place: u64, size: u64, got: u64, overlap
     s.want32(got, n)?;
     if status == SUCCESS { Ok(1) } else { refuse(s, status) }
 }
-/// WriteFile on a pipe: done at once.
+/// WriteFile on a pipe: done at once if there is room, or if the caller is to wait.
 pub fn write_file<S: Sys>(s: &S, o: u64, place: u64, size: u64, got: u64, overlapped: u64) -> Answer {
     meet(s, o);
-    let r = write(s, o, place, size);
+    let r = if overlapped != 0 && peek(o + P_STATE) & (OVERLAPPED | MAILSLOT) == OVERLAPPED {
+        match write_later(s, o, place, size, by_overlapped(s, overlapped))? { SUCCESS => Ok(size), PENDING => return fail(s, ERROR_IO_PENDING), e => Err(e) }
+    } else { write(s, o, place, size) };
     let (status, n) = match r { Ok(n) => (SUCCESS, n), Err(e) => (e, 0) };
     k_files::finished(s, o, overlapped, status, n)?;
     s.want32(got, n)?;
     if status == SUCCESS { Ok(1) } else { refuse(s, status) }
 }
 
+/// NtReadFile and NtWriteFile on a pipe that was opened for requests that end later: None if this one ends now.
+pub fn ask_native<S: Sys>(s: &S, o: u64, read: bool, place: u64, size: u64, io: u64, event: u64, routine: u64, context: u64) -> Result<Option<u64>, Fault> {
+    if peek(o + P_STATE) & (OVERLAPPED | MAILSLOT) != OVERLAPPED { return Ok(None); }
+    meet(s, o);
+    let asked = Asked { native: true, io, event, routine, context };
+    if !read {
+        let r = write_later(s, o, place, size, asked)?;
+        return Ok(Some(r));
+    }
+    let state = peek(o + P_STATE);
+    if peek(o + ACCESS) & 1 == 0 || state & (CONNECTED | NOWAIT) != CONNECTED || peek(o + P_LEFT) != 0 || (peek(o + P_REQUESTS) == 0 && s.readable(peek(o + FD), 0)) { return Ok(None); }
+    Ok(Some(begin(s, o, DO_READ, place, size, asked, 0, 0)?))
+}
+
 // Requests on threads of the host.
+
+/// Who hears of a request's end: an OVERLAPPED's program, or that of an IO_STATUS_BLOCK with all the rest beside it.
+#[derive(Clone, Copy)]
+struct Asked { native: bool, io: u64, event: u64, routine: u64, context: u64 }
+fn by_overlapped<S: Sys>(s: &S, overlapped: u64) -> Asked { Asked { native: false, io: overlapped, event: 0, routine: s.t(IO_ROUTINE), context: 0 } }
+fn pending<S: Sys>(s: &S, status: u64) -> Answer { if status == PENDING { fail(s, ERROR_IO_PENDING) } else { refuse(s, status) } }
 
 // A request's record: what child::watch reads first, and then its own.
 const W_OBJECT: u64 = 0;
@@ -466,20 +572,26 @@ const W_REQUESTER: u64 = 88;
 /// done.
 const W_NEXT: u64 = 96;
 const W_STAGE: u64 = 104;
-const W_SIZE_OF: u64 = 112;
+/// Of NtReadFile and NtWriteFile: 1, their event and their context.
+const W_NATIVE: u64 = 112;
+const W_EVENT: u64 = 120;
+const W_CONTEXT: u64 = 128;
+/// Of a write: how much of it went, and its message with the size before it, to be given back.
+const W_DONE: u64 = 136;
+const W_OWN: u64 = 144;
+const W_SIZE_OF: u64 = 152;
 const AT_WORK: u64 = 1;
 const GIVEN_UP: u64 = 2;
 /// How often a request's thread looks whether it was cancelled: each second.
 const LOOK: u64 = 10000000;
 
-/// Starts a request that will finish later: the OVERLAPPED says it is pending, its event isn't set, and ReadFile
-/// or ConnectNamedPipe gives ERROR_IO_PENDING.
-fn begin<S: Sys>(s: &S, o: u64, what: u64, place: u64, size: u64, overlapped: u64) -> Answer {
-    crate::layout::set_result(s, overlapped, PENDING, 0)?;
-    let event = crate::layout::event(s, overlapped)? & !1;
-    if event != 0 { crate::nt::set_event(s, event, 0, 0)?; }
+/// Starts a request that will finish later: the OVERLAPPED says it is pending, its event isn't set, and this gives PENDING.
+fn begin<S: Sys>(s: &S, o: u64, what: u64, place: u64, size: u64, asked: Asked, own: u64, done: u64) -> Answer {
     let w = s.new_thread();
-    if w == 0 { return refuse(s, NO_MEMORY); }
+    if w == 0 { if own != 0 { give_back(own); } return Ok(NO_MEMORY); }
+    if asked.native {
+        if asked.event != 0 { crate::nt::set_event(s, asked.event, 0, 0)?; } else { object::file_busy(o); }
+    } else { k_files::begun(s, o, asked.io)?; }
     // It never holds the runtime's lock while it waits, so it doesn't let go of it.
     poke(w + LOCKS, 0);
     let record = keep(W_SIZE_OF);
@@ -489,8 +601,15 @@ fn begin<S: Sys>(s: &S, o: u64, what: u64, place: u64, size: u64, overlapped: u6
     poke(record + W_DO, what);
     poke(record + W_PLACE, place);
     poke(record + W_SIZE, size);
-    poke(record + W_OVERLAPPED, overlapped);
-    poke(record + W_ROUTINE, s.t(IO_ROUTINE));
+    poke(record + W_OVERLAPPED, asked.io);
+    poke(record + W_ROUTINE, asked.routine);
+    poke(record + W_NATIVE, if asked.native { 1 } else { 0 });
+    poke(record + W_EVENT, asked.event);
+    poke(record + W_CONTEXT, asked.context);
+    poke(record + W_DONE, done);
+    poke(record + W_OWN, own);
+    // A message that went in part goes on to its end.
+    if own != 0 && done != 0 { poke(record + W_STAGE, AT_WORK); }
     poke(record + W_REQUESTER, s.thread());
     poke(record + W_FD, if what == DO_ACCEPT { peek(peek(o + P_SERVER) + R_SOCKET) } else { peek(o + FD) });
     poke(o + COUNT, peek(o + COUNT) + 1);
@@ -498,13 +617,14 @@ fn begin<S: Sys>(s: &S, o: u64, what: u64, place: u64, size: u64, overlapped: u6
     if !s.watch(record) {
         poke(o + COUNT, peek(o + COUNT) - 1);
         poke(o + P_PENDING, peek(o + P_PENDING) - 1);
+        if own != 0 { give_back(own); }
         give_back(record);
-        return refuse(s, NO_MEMORY);
+        return Ok(NO_MEMORY);
     }
     let mut at = o + P_REQUESTS;
     while peek(at) != 0 { at = peek(at) + W_NEXT; }
     poke(at, record);
-    fail(s, ERROR_IO_PENDING)
+    Ok(PENDING)
 }
 fn take_out(o: u64, record: u64) {
     let mut at = o + P_REQUESTS;
@@ -521,7 +641,7 @@ pub fn cancel<S: Sys>(s: &S, o: u64, overlapped: u64, mine: bool) -> bool {
         if peek(record + W_STAGE) == 0 && (overlapped == 0 || peek(record + W_OVERLAPPED) == overlapped) && (!mine || peek(record + W_REQUESTER) == s.thread()) {
             poke(record + W_STAGE, GIVEN_UP);
             take_out(o, record);
-            ended(s, o, record, CANCELLED, 0);
+            ended(s, o, record, CANCELLED, peek(record + W_DONE));
             any = true;
         }
         record = next;
@@ -530,6 +650,10 @@ pub fn cancel<S: Sys>(s: &S, o: u64, overlapped: u64, mine: bool) -> bool {
 }
 fn ended<S: Sys>(s: &S, o: u64, record: u64, status: u64, n: u64) {
     let overlapped = peek(record + W_OVERLAPPED);
+    if peek(record + W_NATIVE) != 0 {
+        let _ = crate::nt::io_ended(s, o, peek(record + W_EVENT), peek(record + W_ROUTINE), peek(record + W_REQUESTER), peek(record + W_CONTEXT), overlapped, status, n);
+        return;
+    }
     let _ = k_files::completed(s, o, overlapped, status, n);
     if peek(record + W_ROUTINE) != 0 {
         crate::sync::queue_apc(s, peek(record + W_REQUESTER), peek(record + W_ROUTINE), win32(status), n, overlapped);
@@ -555,20 +679,22 @@ pub fn work(record: u64) -> u64 {
     let o = peek(record + W_OBJECT);
     let (what, place, size, fd) = (peek(record + W_DO), peek(record + W_PLACE), peek(record + W_SIZE), peek(record + W_FD));
     let (mut status, mut n) = (SUCCESS, 0u64);
+    if what == DO_WRITE { status = write_on(&s, o, record, place, size, fd); n = if status == SUCCESS && peek(record + W_OWN) != 0 { size - 4 } else { peek(record + W_DONE) }; }
     // Until there is something, the request can be cancelled.
-    loop {
+    while what != DO_WRITE {
         let there = peek(record + W_STAGE) == GIVEN_UP || s.readable(fd, LOOK);
         s.take_lock();
         if peek(record + W_STAGE) == GIVEN_UP { break; }
         // Reads end in their order.
         let first = what == DO_ACCEPT || peek(o + P_REQUESTS) == record;
         // Another instance's thread may have taken the client.
-        if there && first && s.readable(fd, 0) { poke(record + W_STAGE, AT_WORK); break; }
+        if there && first && (what == DO_ACCEPT || peek(o + P_STATE) & READING == 0) && s.readable(fd, 0) { poke(record + W_STAGE, AT_WORK); break; }
         s.let_lock_go();
         if there { s.sleep(10000); }
     }
     if peek(record + W_STAGE) == AT_WORK {
-        if what == DO_ACCEPT {
+        if what == DO_WRITE {
+        } else if what == DO_ACCEPT {
             match s.take(fd) {
                 // Unless the pipe got a client otherwise.
                 Ok(f) => if peek(o + FD) == NONE_FD { connected(o, f); } else { s.close(f); status = PIPE_BROKEN; },
@@ -577,13 +703,18 @@ pub fn work(record: u64) -> u64 {
         } else if peek(o + FD) != fd {
             status = PIPE_BROKEN;
         } else {
+            // The turn is this thread's.
+            let messages = peek(o + P_STATE) & MESSAGES != 0;
+            if messages { poke(o + P_STATE, peek(o + P_STATE) | READING); }
             s.let_lock_go();
-            match receive(&s, o, place, size) { Ok((got, more)) => { n = got; if more { status = BUFFER_OVERFLOW; } } Err(e) => status = e }
+            let r = if messages { message(&s, o, fd, place, size) } else { receive(&s, o, place, size) };
             s.take_lock();
+            if messages { poke(o + P_STATE, peek(o + P_STATE) & !READING); }
+            match r { Ok((got, more)) => { n = got; if more { status = BUFFER_OVERFLOW; } } Err(e) => status = e }
         }
         take_out(o, record);
         // The last that read a pipe which was disconnected meanwhile.
-        if what == DO_READ && peek(o + FD) != fd && peek(o + P_REQUESTS) == 0 { s.close(fd); }
+        if what != DO_ACCEPT && peek(o + FD) != fd && peek(o + P_REQUESTS) == 0 { s.close(fd); }
         ended(&s, o, record, status, n);
     }
     poke(o + P_PENDING, peek(o + P_PENDING) - 1);
@@ -591,13 +722,43 @@ pub fn work(record: u64) -> u64 {
     s.let_lock_go();
     s.drop_scratch();
     give_back(s.thread);
+    if peek(record + W_OWN) != 0 { give_back(peek(record + W_OWN)); }
     give_back(record);
     0
+}
+/// Writes the rest of what a request has whenever there is room, with the lock held at the end as at every step: how it ended.
+fn write_on(s: &Mac, o: u64, record: u64, from: u64, size: u64, fd: u64) -> u64 {
+    let (m, p) = (scratch(s, 64), scratch(s, 8));
+    loop {
+        s.take_lock();
+        if peek(record + W_STAGE) == GIVEN_UP { return CANCELLED; }
+        // Writes go in their order.
+        let first = peek(o + P_STATE) & WRITING == 0 && !writes_wait(o, record);
+        let mut status = PENDING;
+        if peek(o + FD) != fd { status = PIPE_CLOSING; } else if first {
+            let done = peek(record + W_DONE);
+            match push(s, fd, m, from + done, size - done) {
+                Ok(n) => {
+                    poke(record + W_DONE, done + n);
+                    if done + n == size { status = SUCCESS; } else if done + n != 0 && peek(record + W_OWN) != 0 { poke(record + W_STAGE, AT_WORK); }
+                }
+                Err(e) => status = e,
+            }
+        }
+        if status != PENDING { poke(record + W_STAGE, AT_WORK); return status; }
+        s.let_lock_go();
+        if first {
+            // POLLOUT, for a second.
+            poke32(p, fd);
+            poke32(p + 4, 4);
+            let _ = s.net(crate::winsock::NET_POLL, p, 1, 1000, 0, 0, 0);
+        } else { s.sleep(10000); }
+    }
 }
 /// What another process gets to know of a connected end: how it is, and what is left of a message.
 pub fn given(o: u64) -> (u64, u64) {
     if listening(o) != NONE_FD { return (peek(o + P_STATE) | LISTENS | peek(peek(o + P_SERVER) + R_MOST) << 32, peek(o + P_SIZES)); }
-    (peek(o + P_STATE) & !SERVER, peek(o + P_LEFT))
+    (peek(o + P_STATE) & !(SERVER | READING | WRITING), peek(o + P_LEFT))
 }
 /// The socket of a server's instance that waits for its client, for another process to serve the pipe with, or no descriptor.
 /// Crashpad starts its handler so: it makes the pipe, and the handler that inherits it asks for its name and goes on with it.
@@ -672,10 +833,15 @@ pub fn ConnectNamedPipe<S: Sys>(s: &S, h: u64, overlapped: u64) -> Answer {
         // A client came before: Windows says so with an error.
         let fd = match s.take(socket) { Ok(fd) => fd, Err(e) => return refuse(s, from_host(e)) };
         connected(o, fd);
-        k_files::finished(s, o, overlapped, SUCCESS, 0)?;
+        // No port hears of it, as the call failed.
+        if overlapped != 0 {
+            crate::layout::set_result(s, overlapped, SUCCESS, 0)?;
+            let event = crate::layout::event(s, overlapped)? & !1;
+            if event != 0 { crate::nt::set_event(s, event, 1, 0)?; }
+        }
         return fail(s, ERROR_PIPE_CONNECTED);
     }
-    if overlapped != 0 && state & OVERLAPPED != 0 { return begin(s, o, DO_ACCEPT, 0, 0, overlapped); }
+    if overlapped != 0 && state & OVERLAPPED != 0 { return pending(s, begin(s, o, DO_ACCEPT, 0, 0, by_overlapped(s, overlapped), 0, 0)?); }
     if state & NOWAIT != 0 { return fail(s, ERROR_PIPE_LISTENING); }
     let fd = match s.take(socket) { Ok(fd) => fd, Err(e) => return refuse(s, from_host(e)) };
     if peek(o + FD) != NONE_FD { s.close(fd); return refuse(s, PIPE_BROKEN); }
@@ -894,17 +1060,3 @@ pub fn GetNamedPipeClientProcessId<S: Sys>(s: &S, h: u64, to: u64) -> Answer { p
 pub fn GetNamedPipeServerProcessId<S: Sys>(s: &S, h: u64, to: u64) -> Answer { process_at(s, h, to, false) }
 pub fn GetNamedPipeClientSessionId<S: Sys>(s: &S, h: u64, to: u64) -> Answer { match pipe_of(s, h) { Ok(_) => { s.w32(to, 1)?; Ok(1) } Err(e) => refuse(s, e) } }
 pub fn GetNamedPipeServerSessionId<S: Sys>(s: &S, h: u64, to: u64) -> Answer { match pipe_of(s, h) { Ok(_) => { s.w32(to, 1)?; Ok(1) } Err(e) => refuse(s, e) } }
-
-/// GetOverlappedResult of a request that may not have finished: waits for it if asked.
-pub fn wait_for<S: Sys>(s: &S, overlapped: u64, wait: bool) -> Result<bool, Fault> {
-    loop {
-        if crate::layout::status(s, overlapped)? != PENDING { return Ok(true); }
-        if !wait { set_last_error(s, ERROR_IO_INCOMPLETE); return Ok(false); }
-        let event = crate::layout::event(s, overlapped)? & !1;
-        match object::get(s, event, object::EVENT) {
-            Ok(e) => { let _ = crate::sync::wait(s, crate::sync::one(s, e), 1, false, crate::sync::FOREVER, false); }
-            // Without an event it looks again in a while.
-            Err(_) => s.sleep(10000),
-        }
-    }
-}

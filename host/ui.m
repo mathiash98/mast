@@ -33,6 +33,7 @@
 #include <pthread.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdatomic.h>
 
 extern void mast_runtime_lock(void);
@@ -44,11 +45,12 @@ enum {
     UI_PRESENT, UI_CURSOR, UI_SCREEN, UI_ACTIVATE, UI_ALERT, UI_PANEL, UI_CLIP_GET, UI_CLIP_SET, UI_CLIP_COUNT,
     UI_BEEP, UI_SNAPSHOT, UI_WINDOW_ORDER, UI_TICK, UI_CURSOR_IMAGE, UI_ATTENTION, UI_COLOR, UI_FONT, UI_OPEN, UI_TRASH, UI_IDENTITY, UI_BUNDLES, UI_ALPHA,
     UI_DRAG_EFFECT, UI_DRAG_START, UI_CURSOR_PLACE, UI_CURSOR_CLIP, UI_RAW, UI_WINDOW_STYLE, UI_FULL, UI_MODE, UI_AWAKE, UI_LOOK, UI_TRAY,
-    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS
+    UI_SHAPE = 42, UI_POWER = 60, UI_DOCK, UI_SOON, UI_VOICE, UI_LIMITS, UI_IDLE
 };
 // The events that go to mast_ui_event.
 enum {
-    EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE
+    EV_MOUSE = 1, EV_KEY, EV_WHEEL, EV_RESIZE, EV_MOVE, EV_CLOSE, EV_ACTIVATE, EV_QUIT, EV_EXPOSE, EV_MINIMIZE, EV_DROP, EV_DRAG, EV_RAW, EV_TRAY, EV_LAYOUT, EV_SOON, EV_VOICE,
+    EV_KEYS, EV_LEAVE, EV_SCREEN, EV_POWER
 };
 // Window flags of UI_WINDOW_NEW.
 enum { W_TITLED = 1, W_RESIZABLE = 2, W_CLOSABLE = 4, W_MINIMIZABLE = 8, W_TOOL = 16, W_TOPMOST = 32, W_POPUP = 64, W_QUIET = 128, W_THROUGH = 256 };
@@ -144,6 +146,18 @@ static void on_main(void (^work)(void)) {
 }
 static double screen_height = 900, screen_width = 1440, title_height = 28;
 static double work_top = 25, work_bottom = 0;
+// The main display's size and what the menu bar and the Dock take of it, on the main thread. It is the one with the menu bar, not the one with the
+// key window, which mainScreen is.
+static void measure_screen(void) {
+    CGRect r = CGDisplayBounds(CGMainDisplayID());
+    NSScreen *s = [[NSScreen screens] firstObject];
+    if (!s || r.size.width <= 0) return;
+    screen_width = r.size.width;
+    screen_height = r.size.height;
+    NSRect v = [s visibleFrame], f = [s frame];
+    work_top = NSMaxY(f) - NSMaxY(v);
+    work_bottom = v.origin.y - f.origin.y;
+}
 
 static void to_runtime(uint64_t kind, uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     if (!ui_record) return;
@@ -163,6 +177,9 @@ void mast_ui_tray_event(uint64_t number, uint64_t what, int64_t x, int64_t y) { 
 void mast_ui_voice_event(uint64_t id, uint64_t a, uint64_t b, uint64_t c, uint64_t d) { if (!mast_tape) to_runtime(EV_VOICE, id, a, b, c, d); }
 static Slot *slot_with(uint64_t id) { for (int i = 0; id && i < SLOTS; i++) if (slots[i].used && slots[i].id == id) return &slots[i]; return NULL; }
 NSView *mast_ui_voice_view(uint64_t id) { Slot *s = slot_with(id); return s && s->window && [s->window isVisible] ? s->view : nil; }
+
+// The Mac's power has another source, or its battery another charge.
+static void power_changed(void *unused) { (void)unused; to_runtime(EV_POWER, 0, 0xA, 0, 0, 0); }
 
 // The Mac's keyboard layout is another.
 static void layout_changed(void) { to_runtime(EV_LAYOUT, 0, 0, 0, 0, 0); }
@@ -389,12 +406,14 @@ static int scripted;
 static int script_key_slot = -1;
 static uint64_t script_ignored;
 static void in_front_again(int i);
+static void keys_elsewhere(BOOL front, uint64_t caps);
 static void script_make_key(int i) {
     if (i == script_key_slot) return;
     int old = script_key_slot;
     script_key_slot = i;
     if (old >= 0 && slots[old].used) to_runtime(EV_ACTIVATE, slots[old].id, 0, 0, 0, 0);
     if (i < 0 && old >= 0 && slots[old].used) to_runtime(EV_ACTIVATE, slots[old].id, 2, 0, 0, 0);
+    if ((i < 0) != (old < 0)) keys_elsewhere(i >= 0, 2);
     if (i >= 0 && slots[i].used) { in_front_again(i); to_runtime(EV_ACTIVATE, slots[i].id, 1, 0, 0, 0); }
 }
 // The active window has gone from the screen: the frontmost one left that can have the keys.
@@ -538,6 +557,19 @@ static void hold_pointer(void) {
     confined = in;
 }
 @interface MastWindowView : NSView { @public int slot; NSEventModifierFlags last; } @end
+// Another program has the keyboard now, or this one again (`front`). The Mac doesn't tell a program behind others when a key is let go: all that
+// are down count as let go, for the runtime, for the engines, and for what flagsChanged compares with. On the main thread, which
+// doesn't hold the runtime's lock here: to_runtime takes it for the event and waits for nothing with it.
+static void keys_elsewhere(BOOL front, uint64_t caps) {
+    if (!front) mast_input_release();
+    memset(under_command, 0, sizeof under_command);
+    memset(shortcut_down, 0, sizeof shortcut_down);
+    for (int i = 0; i < SLOTS; i++) if (slots[i].used && slots[i].view) {
+        MastWindowView *v = (MastWindowView *)slots[i].view;
+        v->last = caps == 1 || (caps > 1 && (v->last & NSEventModifierFlagCapsLock)) ? NSEventModifierFlagCapsLock : 0;
+    }
+    to_runtime(EV_KEYS, 0, front, caps, 0, 0);
+}
 @implementation MastWindowView
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -602,6 +634,12 @@ static void hold_pointer(void) {
 - (void)draggingExited:(id<NSDraggingInfo>)info { [self drag:info phase:2]; }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)info { [self drag:info phase:3]; return slots[slot].drag_effect != 0; }
 - (void)mouseMoved:(NSEvent *)e { [self mouse:e kind:0]; }
+// The pointer goes to the desktop or to another program. One that is held stays, whatever the Mac says.
+- (void)mouseExited:(NSEvent *)e {
+    if (held || confined || not_the_script(NO)) return;
+    NSPoint at = [NSEvent mouseLocation];
+    to_runtime(EV_LEAVE, slots[slot].id, 0, (uint64_t)(int64_t)floor(at.x), (uint64_t)(int64_t)floor(screen_height - at.y), 0);
+}
 - (void)mouseDragged:(NSEvent *)e { remember_press(slot, e); [self mouse:e kind:0]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self mouse:e kind:0]; }
 - (void)otherMouseDragged:(NSEvent *)e { [self mouse:e kind:0]; }
@@ -984,10 +1022,29 @@ static int last_key = -1;              // the slot whose window had the keys las
     if (!mast_own_container[0] || open_logged(mast_own_container, 2)) return;
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:mast_own_container] isDirectory:YES]];
 }
-- (void)applicationDidBecomeActive:(NSNotification *)n { mast_log_display("the program is in front"); show_icon(); hold_pointer(); tell_front(); }
+- (void)applicationDidBecomeActive:(NSNotification *)n { mast_log_display("the program is in front"); show_icon();
+    if (!scripted) keys_elsewhere(YES, ([NSEvent modifierFlags] & NSEventModifierFlagCapsLock) != 0);
+    hold_pointer(); tell_front(); }
 - (void)applicationDidResignActive:(NSNotification *)n { mast_log_display("another program is in front"); hold_pointer(); mast_dock_front(0);
     // The key window has heard already that it isn't active, see windowDidResignKey.
     if (!scripted && last_key >= 0 && slots[last_key].used) to_runtime(EV_ACTIVATE, slots[last_key].id, 2, 0, 0, 0);
+    if (!scripted) keys_elsewhere(NO, 2);
+}
+// Another display is the main one, or it has another size, or the Dock and the menu bar leave another part free. On the main thread, without
+// the runtime's lock. The runtime asks UI_SCREEN as it gets the event, which waits for nobody.
+- (void)applicationDidChangeScreenParameters:(NSNotification *)n {
+    double before = screen_height;
+    measure_screen();
+    to_runtime(EV_SCREEN, 0, 0, 0, 0, 0);
+    // The Mac counts from the bottom: windows that stayed are somewhere else for the program.
+    for (int i = 0; i < SLOTS && screen_height != before; i++) if (slots[i].used && slots[i].window) [self moved:i];
+}
+- (void)moved:(int)i {
+    if (i < 0 || i == framed || slots[i].full_width || slots[i].moving) return;
+    NSWindow *w = slots[i].window;
+    NSRect r = [w contentRectForFrameRect:[w frame]];
+    int64_t x = (int64_t)r.origin.x, y = (int64_t)(screen_height - (r.origin.y + r.size.height));
+    to_runtime(EV_MOVE, slots[i].id, (uint64_t)x, (uint64_t)y, 0, 0);
 }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { return YES; }
 static int slot_of(NSWindow *w) { for (int i = 0; i < SLOTS; i++) if (slots[i].used && slots[i].window == w) return i; return -1; }
@@ -1007,13 +1064,7 @@ static int slot_of(NSWindow *w) { for (int i = 0; i < SLOTS; i++) if (slots[i].u
     mast_log_display("window %d has the size %.0f x %.0f", i + 1, r.size.width, r.size.height);
     to_runtime(EV_RESIZE, slots[i].id, (uint64_t)r.size.width, (uint64_t)r.size.height, 0, 0);
 }
-- (void)windowDidMove:(NSNotification *)n {
-    NSWindow *w = [n object]; int i = slot_of(w); if (i < 0 || i == framed) return;
-    if (slots[i].full_width || slots[i].moving) return;
-    NSRect r = [w contentRectForFrameRect:[w frame]];
-    int64_t x = (int64_t)r.origin.x, y = (int64_t)(screen_height - (r.origin.y + r.size.height));
-    to_runtime(EV_MOVE, slots[i].id, (uint64_t)x, (uint64_t)y, 0, 0);
-}
+- (void)windowDidMove:(NSNotification *)n { [self moved:slot_of([n object])]; }
 // Without the menu bar and the title, which would come at the screen's top edge, in the middle of a game. Command-Tab, Mission
 // Control and the menu's keys stay. A window that the person made full screen themselves has them as every Mac window.
 - (NSApplicationPresentationOptions)window:(NSWindow *)w willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)usual {
@@ -1169,6 +1220,10 @@ void mast_ui_prepare(void) { go = dispatch_semaphore_create(0); }
 //   type TEXT          types the text, US keyboard keys, with shift where it needs it; \n is Return, \t is Tab
 //   key NAME           a key with modifiers, as ctrl+s, alt+f4, altgr+q, shift+tab, enter, escape, tab, f1 to f12,
 //                      up, down, left, right, home, end, pageup, pagedown, delete, backspace, or a letter or digit
+//   hold NAME          a key goes down and stays, until the person goes to another program
+//   out                the pointer leaves the window
+//   power N            the Mac sleeps, 4, wakes, 0x12, or has power from elsewhere, 0xA
+//   size W H           the window's content gets this size, as if the person had dragged an edge
 //   layout             the next of MAST_KEYBOARD's layouts is in use, as if the person had chosen it
 //   away, back         the person goes to another program, and comes back to the window
 //   snap PATH          the window's picture as a PNG
@@ -1269,7 +1324,9 @@ static void script_key(uint64_t vk, uint64_t scan, int down, uint64_t ch, uint64
     usleep(15000);
 }
 /// A key with its modifiers down around it: m's bits are the host's, 1 shift, 2 control, 4 option.
+static BOOL script_holds;
 static void script_press(uint64_t vk, uint64_t scan, uint64_t ch, uint64_t m) {
+    if (script_holds) { script_key(vk, scan, 1, ch, m); return; }
     if (m & 1) script_key(0x10, 0x2A, 1, 0, 1);
     if (m & 2) script_key(0x11, 0x1D, 1, 0, m & 3);
     if (m & 4) script_key(0x12, 0x38, 1, 0, m & 7);
@@ -1611,6 +1668,20 @@ static void *run_script(void *arg) {
                 script_press(vk, scan, c == '\n' ? 13 : c, shift ? 1 : 0);
             }
         } else if (!strcmp(line, "key")) ok = script_named_key(rest);
+        else if (!strcmp(line, "hold")) { script_holds = YES; ok = script_named_key(rest); script_holds = NO; }
+        else if (!strcmp(line, "power")) { uint64_t what = strtoull(rest, NULL, 0); on_main(^{ to_runtime(EV_POWER, 0, what, 0, 0, 0); }); }
+        else if (!strcmp(line, "out") || !strcmp(line, "size")) {
+            double w = 0, h = 0;
+            BOOL out = line[0] == 'o';
+            int slot = script_slot;
+            ok = slot >= 0 && (out || sscanf(rest, "%lf %lf", &w, &h) == 2);
+            if (ok) on_main(^{
+                if (!slots[slot].used || !slots[slot].window) return;
+                if (!out) { [slots[slot].window setContentSize:NSMakeSize(w, h)]; return; }
+                NSRect f = [slots[slot].window frame];
+                to_runtime(EV_LEAVE, slots[slot].id, 0, (uint64_t)(int64_t)(NSMaxX(f) + 20), (uint64_t)(int64_t)(screen_height - NSMinY(f)), 0);
+            });
+        }
         else if (!strcmp(line, "menu")) {     // an item of the program's own menu in the Mac's menu bar
             dispatch_semaphore_t done = dispatch_semaphore_create(0);
             NSString *title = [NSString stringWithUTF8String:rest];
@@ -1747,7 +1818,7 @@ static void *embed_reader(void *unused) {
         on_main(^{
             // Kept first, for a main window that isn't there yet.
             if (copy.kind == EV_RESIZE) { embed_width = copy.a; embed_height = copy.b; }
-            if (copy.kind == EV_ACTIVATE) embed_active = copy.a;
+            if (copy.kind == EV_ACTIVATE) { embed_active = copy.a; if (!copy.a) keys_elsewhere(NO, 2); }
             int i = embedded_slot;
             if (i < 0 || !slots[i].used || !slots[i].window) return;
             if (copy.kind == EV_RESIZE) {
@@ -1817,9 +1888,14 @@ void mast_ui_main(void) {
         [NSApp setDelegate:delegate];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         menus();
-        NSRect v = [[NSScreen mainScreen] visibleFrame], f = [[NSScreen mainScreen] frame];
-        work_top = f.size.height - (v.origin.y + v.size.height);
-        work_bottom = v.origin.y;
+        measure_screen();
+        // Sleep, waking and the power's source, all told of on this thread, which holds no lock then. Nobody is waited for: the Mac sleeps when it
+        // wants to, and programs that keep connections hear of it as they wake.
+        NSNotificationCenter *all = [[NSWorkspace sharedWorkspace] notificationCenter];
+        [all addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 4, 0, 0, 0); }];
+        [all addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil usingBlock:^(NSNotification *n) { to_runtime(EV_POWER, 0, 0x12, 0, 0, 0); }];
+        CFRunLoopSourceRef power = IOPSNotificationCreateRunLoopSource(power_changed, NULL);
+        if (power) { CFRunLoopAddSource(CFRunLoopGetMain(), power, kCFRunLoopCommonModes); CFRelease(power); }
         [NSApp finishLaunching];
     }
     for (;;) @autoreleasepool { [NSApp run]; }
@@ -2082,6 +2158,8 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
             [[v layer] setMagnificationFilter:kCAFilterNearest];
             [[v layer] setBackgroundColor:[[NSColor windowBackgroundColor] CGColor]];
             [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypeString]];
+            // For mouseExited; the moves come without it.
+            [v addTrackingArea:[[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:v userInfo:nil] autorelease]];
             [win setContentView:v];
             [win makeFirstResponder:v];
             s->window = win;
@@ -2242,6 +2320,11 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         extern uint64_t mast_bridge_mode(uint64_t which, uint64_t *out, uint64_t number);
         return mast_bridge_mode(a, (uint64_t *)b, c);
     }
+    case UI_IDLE: {
+        // A count that the Mac keeps for all programs; which keys they were isn't told.
+        double idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+        return idle > 0 && idle < 1e9 ? (uint64_t)(idle * 1000) : 0;
+    }
     case UI_POWER: {
         // The Mac's power: bit 0: it has a battery, 1: it is on mains, 2: it charges; bits 8 to 15 percent; from bit 32
         // the seconds left. 0: nothing is known.
@@ -2266,7 +2349,17 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         return r;
     }
     case UI_AWAKE: {
-        // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does.
+        // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does; or c: 1 to start the system's idle
+        // timer anew, 2 the display's too. Some programs do that for each picture, and the Mac's timers count minutes.
+        if (c) {
+            static _Atomic uint64_t last[2];
+            uint64_t at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), before = atomic_load(&last[c == 2]);
+            if ((before && at - before < 10 * NSEC_PER_SEC) || !atomic_compare_exchange_strong(&last[c == 2], &before, at)) return 1;
+            IOPMAssertionID one = kIOPMNullAssertionID;
+            if (c == 2) IOPMAssertionDeclareUserActivity(CFSTR("A Windows program asked for the display"), kIOPMUserActiveLocal, &one);
+            else IOPMAssertionCreateWithDescription(kIOPMAssertPreventUserIdleSystemSleep, CFSTR("A Windows program asked to stay awake"), NULL, NULL, NULL, 60, kIOPMAssertionTimeoutActionRelease, &one);
+            return 1;
+        }
         static id<NSObject> activity;
         static uint64_t now;
         uint64_t next = a | b << 1;
@@ -2537,9 +2630,12 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         }
         __block int begun = 0;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        uint64_t id = slots[i].id;
         on_main(^{
-            NSView *v = slots[i].view;
-            NSEvent *press = slots[i].last_press;
+            // Without the lock, below, the window may have gone meanwhile.
+            BOOL there = slots[i].used && slots[i].id == id;
+            NSView *v = there ? slots[i].view : nil;
+            NSEvent *press = there ? slots[i].last_press : nil;
             if (v && press && [NSEvent pressedMouseButtons]) {
                 NSMutableArray *items = [NSMutableArray array];
                 NSPoint at = [v convertPoint:[press locationInWindow] fromView:nil];
@@ -2570,7 +2666,11 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
             }
             dispatch_semaphore_signal(done);
         });
+        // The main thread takes the runtime's lock for each event, and the mouse is moving: with the lock held here it would wait for that and
+        // never get to the block. The runtime keeps the payload until this returns.
+        mast_runtime_unlock();
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        mast_runtime_lock();
         dispatch_release(done);
         return begun;
     }

@@ -54,7 +54,7 @@ fn make(w: u64) -> u64 {
     st
 }
 fn clear_part(p: u64) {
-    drop_text(peek(p + P_TEXT));
+    if peek(p + P_FLAGS) & SBT_OWNERDRAW == 0 { drop_text(peek(p + P_TEXT)); }
     drop_text(peek(p + P_TIP));
     poke(p + P_TEXT, 0); poke(p + P_COUNT, 0); poke(p + P_TIP, 0); poke(p + P_TIP_COUNT, 0);
 }
@@ -177,7 +177,8 @@ fn set_text<S: Sys>(s: &S, w: u64, st: u64, wp: u64, lp: u64, ansi: bool) -> Res
     if index != 255 && index >= peek(st + S_COUNT) { return Ok(0); }
     let p = part(st, index);
     let flags = wp & 0xFF00;
-    drop_text(peek(p + P_TEXT));
+    // With SBT_OWNERDRAW it was a value of the program's.
+    if peek(p + P_FLAGS) & SBT_OWNERDRAW == 0 { drop_text(peek(p + P_TEXT)); }
     poke(p + P_TEXT, 0); poke(p + P_COUNT, 0);
     poke(p + P_FLAGS, flags);
     if flags & SBT_OWNERDRAW != 0 { poke(p + P_TEXT, lp); }

@@ -66,6 +66,10 @@ pub fn _fpclass<S: Sys>(_s: &S, v: u64) -> Answer {
 }
 pub fn _chgsign<S: Sys>(_s: &S, v: u64) -> Answer { Ok(v ^ !HIDDEN) }
 pub fn _chgsignf<S: Sys>(_s: &S, v: u64) -> Answer { Ok(v ^ 0x80000000) }
+/// Whether sin, exp and the like are the forms with x86's FMA3 instructions. They are the Mac's own here, so there are none to turn on, and
+/// the answer is that of a processor without them.
+pub fn _set_FMA3_enable<S: Sys>(_s: &S, _on: u64) -> Answer { Ok(0) }
+pub fn _get_FMA3_enable<S: Sys>(_s: &S) -> Answer { Ok(0) }
 /// FLT_ROUNDS: toward zero 0, to the nearest 1, up 2 and down 3.
 pub fn __fpe_flt_rounds<S: Sys>(s: &S) -> Answer { Ok(match (crate::arm::float_mode(s) >> 13) & 3 { 0 => 1, 1 => 3, 2 => 2, _ => 0 }) }
 

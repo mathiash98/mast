@@ -5,7 +5,7 @@
 //! These return their error and leave the last one alone.
 
 use crate::effects::*;
-use crate::k_base::{FindResourceExW, fail, maybe_narrow, maybe_wide, narrow_in, put_wide};
+use crate::k_base::{FindResourceExW, fail, maybe_narrow, maybe_wide, narrow_in, put_wide, refuse};
 use crate::object::{self, KEY};
 use crate::own::{Buffer, Wide, ascii, copy, fill, scratch};
 use crate::registry::{self, ALL_RIGHTS, MAY_DELETE, MAY_LIST, MAY_QUERY, MAY_SET};
@@ -419,6 +419,23 @@ fn version_info<S: Sys>(s: &S, name: Wide, size: u64, to: u64) -> Answer {
 }
 pub fn GetFileVersionInfoW<S: Sys>(s: &S, name: u64, _zero: u64, size: u64, to: u64) -> Answer { let w = maybe_wide(s, name)?; version_info(s, w, size, to) }
 pub fn GetFileVersionInfoA<S: Sys>(s: &S, name: u64, _zero: u64, size: u64, to: u64) -> Answer { let w = maybe_narrow(s, name)?; version_info(s, w, size, to) }
+/// GetFileVersionInfoByHandle: in memory of LocalAlloc's, which the program frees. Partial: there are no files with translated
+/// versions beside a program, which the flags ask for.
+pub fn GetFileVersionInfoByHandle<S: Sys>(s: &S, _flags: u64, h: u64, to: u64, size: u64) -> Answer {
+    s.wp(to, 0)?;
+    s.w32(size, 0)?;
+    let o = match crate::k_files::file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    if peek(o + crate::file::DEVICE) != 0 { return fail(s, 1812); }
+    let (at, n, base) = match version_in(s, peek(o + crate::file::FD)) { Ok(found) => found, Err(e) => return fail(s, e) };
+    let place = crate::k_base::LocalAlloc(s, 0, n)?;
+    let r = if place == 0 { Ok(()) } else { s.give(place, at, n) };
+    version_done(s, base);
+    r?;
+    if place == 0 { return Ok(0); }
+    s.wp(to, place)?;
+    s.w32(size, n)?;
+    Ok(1)
+}
 pub fn GetFileVersionInfoExW<S: Sys>(s: &S, _flags: u64, name: u64, zero: u64, size: u64, to: u64) -> Answer { GetFileVersionInfoW(s, name, zero, size, to) }
 
 /// A block: where its value starts, the units or bytes of the value, whether it is text, and where it ends.

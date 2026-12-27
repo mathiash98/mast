@@ -106,6 +106,7 @@ extension Model {
         case .noSteam: L("vr.nosteam")
         case .noSteamVR: L("vr.nosteamvr")
         case .didNotStart: L("vr.notstarted")
+        case .files(let why?): why
         case .registry, .files: L("problem.files")
         case nil: UpdatesPage.text(error as? UpdateProblem ?? .files)
         }

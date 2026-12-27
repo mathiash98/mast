@@ -62,6 +62,7 @@ typedef double (API *Typed)(int32_t, double, float, const int32_t *, int32_t, fl
     X(double, Mixed, (int32_t, double, float, int64_t, float, double, int32_t, double, float, double, double, double, float)) \
     X(float, Half, (float)) X(int64_t, Structures, (Two, Three, Twelve, Sixteen, Large, Two, Sixteen)) X(float, Reals, (Vector, Pair, float, Vector)) \
     X(int8_t, Small, (int32_t)) X(void, Nothing, (void)) X(int32_t, MakeThing, (int32_t, const GUID *, void **)) X(Thing *, GiveThing, (int32_t)) X(int32_t, MakeNewer, (int32_t, Thing **)) \
+    X(int32_t, MakePatched, (int32_t, Thing **)) X(void, Patch, (void)) \
     X(double, CallTyped, (Typed, int32_t)) X(void *, GetFunction, (const char *)) X(int32_t, Facts, (char *, uint32_t)) \
     X(int32_t, SumThings, (uint32_t, Thing *const *)) X(int32_t, MakeThings, (uint32_t *, Thing **)) X(Thing *, AsBase, (Thing *)) \
     X(void, KeepGuest, (Guest *)) X(Guest *, KeptGuest, (void)) X(int32_t, FailWith, (Thing **, Item *, int)) X(uint64_t, ReadItem, (const Item *)) \
@@ -208,6 +209,12 @@ int main(void) {
     CHECK(newer->v->Get(newer) == 4711 && t->v->Set(t, 25, 1) == 0 && t->v->Get(t) == 25);
     *place = real;
     CHECK(VirtualProtect(place, sizeof *place, was, &was) && newer->v->Get(newer) == 6 && newer->v->Release(newer) == 0);
+    // The bridge writes other functions into a table that the program knows: they are called from then on.
+    Thing *old = 0, *fresh = 0, *copy = 0;
+    CHECK(MakePatched(7, &old) == 0 && old->v->Get(old) == 7);
+    Patch();
+    CHECK(MakePatched(8, &fresh) == 0 && fresh->v->Get(fresh) == -8 && old->v->Get(old) == -7);
+    CHECK(old->v->Clone(old, &copy) == 0 && copy->v->Get(copy) == 1007 && copy->v->Release(copy) == 0 && old->v->Release(old) == 0 && fresh->v->Release(fresh) == 0);
     base = AsBase(t);
     CHECK(base == t && t->v->Get(t) == 25);
     uint64_t d[3] = { 0 };

@@ -19,6 +19,7 @@ int wmain(int argc, wchar_t **argv) {
 #ifdef MISSING
     if (argc > 1 && !wcscmp(argv[1], L"missing")) { UserHandleGrantAccess(0, 0, 0); return 4; }
 #endif
+    if (argc > 2 && !wcscmp(argv[1], L"sees")) return GetFileAttributesW(argv[2]) == INVALID_FILE_ATTRIBUTES;
     if (argc > 1 && !wcscmp(argv[1], L"crash")) { *(volatile int *)16 = 1; return 8; }
     if (argc > 2 && !wcscmp(argv[1], L"file")) {
         char text[256] = {0}; DWORD n = 0;

@@ -36,6 +36,7 @@ compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declaratio
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -c host/panel.m -o build/host/panel.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/quit.m -o build/host/quit.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -I . -c host/bundles.m -o build/host/bundles.o
+compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -I . -c host/addons.m -o build/host/addons.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c host/launchers.m -o build/host/launchers.o
 compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -c host/locale.m -o build/host/locale.o
 compile -Wall -Werror -O2 -I . -c host/draw.c -o build/host/draw.o
@@ -71,7 +72,7 @@ compile -dynamiclib -o "$version/Libraries/libmast.dylib" build/host/*.o build/r
   -install_name @rpath/libmast.dylib -Wl,-exported_symbols_list,build/host/visible -Wl,-dead_strip \
   -framework Security -framework CoreFoundation -framework CoreGraphics -framework AppKit -framework QuartzCore \
   -framework CoreText -framework ImageIO -framework UniformTypeIdentifiers -framework CoreServices -framework Metal \
-  -framework IOKit -framework IOSurface -framework Carbon -lcups -lcompression
+  -framework IOKit -framework IOSurface -framework Carbon -framework SystemConfiguration -lcups -lcompression
 compile -dynamiclib -x c /dev/null -o "$version/mast" -install_name @rpath/mast.framework/Versions/A/mast \
   -Wl,-reexport_library,"$version/Libraries/libmast.dylib" -Wl,-rpath,@loader_path/Libraries
 # The kernel sets the __GUEST segment aside before anything else gets memory, so that programs find their usual

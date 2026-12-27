@@ -32,7 +32,17 @@ static void times(void) {
         unsigned long long now = i & 1 ? __builtin_ia32_rdtsc() : __builtin_ia32_rdtscp(&aux);
         equal += now == last; back += now < last; last = now;
     }
-    CHECK(!equal && !back && aux == GetCurrentProcessorNumber());
+    CHECK(!equal && !back);
+    // The processor is one that there is, and for a thread that bound itself to one, that.
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    CHECK(aux < info.dwNumberOfProcessors);
+    for (DWORD i = 0; i < info.dwNumberOfProcessors; i++) {
+        SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << i);
+        __builtin_ia32_rdtscp(&aux);
+        CHECK(aux == i && GetCurrentProcessorNumber() == i);
+    }
+    SetThreadAffinityMask(GetCurrentThread(), info.dwActiveProcessorMask);
     // The rate over a sleep is the same as over that loop's end: it wasn't ahead by more than a few hundred.
     unsigned long long end = __builtin_ia32_rdtsc();
     QueryPerformanceCounter(&two);

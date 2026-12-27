@@ -32,6 +32,7 @@ tape_fgetxattr runtime::host::fgetxattr iiiiii>i
 tape_fsetxattr runtime::host::fsetxattr iiiiii>i
 tape_flock runtime::host::flock ii>i
 tape_futimens runtime::host::futimens ii>i
+tape_set_born runtime::host::set_born ii>i
 tape_fchflags runtime::host::fchflags ii>i
 tape_isatty runtime::host::isatty i>i
 tape_openpty runtime::host::openpty iiiii>i
@@ -117,6 +118,8 @@ pthread_mutex_lock runtime::host::pthread_mutex_lock i>i
 pthread_mutex_unlock runtime::host::pthread_mutex_unlock i>i
 waitid runtime::host::waitid iiii>i
 tape_waitpid runtime::host::waitpid iii>i
+tape_wait4 runtime::host::wait4 iiii>i
+mast_cpu_number runtime::host::pthread_cpu_number_np i>i
 tape_kill runtime::host::kill ii>i
 dispatch_retain runtime::host::dispatch_retain i>i
 dispatch_release runtime::host::dispatch_release i>i
@@ -140,6 +143,11 @@ mast_start_waiter runtime::host::start_waiter i>i
 mast_deliver runtime::host::deliver i>i
 mast_events_start runtime::host::mast_events_start i>i
 mast_log runtime::host::mast_log ii>i
+mast_dll_at runtime::host::mast_dll_at iiiii>i
+mast_game_folder runtime::host::mast_game_folder i>i
+mast_is_loose runtime::host::mast_is_loose i>i
+mast_lacks_say runtime::host::mast_lacks_say ii>i
+mast_cannot_start runtime::host::mast_cannot_start ii>i
 mast_trace_held runtime::host::mast_trace_held i>i
 tape_confine runtime::host::mast_confine iiii>i
 mast_own_key runtime::host::mast_own_key i>i
@@ -265,6 +273,7 @@ tape_secure runtime::host::mast_secure iiiiiii>i
 tape_locale runtime::host::mast_locale iiiiii>i
 tape_changes runtime::host::mast_changes iiiiiii>i
 tape_sockets runtime::host::mast_sockets iiii>i
+tape_network runtime::host::mast_network iiii>i
 tape_share_word runtime::host::mast_share_word iiii>i
 mast_arm_start runtime::host::mast_arm_start >i
 mast_arm_stop runtime::host::mast_arm_stop i>i

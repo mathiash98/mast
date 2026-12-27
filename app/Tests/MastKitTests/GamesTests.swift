@@ -87,6 +87,37 @@ import Testing
         #expect(MetalVR.isSetUp(root))
     }
 
+    @Test func takesProgramsAndPutsFilesWhereNothingIs() throws {
+        let files = ["/g/Game.EXE", "/g/PhysX.msi", "/g/read me.txt", "/g/exe"].map { URL(filePath: $0) }
+        #expect(Opener.programs(in: files + [URL(string: "https://example.com/a.exe")!]) == Array(files.prefix(2)))
+        let stand = try Stand(), new = try stand.file("new", "n"), place = new.deletingLastPathComponent().appending(path: "place")
+        try FileManager.default.createSymbolicLink(at: place, withDestinationURL: URL(filePath: "/nowhere at all"))
+        #expect(throws: POSIXError.self) { try Files.place(new, at: place) }
+        try FileManager.default.removeItem(at: place)
+        try Files.place(new, at: place)
+        #expect(Files.isFile(place) && !stand.has(new))
+        let other = try stand.file("other", "o")
+        #expect(throws: POSIXError.self) { try Files.place(other, at: place) }
+    }
+
+    /// A container with nothing but Steam has only the 32-bit Program Files.
+    @Test func putsItsFilesIntoAContainerOfSteamAlone() throws {
+        let stand = try Stand(), kit = MetalVR(places: stand.places), root = try stand.folder("c")
+        try stand.file("c/Program Files (x86)/Steam/steam.exe", "MZ")
+        #expect(throws: MetalVR.Problem.self) { try kit.putFiles(into: root) }
+        try stand.file("Support/MetalVR/lib/metalvr/x86_64-windows/metalvr_openxr.json", "{}")
+        #expect { try kit.putFiles(into: root) } throws: { if case .files(let why?)? = $0 as? MetalVR.Problem { !why.isEmpty } else { false } }
+        #expect(!stand.has(root.appending(path: "Program Files/MetalVR")))
+        try stand.file("Support/MetalVR/lib/metalvr/steamvr/metalvr/driver.vrdrivermanifest", "{}")
+        // Once more, as after an update of MetalVR.
+        for _ in 0..<2 {
+            try kit.putFiles(into: root)
+            #expect(Files.isFile(root.appending(path: "Program Files/MetalVR/metalvr_openxr.json")) && Files.isFile(root.appending(path: "Program Files/MetalVR/steamvr/metalvr/driver.vrdrivermanifest")))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "Program Files").path) == ["MetalVR"])
+        }
+        #expect(MetalVR.Problem.writing(POSIXError(.ENOSPC)) == .files(nil))
+    }
+
     @Test func readsWhatTheControllersDid() throws {
         #expect(PanelWire.message(PanelWire.hello, PanelWire.helloPayload()).count == 152)
         #expect(PanelWire.openPayload([7, 8, 9]).count == 28)

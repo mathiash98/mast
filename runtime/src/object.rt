@@ -57,6 +57,8 @@ pub const HELD_POOL_IO: u64 = 11;
 pub const HELD_LOOKUP: u64 = 12;
 /// A keyed event: HELD_NEXT is its number, by which its keys differ from another's.
 pub const HELD_KEYED: u64 = 13;
+/// A name that GetAddrInfoExW looks up while the program goes on, see `net_more`.
+pub const HELD_ASKED: u64 = 14;
 
 // Of those that threads wait for.
 /// An event's state, a semaphore's count, or how often a mutant's owner has it.
@@ -89,7 +91,14 @@ pub const HIDDEN: u64 = 264;
 /// are others.
 pub fn listed(o: u64) -> bool { let t = peek(o + TYPE); t == EVENT || t == MUTANT || t == SEMAPHORE || t == THREAD_OBJECT || t == TIMER || t == PORT || t == PROCESS_OBJECT || t == DEBUG }
 
-pub const SIZE: u64 = 280;
+/// Of a thread or a process: the processors that it may run on, or 0 for all; the ideal one and 1, with BACKGROUND in the background
+/// mode; and the CPU sets that it asked for, a bit for each. The Mac places threads itself, so they are kept and told.
+pub const AFFINITY: u64 = 280;
+pub const IDEAL: u64 = 288;
+pub const BACKGROUND: u64 = 0x100000000;
+pub const SETS: u64 = 296;
+
+pub const SIZE: u64 = 304;
 pub const THIS_PROCESS: u64 = 0xFFFFFFFFFFFFFFFF;
 pub const THIS_THREAD: u64 = 0xFFFFFFFFFFFFFFFE;
 
@@ -190,6 +199,34 @@ pub fn get<S: Sys>(s: &S, handle: u64, kind: u64) -> Result<u64, u64> {
     if peek(o + TYPE) == kind { Ok(o) } else { Err(OBJECT_TYPE_MISMATCH) }
 }
 
+/// Of a file: an event that isn't set while an operation goes on that has none of its own, or 0 before there was one. What waits
+/// for the file waits for it.
+const FILE_EVENT: u64 = 264;
+/// What a wait for the handle waits for.
+pub fn awaited<S: Sys>(s: &S, handle: u64) -> Result<u64, u64> {
+    let o = any(s, handle)?;
+    Ok(if peek(o + TYPE) == FILE && peek(o + FILE_EVENT) != 0 { peek(o + FILE_EVENT) } else { o })
+}
+/// An operation of a file goes on, or one ended.
+pub fn file_busy(o: u64) {
+    if peek(o + FILE_EVENT) == 0 {
+        let e = new(EVENT);
+        poke(e + COUNT, 1);
+        poke(e + LIMIT, 1);
+        poke(o + FILE_EVENT, e);
+    }
+    poke(peek(o + FILE_EVENT) + SIGNAL, 0);
+}
+pub fn file_done<S: Sys>(s: &S, o: u64) {
+    let e = peek(o + FILE_EVENT);
+    if e != 0 { poke(e + SIGNAL, 1); crate::sync::signal(s, e); }
+}
+
+fn handled<S: Sys>(s: &S, object: u64) -> bool {
+    let mut i = 0u64;
+    while i < s.p(HANDLE_LIMIT) { if peek(s.p(HANDLES) + 8 * i) == object { return true; } i += 1; }
+    false
+}
 /// Closes a handle, and the object with its last one.
 pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     if signed32(handle) == THIS_PROCESS || signed32(handle) == THIS_THREAD { return SUCCESS; }
@@ -201,8 +238,12 @@ pub fn close<S: Sys>(s: &S, handle: u64) -> u64 {
     let object = peek(at);
     poke(at, 0);
     let pipe = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::PIPE_DEVICE && peek(object + COUNT) > 1;
+    let socket = peek(object + TYPE) == FILE && peek(object + crate::file::DEVICE) == crate::path::SOCKET_DEVICE && peek(object + COUNT) > 1;
+    // A section may still have the object, but the file isn't open any more.
+    if peek(object + TYPE) == FILE && crate::opens::noted(object) && (peek(object + COUNT) == 1 || !handled(s, object)) { crate::opens::left(s, object); }
     release(s, object);
     if pipe { crate::named_pipe::handle_closed(s, object); }
+    if socket { crate::winsock::handle_closed(s, object); }
     SUCCESS
 }
 
@@ -211,7 +252,7 @@ pub fn release<S: Sys>(s: &S, object: u64) {
     let left = peek(object + COUNT) - 1;
     poke(object + COUNT, left);
     if left == 0 {
-        if peek(object + TYPE) == FILE { crate::changes::closed(s, object); crate::port::file_closed(s, object); crate::file::closed(s, object); }
+        if peek(object + TYPE) == FILE { crate::changes::closed(s, object); crate::port::file_closed(s, object); crate::file::closed(s, object); if peek(object + FILE_EVENT) != 0 { release(s, peek(object + FILE_EVENT)); } }
         if peek(object + TYPE) == THREAD_OBJECT { crate::far::closed(s, object); }
         if peek(object + TYPE) == THREAD_OBJECT && peek(object + crate::child::TOKEN_OF) != 0 { release(s, peek(object + crate::child::TOKEN_OF)); }
         if peek(object + TYPE) == TOKEN { crate::token::closed(object); }

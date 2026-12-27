@@ -22,7 +22,7 @@ key() { plutil -extract "$2" raw "$MAST_BUNDLES/$1.app/Contents/Info.plist" 2> /
 
 build() { # NAME PRODUCT
   printf '1 ICON "%s"\n1 VERSIONINFO\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904b0"\nBEGIN\nVALUE "ProductName", "%s"\nEND\nEND\nEND\n' "$out/icon.ico" "$2" > "$out/$1.rc"
-  x86_64-w64-mingw32-windres "$out/$1.rc" "$out/$1.o" && x86_64-w64-mingw32-gcc -O2 -Wall -static -mwindows tests/launching/game.c "$out/$1.o" -o "$out/$1.exe" -ldinput8 -ldxguid || exit 1
+  x86_64-w64-mingw32-windres "$out/$1.rc" "$out/$1.o" && x86_64-w64-mingw32-gcc -O2 -Wall -static -mwindows tests/launching/game.c "$out/$1.o" -o "$out/$1.exe" -ldinput8 -ldxguid -lole32 -luuid || exit 1
 }
 python3 - "$out/icon.ico" <<'PY'
 import struct, sys, zlib
@@ -51,8 +51,10 @@ opens "$game"
 ! grep -q "signed" "$MAST_APP_LOG" || fail "asked again"
 grep -q "Downloads" "$MAST_AGENTS/framework.mast.apps.plist" || fail "the folder isn't watched"
 
-# As the Finder does it: the file comes as an event, ahead of the app's own start.
-if ! plutil -extract CFBundleDocumentTypes raw "${app%/MacOS/*}/Info.plist" > /dev/null 2>&1; then
+# As the Finder does it: the file comes as an event, ahead of the app's own start. MAST_TEST_ALONE leaves it out, as the Mac gets to know the
+# app by it.
+if [ -n "${MAST_TEST_ALONE:-}" ]; then echo "launching: not opened as the Finder does it"
+elif ! plutil -extract CFBundleDocumentTypes raw "${app%/MacOS/*}/Info.plist" > /dev/null 2>&1; then
   echo "launching: this Mast.app leaves programs to another, as the one for tests of the build for Rosetta 2 does: not opened as the Finder does it"
 elif launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
   for f in "$game"; do
@@ -62,6 +64,67 @@ elif launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
     grep -q "^started" "$MAST_APP_LOG" && grep -q "^ended 0" "$MAST_APP_LOG" || fail "opened as the Finder does it: $(cat "$MAST_APP_LOG" 2> /dev/null)"
   done
 fi
+
+# A game that comes from no launcher, with what it needs beside its folder. The installer's signature is none, so it works for this game
+# alone. Without an answer nothing is asked, and nothing runs.
+part() { x86_64-w64-mingw32-gcc -O2 -Wall "$@" || exit 1; }
+own=$out/Games/Folder\ Game; mkdir -p "$own/Release/Binaries" "$own/_Redist/OpenAL"; own=$own/Release/Binaries/game.exe redist=$out/Games/Folder\ Game/_Redist/OpenAL
+part -shared tests/launching/addon.c -o "$redist/payload.bin"
+printf 'LIBRARY OpenAL32.dll\nEXPORTS\nalGetError\n' > "$out/openal.def"; x86_64-w64-mingw32-dlltool -d "$out/openal.def" -l "$out/openal.a"
+part -mwindows -DGAME tests/launching/addon.c "$out/openal.a" -o "$own"
+part -mwindows -DGAME -DLAUNCHER tests/launching/addon.c -o "$out/Games/Folder Game/Release/Binaries/start.exe"
+printf '1 VERSIONINFO\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904b0"\nBEGIN\nVALUE "CompanyName", "Creative Labs Inc."\nVALUE "ProductName", "OpenAL Installer"\nEND\nEND\nEND\n' > "$out/oal.rc"
+x86_64-w64-mingw32-windres "$out/oal.rc" "$out/oal.o" && part -mwindows -DINSTALLER tests/launching/addon.c "$out/oal.o" -o "$redist/setup.exe"
+runs() { [ "$(cat "$redist/runs.txt" 2> /dev/null | wc -l | tr -d ' ')" = "$2" ] || fail "$1: the installer ran $(cat "$redist/runs.txt" 2> /dev/null | wc -l) times, not $2"; }
+heard() { grep -q "$2" "$MAST_APP_LOG" || fail "$1: no $2 in: $(cat "$MAST_APP_LOG")"; }
+opens "$own"; heard "a game without OpenAL" "^missing 0 OpenAL32.dll .*/game.exe$"; heard "a game without OpenAL" "^doubts 1 openal32.dll$"; runs "nobody said yes" 0
+# Asked once for each version of the program.
+opens "$own"; ! grep -q "^doubts" "$MAST_APP_LOG" || fail "asked again: $(cat "$MAST_APP_LOG")"
+touch -t 202601010101 "$own"
+MAST_ADDON_ANSWER=cancel opens "$own"; heard cancelled "^cancelled"; ! grep -q "^started" "$MAST_APP_LOG" || fail "started after Cancel"; runs cancelled 0
+# One that fails is run once, and the person is told.
+touch "$redist/fail"; MAST_ADDON_ANSWER=install opens "$own"
+heard "an installer that fails" "^noaddon 5 "; heard "an installer that fails" "^missing 0 OpenAL32.dll"; runs "one that fails" 1
+opens "$own"; runs "one that failed, by itself" 1
+# A program that another one starts says so too. Its own window may have been there long.
+opens "$out/Games/Folder Game/Release/Binaries/start.exe"; heard "started by another program" "^missing 0 OpenAL32.dll .*/game.exe$"
+rm "$redist/fail"; touch -t 202601010102 "$own"; MAST_ADDON_ANSWER=install opens "$own"
+heard installed "^addon 3010 "; heard installed "^ended 0 "; runs installed 2
+touch -t 202601010103 "$own"; MAST_ADDON_ANSWER=install opens "$own"; heard "there already" "^ended 0 "; runs "there already" 2
+[ ! -e "$MAST_CONTAINERS/shared/Windows/System32/OpenAL32.dll" ] || fail "an installer that nobody signed got to every program"
+
+# Its app in the Trash: what it saved stays unless the person says so, then it can be put back, and not while a program uses it.
+id=$("$mast" inspect "$own" | awk '/^container/ {print $2}'); place=$MAST_CONTAINERS/$id; echo mine > "$place/saved.txt"
+mkdir -p "$MAST_TRASH/Folder.app/Contents"
+printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.folder</string><key>CFBundleName</key><string>Folder</string><key>MastKind</key><string>own</string><key>MastProgram</key><string>%s</string><key>MastContainer</key><string>%s</string></dict></plist>\n' "$own" "$id" > "$MAST_TRASH/Folder.app/Contents/Info.plist"
+cp "$place/.mast.bundles" "$out/list" 2> /dev/null || : > "$out/list"
+printf 'app\t%s\ttest.other\t1\town\n' "$MAST_TRASH/Folder.app" > "$place/.mast.bundles"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard "another app is there" "^kept 1 $id"; [ -e "$place/saved.txt" ] || fail "another app's files went"
+grep "^gone" "$out/list" > "$place/.mast.bundles"
+perl -e 'use Fcntl ":flock"; open F, "<", shift or die; flock F, LOCK_SH; sleep 60' "$place/.mast.registry" & holder=$!
+sleep 1; MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard "a container in use" "^kept 2 $id"; [ -e "$place/saved.txt" ] || fail "a container in use went"
+kill $holder; wait $holder 2> /dev/null
+cp -R "$place" "$out/kept-container"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; heard trashed "^trashed 0 $id"; [ -e "$MAST_TRASH/$id/saved.txt" ] && [ ! -e "$place" ] || fail "not in the Trash"
+rm -r "$MAST_TRASH/$id"; mv "$out/kept-container" "$place"
+MAST_TRASH_ANSWER=keep opens "$out/setup.exe"; heard kept "^kept 0 $id"; [ -e "$place/saved.txt" ] || fail "kept, but gone"
+MAST_TRASH_ANSWER=trash opens "$out/setup.exe"; ! grep -q "$id" "$MAST_APP_LOG" || fail "asked about the Trash twice"
+rm -r "$MAST_TRASH/Folder.app"
+
+# A selection: one that can't start doesn't keep the next from its turn, and add-ons for every program run one after another.
+opens "$out/nothing.exe
+$out/setup.exe"; heard "the second of two" "^started 0 $out/setup.exe$"
+cp -R "$redist" "$out/Second"
+MAST_SHARE_ANSWER=all opens "$redist/setup.exe
+$out/Second/setup.exe"
+[ "$(grep -E "^(started|ended)" "$MAST_APP_LOG" | cut -d' ' -f1 | tr '\n' ' ')" = "started ended started ended " ] || fail "two add-ons at once: $(cat "$MAST_APP_LOG")"
+rm -f "$MAST_CONTAINERS/shared/Windows/System32/OpenAL32.dll"
+
+# A shortcut's own folder to start in.
+"$mast" run "$out/setup.exe" /shortcut || fail "a program that makes a shortcut"
+"$mast" apps update; says "a shortcut" "Fifth Game"
+rm -f "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Fifth Game.app/Contents/MacOS/mast-stub"
+[ "$(cat "$MAST_CONTAINERS"/*/Users/Public/where.txt 2> /dev/null)" = 'C:\Games\Fifth' ] || fail "the shortcut's folder: $(cat "$MAST_CONTAINERS"/*/Users/Public/where.txt) $(cat "$MAST_APP_LOG")"
 
 # The app starts it.
 rm -f "$game.log" "$MAST_APP_LOG"; perl -e 'alarm 60; exec { $ARGV[0] } @ARGV' "$MAST_BUNDLES/Test Game.app/Contents/MacOS/mast-stub"

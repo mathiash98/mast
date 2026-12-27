@@ -28,12 +28,13 @@ cat > "$out/root.c" <<'C'
 #include "../../../host/confine.c"
 int main(int count, char **words) {
     setenv("HOME", "/Users/one", 1);
-    for (int i = 1; i < count; i++) printf("%.*s\n", (int)root_of(words[i]), words[i]);
+    for (int i = 1; i < count; i++) printf("%.*s%s\n", (int)root_of(words[i]), words[i], mast_is_loose(words[i]) ? "!" : "");
     return 0;
 }
 C
 clang -w "$out/root.c" -framework Security -framework CoreFoundation -lsandbox -o "$out/root" 2> "$out/errors" || { cat "$out/errors"; exit 1; }
-got=$("$out/root" /Users/one/Games/x64/a.exe /Users/one/bin/a.exe /Users/one/Games/One/x64/a.exe /Volumes/Disk/Binaries/a.exe /Volumes/Disk/One/Binaries/a.exe /bin/a.exe | tr '\n' ' ')
-want='/Users/one/Games/x64/ /Users/one/bin/ /Users/one/Games/One/ /Volumes/Disk/Binaries/ /Volumes/Disk/One/ /bin/ '
+got=$("$out/root" /Users/one/Games/x64/a.exe /Users/one/bin/a.exe /Users/one/Games/One/x64/a.exe /Volumes/Disk/Binaries/a.exe /Volumes/Disk/One/Binaries/a.exe /bin/a.exe /Users/one/Downloads/a.exe /Volumes/Disk/a.exe | tr '\n' ' ')
+# With a mark behind it, a program that lies loose there is one by itself.
+want='/Users/one/Games/x64/ /Users/one/bin/! /Users/one/Games/One/ /Volumes/Disk/Binaries/ /Volumes/Disk/One/ /bin/! /Users/one/Downloads/! /Volumes/Disk/! '
 if [ "$got" = "$want" ]; then echo "ok: never the home or a disk"; else echo "failed: '$got' instead of '$want'"; failed=1; fi
 exit $failed

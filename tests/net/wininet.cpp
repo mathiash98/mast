@@ -405,6 +405,8 @@ static void certificates() {
     SAYS(secure("other", INTERNET_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_UNKNOWN_CA), "hello, world");
     SAYS(secure("expired", 0, SECURITY_FLAG_IGNORE_UNKNOWN_CA), "error 12037");
     SAYS(secure("expired", INTERNET_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_UNKNOWN_CA), "hello, world");
+    SAYS(secure("other", INTERNET_FLAG_IGNORE_CERT_CN_INVALID), "error 12045");         // the authority isn't known either
+    SAYS(secure("expired", INTERNET_FLAG_IGNORE_CERT_DATE_INVALID), "error 12045");
     SAYS(secure("http", 0).substr(0, 8), "error 12");           // no TLS there
     // Between http and https.
     Request r("http", "GET", "/to?302," + url("good", "/echo"));

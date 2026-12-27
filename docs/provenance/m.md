@@ -64,6 +64,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastAcc_put_accValue` | oleacc.dll | implemented | `runtime/src/oleacc.rt` | no page of its own | – | Waits | Waits |
 | `MastAcc_Reset` | oleacc.dll | implemented | `runtime/src/oleacc.rt` | no page of its own | – | Waits | Waits |
 | `MastAcc_Skip` | oleacc.dll | implemented | `runtime/src/oleacc.rt` | no page of its own | – | Waits | Waits |
+| `MastAddrInfoEx` | ws2_32.dll | implemented | `runtime/src/net_more.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-mastaddrinfoex) | – | Waits | Waits |
 | `MastAds3` | activeds.dll | stub | `runtime/src/sys_rest.rt` | no page of its own | – | Waits | Waits |
 | `MastAdvise_Advise` | ole32.dll | implemented | `runtime/src/oleapi.rt` | no page of its own | – | Waits | Waits |
 | `MastAdvise_AdviseData` | ole32.dll | implemented | `runtime/src/oleapi.rt` | no page of its own | – | Waits | Waits |

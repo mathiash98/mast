@@ -71,6 +71,8 @@ def page(header, name):
     if header == 'crt':
         return 'https://learn.microsoft.com/en-us/cpp/c-runtime-library/' + PAGES[name] if name in PAGES else None
     start = 'https://learn.microsoft.com/en-us/windows%s/' % ('-hardware/drivers/ddi' if header in DRIVER else '/win32/api')
+    # A program gets it from WSAIoctl only, so its page is that of the pointer.
+    if name == 'WSARecvMsg': return start + 'mswsock/nc-mswsock-lpfn_wsarecvmsg'
     return '%s%s/nf-%s-%s' % (start, header, header, name.lower())
 
 

@@ -1,0 +1,3 @@
+LIBRARY near.dll
+EXPORTS
+ near_f = far.far_f

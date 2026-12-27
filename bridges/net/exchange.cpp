@@ -105,6 +105,7 @@ DWORD Exchange::open_wire(bool fresh) {
             events.resolved(name, made->remote);
             events.connecting(made->remote, made->remote_port);
             events.connected(made->remote, made->remote_port);
+            keep_issuers(made->security.above);
             if (only_new && !made->http2) { drop_wire(); return PROTOCOL_MISMATCH; }
             if (made->http2) {
                 auto stream = http2::on_new(made, settings.http2_keep_alive);

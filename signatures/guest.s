@@ -1055,6 +1055,802 @@ QUICK wcsncmp
     or eax, 1
     ret
 
+// memchr(at, byte, count): what is behind the first one may be in memory that isn't there, and is only looked at within its 16 bytes.
+QUICK memchr
+    test r8, r8
+    jz 3f
+    movzx edx, dl
+    movd xmm1, edx
+    punpcklbw xmm1, xmm1
+    pshuflw xmm1, xmm1, 0
+    pshufd xmm1, xmm1, 0
+    // r11: the end, or the last place that there is.
+    mov r11, rcx
+    add r11, r8
+    sbb r9, r9
+    or r11, r9
+    mov r10, rcx
+    mov r9, rcx
+    and r9, -16
+    movdqa xmm0, [r9]
+    pcmpeqb xmm0, xmm1
+    pmovmskb eax, xmm0
+    and ecx, 15
+    shr eax, cl
+    shl eax, cl
+    test eax, eax
+    jnz 2f
+1:  add r9, 16
+    cmp r9, r11
+    jae 3f
+    movdqa xmm0, [r9]
+    pcmpeqb xmm0, xmm1
+    pmovmskb eax, xmm0
+    test eax, eax
+    jz 1b
+2:  bsf eax, eax
+    add rax, r9
+    cmp rax, r11
+    jae 3f
+    ret
+3:  xor eax, eax
+    ret
+
+// How many bytes of text are at rdx before its zero, in r8. rax, rcx, r9, xmm0 and xmm1 are used.
+.macro LENGTH equal
+    mov r9, rdx
+    and r9, -16
+    pxor xmm0, xmm0
+    movdqa xmm1, [r9]
+    \equal xmm1, xmm0
+    pmovmskb eax, xmm1
+    mov ecx, edx
+    and ecx, 15
+    shr eax, cl
+    shl eax, cl
+    test eax, eax
+    jnz 2f
+1:  add r9, 16
+    movdqa xmm1, [r9]
+    \equal xmm1, xmm0
+    pmovmskb eax, xmm1
+    test eax, eax
+    jz 1b
+2:  bsf eax, eax
+    lea r8, [r9 + rax]
+    sub r8, rdx
+.endm
+.macro COPY_TEXT equal, unit
+    .if \unit == 2
+    test dl, 1
+    jnz 9f
+    .endif
+    mov r11, rcx
+    LENGTH \equal
+    add r8, \unit
+    mov rcx, r11
+    mov rax, r11
+    COPY
+9:
+.endm
+// The result waits in the caller's room for arguments.
+.macro APPEND_TEXT equal, unit
+    .if \unit == 2
+    mov eax, ecx
+    or eax, edx
+    test al, 1
+    jnz 9f
+    .endif
+    mov [rsp + 8], rcx
+    mov r10, rdx
+    mov rdx, rcx
+    LENGTH \equal
+    lea r11, [rdx + r8]
+    mov rdx, r10
+    LENGTH \equal
+    add r8, \unit
+    mov rcx, r11
+    mov rax, [rsp + 8]
+    COPY
+9:
+.endm
+QUICK strcpy
+    COPY_TEXT pcmpeqb, 1
+QUICK wcscpy
+    COPY_TEXT pcmpeqw, 2
+QUICK strcat
+    APPEND_TEXT pcmpeqb, 1
+QUICK wcscat
+    APPEND_TEXT pcmpeqw, 2
+// Zeros fill the rest of the r8 units. Sixteen bytes at once as long as the text has them and they are on one page.
+.macro COPY_SOME size, unit, low, equal
+    mov rax, rcx
+    .if \unit == 2
+    // A count that can't be is the runtime's.
+    mov r9, r8
+    shr r9, 62
+    jnz 9f
+    add r8, r8
+    .endif
+    lea r11, [rcx + r8]
+    mov r9, rcx
+    pxor xmm1, xmm1
+6:  mov r10, r11
+    sub r10, r9
+    cmp r10, 16
+    jb 1f
+    mov r10d, edx
+    and r10d, 0xFFF
+    cmp r10d, 0xFF0
+    ja 1f
+    movdqu xmm0, [rdx]
+    movdqa xmm2, xmm0
+    \equal xmm2, xmm1
+    pmovmskb r10d, xmm2
+    test r10d, r10d
+    jnz 1f
+    movdqu [r9], xmm0
+    add rdx, 16
+    add r9, 16
+    jmp 6b
+1:  cmp r9, r11
+    je 5f
+    movzx r10d, \size ptr [rdx]
+    mov [r9], \low
+    add rdx, \unit
+    add r9, \unit
+    test r10d, r10d
+    jz 3f
+    test edx, 15
+    jnz 1b
+    jmp 6b
+3:  lea r10, [r9 + 16]
+    cmp r10, r11
+    ja 2f
+    movdqu [r9], xmm1
+    mov r9, r10
+    jmp 3b
+2:  lea r10, [r9 + 8]
+    cmp r10, r11
+    ja 4f
+    movq qword ptr [r9], xmm1
+    mov r9, r10
+4:  cmp r9, r11
+    je 5f
+    mov \size ptr [r9], 0
+    add r9, \unit
+    jmp 4b
+5:  ret
+9:
+.endm
+QUICK strncpy
+    COPY_SOME byte, 1, r10b, pcmpeqb
+QUICK wcsncpy
+    COPY_SOME word, 2, r10w, pcmpeqw
+
+// The last one before the zero, or the zero itself: r10 has the bytes of the first 16 that belong to the text.
+.macro FIND_LAST equal, unit
+    .if \unit == 1
+    movzx edx, dl
+    movd xmm2, edx
+    punpcklbw xmm2, xmm2
+    .else
+    test cl, 1
+    jnz 9f
+    movzx edx, dx
+    movd xmm2, edx
+    .endif
+    pshuflw xmm2, xmm2, 0
+    pshufd xmm2, xmm2, 0
+    pxor xmm3, xmm3
+    mov r9, rcx
+    and r9, -16
+    and ecx, 15
+    mov r10d, -1
+    shl r10d, cl
+    xor eax, eax
+1:  movdqa xmm0, [r9]
+    movdqa xmm1, xmm0
+    \equal xmm0, xmm2
+    \equal xmm1, xmm3
+    pmovmskb r8d, xmm0
+    pmovmskb ecx, xmm1
+    and r8d, r10d
+    and ecx, r10d
+    jnz 3f
+    mov r10d, -1
+    test r8d, r8d
+    jz 2f
+    bsr r8d, r8d
+    lea rax, [r9 + r8 - (\unit - 1)]
+2:  add r9, 16
+    jmp 1b
+    // The bits up to the first zero's, and that one.
+3:  lea r10d, [rcx - 1]
+    xor r10d, ecx
+    .if \unit == 2
+    lea r10d, [r10 + r10 + 1]
+    .endif
+    and r8d, r10d
+    jz 4f
+    bsr r8d, r8d
+    lea rax, [r9 + r8 - (\unit - 1)]
+4:  ret
+9:
+.endm
+QUICK strrchr
+    FIND_LAST pcmpeqb, 1
+QUICK wcsrchr
+    FIND_LAST pcmpeqw, 2
+.macro FIND_TEXT size, unit
+    movzx r8d, \size ptr [rdx]
+    test r8d, r8d
+    jz 5f
+1:  movzx eax, \size ptr [rcx]
+    cmp eax, r8d
+    je 3f
+2:  add rcx, \unit
+    test eax, eax
+    jnz 1b
+    ret
+3:  mov r9d, \unit
+4:  movzx r10d, \size ptr [rdx + r9]
+    test r10d, r10d
+    jz 5f
+    movzx r11d, \size ptr [rcx + r9]
+    add r9, \unit
+    cmp r10d, r11d
+    je 4b
+    jmp 2b
+5:  mov rax, rcx
+    ret
+.endm
+QUICK strstr
+    FIND_TEXT byte, 1
+QUICK wcsstr
+    FIND_TEXT word, 2
+
+// Without a difference between A to Z and a to z. Other letters depend on the locale, and two different ones of those are the
+// runtime's, which starts again.
+.macro COMPARE_LETTERS size, unit, counted
+    test rcx, rcx
+    jz 9f
+    test rdx, rdx
+    jz 9f
+    xor r9d, r9d
+    .if \counted
+    mov r11, r8
+    .endif
+1:
+    .if \counted
+    sub r11, 1
+    jb 4f
+    .endif
+    movzx eax, \size ptr [rcx + r9]
+    movzx r8d, \size ptr [rdx + r9]
+    add r9, \unit
+    cmp eax, r8d
+    jne 2f
+    test eax, eax
+    jnz 1b
+4:  xor eax, eax
+    ret
+2:  cmp eax, 127
+    ja 3f
+    cmp r8d, 127
+    ja 3f
+    lea r10d, [rax - 65]
+    cmp r10d, 26
+    sbb r10d, r10d
+    and r10d, 32
+    or eax, r10d
+    lea r10d, [r8 - 65]
+    cmp r10d, 26
+    sbb r10d, r10d
+    and r10d, 32
+    or r8d, r10d
+    cmp eax, r8d
+    je 1b
+    sbb eax, eax
+    or eax, 1
+    ret
+3:
+    .if \counted
+    // The count as it came: what is left, the one that was taken now, and those before.
+    .if \unit == 2
+    shr r9, 1
+    .endif
+    lea r8, [r11 + r9]
+    .endif
+9:
+.endm
+QUICK _stricmp
+    COMPARE_LETTERS byte, 1, 0
+QUICK _wcsicmp
+    COMPARE_LETTERS word, 2, 0
+QUICK _strnicmp
+    COMPARE_LETTERS byte, 1, 1
+QUICK _wcsnicmp
+    COMPARE_LETTERS word, 2, 1
+// In place. What was changed before a letter of the locale's stays as it is when the runtime does it again.
+.macro CHANGE_LETTERS size, unit, low, first
+    mov rdx, rcx
+1:  movzx eax, \size ptr [rdx]
+    cmp eax, 127
+    ja 9f
+    lea r8d, [rax - \first]
+    cmp r8d, 26
+    jae 2f
+    xor eax, 32
+    mov [rdx], \low
+2:  add rdx, \unit
+    test eax, eax
+    jnz 1b
+    mov rax, rcx
+    ret
+9:
+.endm
+QUICK _strlwr
+    CHANGE_LETTERS byte, 1, al, 65
+QUICK _strupr
+    CHANGE_LETTERS byte, 1, al, 97
+QUICK _wcslwr
+    CHANGE_LETTERS word, 2, ax, 65
+QUICK _wcsupr
+    CHANGE_LETTERS word, 2, ax, 97
+
+// The first 128 characters are the same in every locale. The results have the bits of the runtime's table, see `text::kind`:
+// upper case 1, lower case 2, digit 4, space 8, punctuation 0x10, control 0x20, blank 0x40, digit of base 16 0x80, letter 0x100.
+.macro ASCII wide
+    .if \wide
+    movzx ecx, cx
+    .endif
+    cmp ecx, 127
+    ja 9f
+.endm
+// The bits if the character is one of `count` from `first` on.
+.macro BETWEEN first, count, bits
+    lea eax, [rcx - \first]
+    cmp eax, \count
+    sbb eax, eax
+    and eax, \bits
+    ret
+.endm
+// A letter's two bits as the result, or on.
+.macro LETTER
+    mov eax, ecx
+    or eax, 32
+    sub eax, 97
+    cmp eax, 26
+    jae 1f
+    mov eax, ecx
+    shr eax, 5
+    and eax, 1
+    add eax, 0x101
+    ret
+1:
+.endm
+.macro DIGIT
+    lea eax, [rcx - 48]
+    cmp eax, 10
+    jae 1f
+    mov eax, 4
+    ret
+1:
+.endm
+.macro IS_UPPER
+    BETWEEN 65, 26, 1
+9:
+.endm
+.macro IS_LOWER
+    BETWEEN 97, 26, 2
+9:
+.endm
+.macro IS_DIGIT
+    BETWEEN 48, 10, 4
+9:
+.endm
+.macro IS_ALPHA
+    LETTER
+    xor eax, eax
+    ret
+9:
+.endm
+.macro IS_ALNUM
+    LETTER
+    BETWEEN 48, 10, 4
+9:
+.endm
+.macro IS_XDIGIT
+    mov eax, ecx
+    or eax, 32
+    sub eax, 97
+    cmp eax, 6
+    jb 2f
+    BETWEEN 48, 10, 0x80
+2:  mov eax, 0x80
+    ret
+9:
+.endm
+.macro IS_SPACE
+    mov eax, 8
+    cmp ecx, 32
+    je 2f
+    BETWEEN 9, 5, 8
+2:  ret
+9:
+.endm
+.macro IS_CNTRL
+    mov eax, 0x20
+    cmp ecx, 127
+    je 2f
+    BETWEEN 0, 32, 0x20
+2:  ret
+9:
+.endm
+.macro IS_GRAPH
+    LETTER
+    DIGIT
+    BETWEEN 33, 94, 0x10
+9:
+.endm
+.macro IS_PRINT
+    mov eax, 0x40
+    cmp ecx, 32
+    je 2f
+    LETTER
+    DIGIT
+    BETWEEN 33, 94, 0x10
+2:  ret
+9:
+.endm
+.macro IS_PUNCT
+    mov eax, ecx
+    or eax, 32
+    sub eax, 97
+    cmp eax, 26
+    jb 2f
+    lea eax, [rcx - 48]
+    cmp eax, 10
+    jb 2f
+    BETWEEN 33, 94, 0x10
+2:  xor eax, eax
+    ret
+9:
+.endm
+QUICK isupper
+    ASCII 0
+    IS_UPPER
+QUICK iswupper
+    ASCII 1
+    IS_UPPER
+QUICK islower
+    ASCII 0
+    IS_LOWER
+QUICK iswlower
+    ASCII 1
+    IS_LOWER
+QUICK isdigit
+    ASCII 0
+    IS_DIGIT
+QUICK iswdigit
+    ASCII 1
+    IS_DIGIT
+QUICK isalpha
+    ASCII 0
+    IS_ALPHA
+QUICK iswalpha
+    ASCII 1
+    IS_ALPHA
+QUICK isalnum
+    ASCII 0
+    IS_ALNUM
+QUICK iswalnum
+    ASCII 1
+    IS_ALNUM
+QUICK isxdigit
+    ASCII 0
+    IS_XDIGIT
+QUICK iswxdigit
+    ASCII 1
+    IS_XDIGIT
+QUICK isspace
+    ASCII 0
+    IS_SPACE
+QUICK iswspace
+    ASCII 1
+    IS_SPACE
+QUICK iscntrl
+    ASCII 0
+    IS_CNTRL
+QUICK iswcntrl
+    ASCII 1
+    IS_CNTRL
+QUICK isgraph
+    ASCII 0
+    IS_GRAPH
+QUICK iswgraph
+    ASCII 1
+    IS_GRAPH
+QUICK isprint
+    ASCII 0
+    IS_PRINT
+QUICK iswprint
+    ASCII 1
+    IS_PRINT
+QUICK ispunct
+    ASCII 0
+    IS_PUNCT
+QUICK iswpunct
+    ASCII 1
+    IS_PUNCT
+QUICK tolower
+    ASCII 0
+    lea eax, [rcx - 65]
+    cmp eax, 26
+    sbb eax, eax
+    and eax, 32
+    xor eax, ecx
+    ret
+9:
+QUICK toupper
+    ASCII 0
+    lea eax, [rcx - 97]
+    cmp eax, 26
+    sbb eax, eax
+    and eax, 32
+    xor eax, ecx
+    ret
+9:
+QUICK towlower
+    ASCII 1
+    lea eax, [rcx - 65]
+    cmp eax, 26
+    sbb eax, eax
+    and eax, 32
+    xor eax, ecx
+    ret
+9:
+QUICK towupper
+    ASCII 1
+    lea eax, [rcx - 97]
+    cmp eax, 26
+    sbb eax, eax
+    and eax, 32
+    xor eax, ecx
+    ret
+9:
+
+// Whole numbers near one, by the bits of the number: neither the way of rounding that the program chose nor its flags matter, as in the
+// Mac's. What isn't a number and the infinities are the runtime's. rax: the number, rdx: the bits of it that are behind the point.
+.macro PARTS double
+    .if \double
+    movq rax, xmm0
+    mov rcx, rax
+    shr rcx, 52
+    and ecx, 0x7FF
+    sub ecx, 1023
+    jb 2f
+    cmp ecx, 52
+    jae 3f
+    mov rdx, 0x000FFFFFFFFFFFFF
+    shr rdx, cl
+    .else
+    movd eax, xmm0
+    mov ecx, eax
+    shr ecx, 23
+    and ecx, 0xFF
+    sub ecx, 127
+    jb 2f
+    cmp ecx, 23
+    jae 3f
+    mov edx, 0x007FFFFF
+    shr edx, cl
+    .endif
+.endm
+// To a whole number: what the way asks for is added first, and then the bits behind the point go. At 2: the numbers between -1 and 1.
+.macro WHOLE double, kind
+    PARTS \double
+    .if \double
+    test rax, rdx
+    jz 1f
+    .ifc \kind, floor
+    mov rcx, rax
+    sar rcx, 63
+    and rcx, rdx
+    add rax, rcx
+    .endif
+    .ifc \kind, ceil
+    mov rcx, rax
+    sar rcx, 63
+    not rcx
+    and rcx, rdx
+    add rax, rcx
+    .endif
+    .ifc \kind, round
+    lea rcx, [rdx + 1]
+    shr rcx, 1
+    add rax, rcx
+    .endif
+    not rdx
+    and rax, rdx
+    movq xmm0, rax
+1:  ret
+2:  mov rdx, rax
+    add rdx, rdx
+    jz 1b
+    mov rdx, rax
+    shr rdx, 63
+    shl rdx, 63
+    .ifc \kind, floor
+    jz 4f
+    mov rdx, 0xBFF0000000000000
+4:
+    .endif
+    .ifc \kind, ceil
+    jnz 4f
+    mov rdx, 0x3FF0000000000000
+4:
+    .endif
+    .ifc \kind, round
+    cmp ecx, -1
+    jne 4f
+    mov rax, 0x3FF0000000000000
+    or rdx, rax
+4:
+    .endif
+    movq xmm0, rdx
+    ret
+3:  cmp ecx, 1024
+    je 9f
+    ret
+    .else
+    test eax, edx
+    jz 1f
+    .ifc \kind, floor
+    mov ecx, eax
+    sar ecx, 31
+    and ecx, edx
+    add eax, ecx
+    .endif
+    .ifc \kind, ceil
+    mov ecx, eax
+    sar ecx, 31
+    not ecx
+    and ecx, edx
+    add eax, ecx
+    .endif
+    .ifc \kind, round
+    lea ecx, [rdx + 1]
+    shr ecx, 1
+    add eax, ecx
+    .endif
+    not edx
+    and eax, edx
+    movd xmm0, eax
+1:  ret
+2:  mov edx, eax
+    add edx, edx
+    jz 1b
+    mov edx, eax
+    shr edx, 31
+    shl edx, 31
+    .ifc \kind, floor
+    jz 4f
+    mov edx, 0xBF800000
+4:
+    .endif
+    .ifc \kind, ceil
+    jnz 4f
+    mov edx, 0x3F800000
+4:
+    .endif
+    .ifc \kind, round
+    cmp ecx, -1
+    jne 4f
+    or edx, 0x3F800000
+4:
+    .endif
+    movd xmm0, edx
+    ret
+3:  cmp ecx, 128
+    je 9f
+    ret
+    .endif
+9:
+.endm
+QUICK floor
+    WHOLE 1, floor
+QUICK floorf
+    WHOLE 0, floor
+QUICK ceil
+    WHOLE 1, ceil
+QUICK ceilf
+    WHOLE 0, ceil
+QUICK trunc
+    WHOLE 1, trunc
+QUICK truncf
+    WHOLE 0, trunc
+QUICK round
+    WHOLE 1, round
+QUICK roundf
+    WHOLE 0, round
+// The part behind the point, with the number's sign, and the other one at rdx.
+.macro PART double, minus
+    mov r8, rdx
+    PARTS \double
+    .if \double
+    test rax, rdx
+    jz 4f
+    not rdx
+    and rdx, rax
+    mov [r8], rdx
+    movq xmm1, rdx
+    .else
+    test eax, edx
+    jz 4f
+    not edx
+    and edx, eax
+    mov [r8], edx
+    movd xmm1, edx
+    .endif
+    \minus xmm0, xmm1
+    ret
+2:
+    .if \double
+    shr rax, 63
+    shl rax, 63
+    mov [r8], rax
+    ret
+3:  cmp ecx, 1024
+    je 8f
+4:  mov [r8], rax
+    shr rax, 63
+    shl rax, 63
+    movq xmm0, rax
+    .else
+    shr eax, 31
+    shl eax, 31
+    mov [r8], eax
+    ret
+3:  cmp ecx, 128
+    je 8f
+4:  mov [r8], eax
+    shr eax, 31
+    shl eax, 31
+    movd xmm0, eax
+    .endif
+    ret
+8:  mov rdx, r8
+.endm
+QUICK modf
+    PART 1, subsd
+QUICK modff
+    PART 0, subss
+QUICK fabs
+    movq rax, xmm0
+    btr rax, 63
+    movq xmm0, rax
+    ret
+QUICK fabsf
+    movd eax, xmm0
+    btr eax, 31
+    movd xmm0, eax
+    ret
+// The root of a number below 0 is an error, which the runtime tells.
+.macro ROOT compare, root
+    xorps xmm1, xmm1
+    \compare xmm0, xmm1
+    jb 9f
+    \root xmm0, xmm0
+    ret
+9:
+.endm
+QUICK sqrt
+    ROOT ucomisd, sqrtsd
+QUICK sqrtf
+    ROOT ucomiss, sqrtss
+
 // Sorting and searching call back into the program for each comparison, and from the runtime each such call lets its lock go and
 // takes it again: a sound library that sorts its tables on seven threads had them wait for each other for half a minute.
 // So these do it here, as crt_text.rt does: heap sort, with the same comparisons in the same order, and so the same result. What

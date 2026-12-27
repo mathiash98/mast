@@ -22,6 +22,7 @@
 #include <avrt.h>
 #include <ddeml.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -579,6 +580,31 @@ static void texts() {
     IS(NormalizeString(NormalizationD, L"\x00E9", 1, w, 64), 2);
     CHECK(IsNormalizedString(NormalizationC, L"\x00E9", -1));
     CHECK(!IsNormalizedString(NormalizationC, L"e\x0301", -1));
+    // Kana, width and words' capitals, and what a comparison leaves out.
+    auto mapped = [](DWORD flags, const WCHAR *from, const WCHAR *want, int line) {
+        WCHAR b[64] = {};
+        int n = LCMapStringEx(L"ja-JP", flags, from, -1, b, 64, NULL, NULL, 0), m = LCMapStringEx(L"ja-JP", flags, from, -1, NULL, 0, NULL, NULL, 0);
+        if (n != (int)wcslen(want) + 1 || m != n || wcscmp(b, want)) { printf("  line %d: flags %lx give %d of %d:", line, flags, n, m); for (WCHAR *c = b; *c; c++) printf(" %04x", *c); printf("\n"); failures++; }
+    };
+    mapped(LCMAP_KATAKANA, L"\x3072\x3089\x304C\x306A x", L"\x30D2\x30E9\x30AC\x30CA x", __LINE__);
+    mapped(LCMAP_HIRAGANA, L"\x30AB\x30FC\x30D7", L"\x304B\x30FC\x3077", __LINE__);
+    mapped(LCMAP_FULLWIDTH, L"\xFF76\xFF9E\xFF8A\xFF9F\xFF9D A1", L"\x30AC\x30D1\x30F3\x3000\xFF21\xFF11", __LINE__);
+    mapped(LCMAP_HALFWIDTH, L"\x30AC\x30D1\x30F3\x30F4\x3000\xFF21\xFF11\x3042", L"\xFF76\xFF9E\xFF8A\xFF9F\xFF9D\xFF73\xFF9E A1\x3042", __LINE__);
+    mapped(LCMAP_KATAKANA | LCMAP_HALFWIDTH, L"\x304C\x3093", L"\xFF76\xFF9E\xFF9D", __LINE__);
+    mapped(LCMAP_HIRAGANA | LCMAP_FULLWIDTH, L"\xFF76\xFF9E", L"\x304C", __LINE__);
+    mapped(LCMAP_TITLECASE, L"the wIND isn't 2nd", L"The Wind Isn't 2nd", __LINE__);
+    FAILS(LCMapStringEx(L"ja-JP", LCMAP_HALFWIDTH | LCMAP_FULLWIDTH, L"a", 1, w, 64, NULL, NULL, 0), ERROR_INVALID_FLAGS);
+    FAILS(LCMapStringEx(L"ja-JP", LCMAP_HIRAGANA | LCMAP_KATAKANA, L"a", 1, w, 64, NULL, NULL, 0), ERROR_INVALID_FLAGS);
+#define ORDER(flags, a, b) CompareStringEx(L"ja-JP", flags, a, -1, b, -1, NULL, NULL, 0)
+    IS(ORDER(NORM_IGNOREKANATYPE, L"\x3072", L"\x30D2"), CSTR_EQUAL); CHECK(ORDER(0, L"\x3072", L"\x30D2") != CSTR_EQUAL);
+    IS(ORDER(NORM_IGNOREWIDTH, L"\xFF76\xFF9E" L"A", L"\x30AC\xFF21"), CSTR_EQUAL);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"file2", L"file10"), CSTR_LESS_THAN); IS(ORDER(0, L"file2", L"file10"), CSTR_GREATER_THAN);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"a10b", L"a010B"), CSTR_LESS_THAN); IS(ORDER(SORT_DIGITSASNUMBERS | NORM_IGNORECASE, L"a10b", L"a010B"), CSTR_EQUAL);
+    IS(ORDER(SORT_DIGITSASNUMBERS, L"a", L"a1"), CSTR_LESS_THAN); IS(ORDER(SORT_DIGITSASNUMBERS, L"a9z", L"a10"), CSTR_LESS_THAN);
+    IS(ORDER(0, L"caf\x00E9", L"cafe\x0301"), CSTR_EQUAL); CHECK(ORDER(0, L"cafe", L"cafe\x0301") == CSTR_LESS_THAN);
+    unsigned char k2[64], k10[64];
+    CHECK(LCMapStringEx(L"en-US", LCMAP_SORTKEY | SORT_DIGITSASNUMBERS, L"file2", -1, (WCHAR *)k2, 64, NULL, NULL, 0) && LCMapStringEx(L"en-US", LCMAP_SORTKEY | SORT_DIGITSASNUMBERS, L"file10", -1, (WCHAR *)k10, 64, NULL, NULL, 0));
+    CHECK(strcmp((char *)k2, (char *)k10) < 0);
     IS(FoldStringW(MAP_FOLDDIGITS, L"\x0663", 1, w, 64), 1);
     IS(w[0], '3');
     int n = IdnToAscii(0, L"b\x00FC" L"cher.example", -1, w, 64);
@@ -1628,6 +1654,325 @@ static void small() {
     for (auto &o : others) from(o[0], o[1], (FARPROC)NULL);
 }
 
+// Which processors a thread may run on and where it is, the background mode, and what an ended process used.
+static void processors() {
+    DWORD_PTR own = 0, all = 0;
+    CHECK(GetProcessAffinityMask(GetCurrentProcess(), &own, &all) && own == all && all);
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    CHECK(GetCurrentProcessorNumber() < si.dwNumberOfProcessors);
+    DWORD_PTR before = all;
+    for (DWORD i = 0; i < si.dwNumberOfProcessors; i++) {
+        IS(SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << i), before);
+        before = (DWORD_PTR)1 << i;
+        IS(GetCurrentProcessorNumber(), i);
+        PROCESSOR_NUMBER at; memset(&at, 0xAA, sizeof at); GetCurrentProcessorNumberEx(&at);
+        CHECK(at.Group == 0 && at.Number == i && at.Reserved == 0);
+    }
+    GROUP_AFFINITY g[2]; memset(g, 0xAA, sizeof g);
+    CHECK(GetThreadGroupAffinity(GetCurrentThread(), g) && g[0].Mask == before && g[0].Group == 0 && g[1].Group == 0xAAAA);
+    if (si.dwNumberOfProcessors < 8 * sizeof(DWORD_PTR)) FAILS(SetThreadAffinityMask(GetCurrentThread(), (DWORD_PTR)1 << si.dwNumberOfProcessors), 87);
+    FAILS(SetThreadAffinityMask(GetCurrentThread(), 0), 87);
+    IS(SetThreadAffinityMask(GetCurrentThread(), all), before);
+    if (si.dwNumberOfProcessors > 1) {
+        CHECK(SetProcessAffinityMask(GetCurrentProcess(), 1) && GetProcessAffinityMask(GetCurrentProcess(), &own, &all) && own == 1 && all != 1);
+        FAILS(SetThreadAffinityMask(GetCurrentThread(), 2), 87);
+        CHECK(SetProcessAffinityMask(GetCurrentProcess(), all));
+        IS(SetThreadIdealProcessor(GetCurrentThread(), 1), 0);
+        IS(SetThreadIdealProcessor(GetCurrentThread(), 8 * sizeof(void *)), 1);
+        ULONG sets[4] = { 256, 257 }, got[4] = {}, need = 9;
+        CHECK(SetThreadSelectedCpuSets(GetCurrentThread(), sets, 2));
+        FAILS(GetThreadSelectedCpuSets(GetCurrentThread(), got, 1, &need), 122);
+        CHECK(need == 2 && GetThreadSelectedCpuSets(GetCurrentThread(), got, 4, &need) && need == 2 && got[0] == 256 && got[1] == 257);
+        CHECK(SetThreadSelectedCpuSets(GetCurrentThread(), NULL, 0) && GetThreadSelectedCpuSets(GetCurrentThread(), got, 4, &need) && need == 0);
+    }
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL));
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN));
+    FAILS(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN), ERROR_THREAD_MODE_ALREADY_BACKGROUND);
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END));
+    FAILS(SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END), ERROR_THREAD_MODE_NOT_BACKGROUND);
+    IS(GetThreadPriority(GetCurrentThread()), THREAD_PRIORITY_ABOVE_NORMAL);
+    CHECK(SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL));
+
+    MEMORYSTATUSEX m = { sizeof m }; MEMORYSTATUS o = { sizeof o };
+    CHECK(GlobalMemoryStatusEx(&m) && m.ullAvailPhys >= m.ullTotalPhys / 4 && m.ullAvailPhys <= m.ullTotalPhys);
+    long long share = 100 - (long long)(m.ullAvailPhys / (m.ullTotalPhys / 100)) - (long long)m.dwMemoryLoad;
+    CHECK(share >= -2 && share <= 2);
+    GlobalMemoryStatus(&o); CHECK(o.dwAvailPhys <= o.dwTotalPhys && o.dwMemoryLoad <= 75);
+
+    std::string line = "\"" + self + "\" busy";
+    STARTUPINFOA su = { sizeof su }; PROCESS_INFORMATION pi;
+    if (!CreateProcessA(NULL, &line[0], NULL, NULL, FALSE, 0, NULL, NULL, &su, &pi)) { fail("CreateProcess", __LINE__, GetLastError()); return; }
+    IS(WaitForSingleObject(pi.hProcess, 30000), 0);
+    ULONGLONG made = 0, ended = 0, kernel = 0, user = 0;
+    CHECK(GetProcessTimes(pi.hProcess, (FILETIME *)&made, (FILETIME *)&ended, (FILETIME *)&kernel, (FILETIME *)&user));
+    CHECK(made && ended > made && ended - made < 300000000ull);
+    CHECK(kernel + user >= 1000000ull && user);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+}
+
+// API sets by name, each with a function that isn't in the DLL that most of its neighbours are in.
+static void sets() {
+    static const char *const names[][2] = {
+        { "api-ms-win-core-heap-l2-1-0.dll", "GlobalAlloc" }, { "api-ms-win-core-heap-obsolete-l1-1-0.dll", "LocalSize" }, { "api-ms-win-core-com-l2-1-1.dll", "StgOpenStorage" },
+        { "api-ms-win-core-com-l1-1-0.dll", "CoCreateInstance" }, { "api-ms-win-core-com-midlproxystub-l1-1-0.dll", "NdrDllGetClassObject" },
+        { "api-ms-win-core-debug-minidump-l1-1-0.dll", "MiniDumpWriteDump" }, { "api-ms-win-core-perfcounters-l1-1-0.dll", "PerfStartProvider" },
+        { "api-ms-win-core-registry-l1-1-0.dll", "RegLoadAppKeyW" }, { "api-ms-win-core-registry-l1-1-0.dll", "RegOpenKeyExW" }, { "api-ms-win-core-registry-l2-1-0.dll", "RegOpenKeyW" },
+        { "api-ms-win-core-shutdown-l1-1-0.dll", "InitiateSystemShutdownExW" }, { "api-ms-win-core-string-l2-1-0.dll", "CharNextW" }, { "api-ms-win-core-string-l2-1-1.dll", "SHLoadIndirectString" },
+        { "api-ms-win-core-string-l1-1-0.dll", "MultiByteToWideChar" }, { "api-ms-win-core-stringansi-l1-1-0.dll", "CharNextA" }, { "api-ms-win-core-url-l1-1-0.dll", "PathCreateFromUrlW" },
+        { "api-ms-win-eventlog-legacy-l1-1-0.dll", "RegisterEventSourceW" }, { "api-ms-win-mm-time-l1-1-0.dll", "timeGetTime" }, { "api-ms-win-ntuser-sysparams-l1-1-0.dll", "GetSystemMetrics" },
+        { "api-ms-win-shell-shdirectory-l1-1-0.dll", "SHGetFolderPathW" }, { "api-ms-win-shcore-path-l1-1-0.dll", "PathIsNetworkPathW" }, { "api-ms-win-shcore-registry-l1-1-0.dll", "SHDeleteKeyA" },
+        { "api-ms-win-shcore-stream-l1-1-0.dll", "IStream_Copy" }, { "api-ms-win-shcore-unicodeansi-l1-1-0.dll", "SHAnsiToUnicode" }, { "api-ms-win-security-base-l1-2-0.dll", "CheckTokenMembershipEx" },
+        { "api-ms-win-core-processthreads-l1-1-0.dll", "SetThreadToken" }, { "api-ms-win-core-timezone-l1-1-0.dll", "EnumDynamicTimeZoneInformation" },
+    };
+    for (auto &n : names) from(n[0], n[1], (FARPROC)NULL);
+    // Of a function that two DLLs have it is the same one.
+    HMODULE a = LoadLibraryA("api-ms-win-core-heap-l2-1-0.dll"), b = GetModuleHandleA("kernel32.dll");
+    CHECK(a && GetProcAddress(a, "GlobalAlloc") == GetProcAddress(b, "GlobalAlloc"));
+
+    FROM("netapi32.dll", DWORD, NetStatisticsGet, (const WCHAR *, const WCHAR *, DWORD, DWORD, BYTE **)) { FROM("netapi32.dll", DWORD, NetApiBufferFree, (void *)) {
+        BYTE *at = NULL; FILETIME f; GetSystemTimeAsFileTime(&f);
+        long long now = ((long long)f.dwHighDateTime << 32 | f.dwLowDateTime) / 10000000 - 11644473600ll;
+        IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 0, 0, &at), 0);
+        CHECK(at && *(long long *)at > 0 && llabs(now - (long long)(GetTickCount64() / 1000) - *(long long *)at) < 5 && *(long long *)(at + 8) == 0);
+        IS(pNetApiBufferFree(at), 0);
+        IS(pNetStatisticsGet(NULL, L"LanmanServer", 0, 0, &at), 0); CHECK(at && *(DWORD *)at > 0); IS(pNetApiBufferFree(at), 0);
+        IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 1, 0, &at), 124);
+        IS(pNetStatisticsGet(NULL, L"Nobody", 0, 0, &at), 2185);
+    } }
+}
+
+// What windows are told and by whom: message-only windows and ones that are never shown.
+static int menus, commands, told_times, held, old_ones, busy_ones, texts_told;
+static LPARAM last_menu, last_command;
+static HWND neighbour;
+static DWORD in_send;
+static std::wstring setting;
+static LRESULT CALLBACK listener(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_CONTEXTMENU: menus++; last_menu = l; return 0;
+    case WM_APPCOMMAND: commands++; last_command = l; return TRUE;
+    case WM_APP: in_send = InSendMessageEx(NULL); return 7;
+    case WM_APP + 1: { BOOL r = ReplyMessage(5); in_send = InSendMessageEx(NULL); Sleep(300); held = r; return 9; }
+    case WM_APP + 2: Sleep(400); return 0;
+    case WM_APP + 3: told_times++; return 0;
+    case WM_APP + 4: if (neighbour && neighbour != h) { HWND n = neighbour; neighbour = NULL; DestroyWindow(n); } told_times++; return 0;
+    case WM_SETTINGCHANGE: if (l) { setting = (LPCWSTR)l; texts_told++; in_send = InSendMessageEx(NULL); } return 0;
+    case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE && neighbour) { HWND n = neighbour; neighbour = NULL; DestroyWindow(n); DestroyWindow(h); return 0; } break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static LRESULT CALLBACK another(HWND h, UINT m, WPARAM w, LPARAM l) { return m == WM_APP ? 22 : DefWindowProcW(h, m, w, l); }
+static HWND lonely(LPCWSTR c, HWND parent = HWND_MESSAGE) { return CreateWindowExW(0, c, L"", WS_POPUP, 0, 0, 10, 10, parent, NULL, GetModuleHandleW(NULL), NULL); }
+static HWND over_there, top_there;
+static DWORD WINAPI listens(void *ready) {
+    over_there = lonely(L"MastListener"); top_there = lonely(L"MastListener", NULL);
+    SetEvent((HANDLE)ready);
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    DestroyWindow(over_there); DestroyWindow(top_there);
+    return 0;
+}
+static void CALLBACK old_timer(HWND, UINT, UINT_PTR, DWORD) { old_ones++; }
+static void CALLBACK busy_timer(HWND, UINT, UINT_PTR, DWORD) { busy_ones++; Sleep(15); }
+static SIZE_T in_use() { PROCESS_MEMORY_COUNTERS c = { sizeof c }; GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c); return c.PagefileUsage; }
+static DWORD WINAPI opens(void *) { return OpenClipboard(NULL); }
+static void messages() {
+    WNDCLASSW c = {};
+    c.lpfnWndProc = listener; c.hInstance = GetModuleHandleW(NULL); c.lpszClassName = L"MastListener";
+    CHECK(RegisterClassW(&c));
+    HWND h = lonely(L"MastListener");
+    CHECK(h != NULL);
+    // The context menu: from the mouse with its place, from the keyboard with -1, -1.
+    SendMessageW(h, WM_RBUTTONUP, 0, MAKELPARAM(3, 4)); IS(menus, 1); IS(last_menu, MAKELPARAM(3, 4));
+    SendMessageW(h, WM_NCRBUTTONUP, HTCAPTION, MAKELPARAM(5, 6)); IS(menus, 2); IS(last_menu, MAKELPARAM(5, 6));
+    SendMessageW(h, WM_KEYUP, VK_APPS, 0); IS(menus, 3); IS(last_menu, -1);
+    BYTE keys[256];
+    GetKeyboardState(keys); keys[VK_SHIFT] = 0x80; SetKeyboardState(keys);
+    SendMessageW(h, WM_SYSKEYDOWN, VK_F10, 0); IS(menus, 4); IS(last_menu, -1);
+    keys[VK_SHIFT] = 0; SetKeyboardState(keys);
+    SendMessageW(h, WM_SYSKEYDOWN, VK_F10, 0); IS(menus, 4);
+    for (LPCWSTR name : { L"SysListView32", L"SysTreeView32" }) {
+        // These tell of it as the button goes down, once.
+        LoadLibraryW(L"comctl32.dll");
+        HWND p = lonely(L"MastListener", NULL), v = CreateWindowExW(0, name, L"", WS_CHILD, 0, 0, 50, 50, p, NULL, NULL, NULL);
+        CHECK(v != NULL);
+        menus = 0;
+        SendMessageW(v, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(3, 4)); SendMessageW(v, WM_RBUTTONUP, 0, MAKELPARAM(3, 4));
+        IS(menus, 1);
+        DestroyWindow(p);
+    }
+    // The mouse's side buttons go back and forward.
+    SendMessageW(h, WM_XBUTTONUP, MAKEWPARAM(MK_CONTROL, XBUTTON1), 0); IS(commands, 1);
+    IS(GET_APPCOMMAND_LPARAM(last_command), APPCOMMAND_BROWSER_BACKWARD); IS(GET_DEVICE_LPARAM(last_command), FAPPCOMMAND_MOUSE); IS(GET_KEYSTATE_LPARAM(last_command), MK_CONTROL);
+    SendMessageW(h, WM_NCXBUTTONUP, MAKEWPARAM(HTCAPTION, XBUTTON2), 0); IS(commands, 2); IS(GET_APPCOMMAND_LPARAM(last_command), APPCOMMAND_BROWSER_FORWARD);
+    // When and where the last message was made.
+    MSG m;
+    PostMessageW(h, WM_USER, 0, 0);
+    Sleep(30);
+    CHECK(GetMessageW(&m, NULL, 0, 0));
+    Sleep(120);
+    IS((DWORD)GetMessageTime(), m.time);
+    IS(GetMessagePos(), (DWORD)MAKELONG(m.pt.x, m.pt.y));
+    POINT at;
+    GetCursorPos(&at);
+    IS(m.pt.x, at.x); IS(m.pt.y, at.y);
+    // A timer that is always due doesn't keep the others from theirs.
+    UINT_PTR a = SetTimer(NULL, 0, 100, old_timer), b = SetTimer(NULL, 0, 10, busy_timer);
+    for (ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) if (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&m); else Sleep(1);
+    KillTimer(NULL, a); KillTimer(NULL, b);
+    CHECK(old_ones >= 4); CHECK(busy_ones >= 20);
+    // A key that went down since the last look, though it is up again.
+    GetAsyncKeyState(VK_F13);
+    keybd_event(VK_F13, 0, 0, 0); keybd_event(VK_F13, 0, KEYEVENTF_KEYUP, 0);
+    IS((USHORT)GetAsyncKeyState(VK_F13), 1); IS((USHORT)GetAsyncKeyState(VK_F13), 0);
+    // Between threads.
+    HANDLE ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+    DWORD id;
+    HANDLE t = CreateThread(NULL, 0, listens, ready, 0, &id);
+    IS(WaitForSingleObject(ready, 10000), WAIT_OBJECT_0);
+    SendMessageW(h, WM_APP, 0, 0); IS(in_send, ISMEX_NOSEND);
+    IS(SendMessageW(over_there, WM_APP, 0, 0), 7); IS(in_send, ISMEX_SEND);
+    ULONGLONG from = GetTickCount64();
+    IS(SendMessageW(over_there, WM_APP + 1, 0, 0), 5);
+    CHECK(GetTickCount64() - from < 250);
+    IS(SendMessageW(over_there, WM_NULL, 0, 0), 0);
+    IS(held, TRUE); IS(in_send, ISMEX_SEND | ISMEX_REPLIED);
+    IS(ReplyMessage(0), FALSE);
+    for (int i = 0; i < 1000; i++) SendMessageW(over_there, WM_APP, 0, 0);
+    SIZE_T before = in_use();
+    for (int i = 0; i < 60000; i++) SendMessageW(over_there, WM_APP, 0, 0);
+    SIZE_T after = in_use();
+    CHECK(after < before + 640 * 1024);
+    // To all windows without waiting for a thread that is busy, and with a text of the sender's that it changes at once.
+    PostMessageW(over_there, WM_APP + 2, 0, 0);
+    Sleep(50);
+    wchar_t text[] = L"Environment";
+    from = GetTickCount64();
+    CHECK(SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)text));
+    CHECK(SendNotifyMessageW(top_there, WM_APP + 3, 0, 0));
+    CHECK(SendNotifyMessageA(top_there, WM_SETTINGCHANGE, 0, (LPARAM)"narrow"));
+    CHECK(GetTickCount64() - from < 250);
+    text[0] = 0;
+    SendMessageW(top_there, WM_NULL, 0, 0);
+    IS(told_times, 1); IS(texts_told, 2); IS(in_send, ISMEX_NOTIFY); CHECK(setting == L"narrow");
+    PostThreadMessageW(id, WM_QUIT, 0, 0);
+    IS(WaitForSingleObject(t, 10000), WAIT_OBJECT_0);
+    FAILS(SendNotifyMessageW(top_there, WM_APP, 0, 0), ERROR_INVALID_WINDOW_HANDLE);
+    // Windows that end others while all are told something.
+    for (int round = 0; round < 50; round++) {
+        HWND w[4];
+        for (HWND &x : w) x = lonely(L"MastListener", NULL);
+        told_times = 0; neighbour = w[round % 4];
+        SendMessageW(HWND_BROADCAST, WM_APP + 4, 0, 0);
+        CHECK(told_times == 3 || told_times == 4);
+        SetActiveWindow(w[(round + 1) % 4]);
+        neighbour = w[(round + 2) % 4];
+        SetActiveWindow(neighbour);
+        CHECK(!IsWindow(w[(round + 1) % 4]) && !IsWindow(w[(round + 2) % 4]));
+        neighbour = NULL;
+        for (HWND x : w) if (IsWindow(x)) DestroyWindow(x);
+    }
+    // A thread that ends with the clipboard open leaves it to the others.
+    t = CreateThread(NULL, 0, opens, NULL, 0, NULL);
+    IS(WaitForSingleObject(t, 10000), WAIT_OBJECT_0);
+    DWORD opened = 0;
+    CHECK(GetExitCodeThread(t, &opened) && opened == TRUE);
+    CHECK(OpenClipboard(h)); IS(GetOpenClipboardWindow(), h); CHECK(CloseClipboard());
+    HWND brief = lonely(L"MastListener");
+    CHECK(OpenClipboard(brief)); DestroyWindow(brief); IS(GetOpenClipboardWindow(), NULL); CHECK(CloseClipboard());
+    CloseHandle(t);
+    // Two modules have a class of the same name.
+    HINSTANCE me = c.hInstance, dll = GetModuleHandleW(L"kernel32.dll");
+    WNDCLASSW d = {}, got;
+    d.lpfnWndProc = another; d.hInstance = dll; d.lpszClassName = L"MastListener";
+    ATOM second = RegisterClassW(&d);
+    CHECK(second != 0);
+    FAILS(RegisterClassW(&d), ERROR_CLASS_ALREADY_EXISTS);
+    FAILS(RegisterClassW(&c), ERROR_CLASS_ALREADY_EXISTS);
+    HWND x = CreateWindowExW(0, L"MastListener", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, dll, NULL);
+    IS(SendMessageW(x, WM_APP, 0, 0), 22); IS(SendMessageW(h, WM_APP, 0, 0), 7);
+    HWND y = CreateWindowExW(0, MAKEINTRESOURCEW(second), L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, me, NULL);
+    IS(SendMessageW(y, WM_APP, 0, 0), 7);
+    CHECK(GetClassInfoW(dll, L"MastListener", &got)); CHECK(got.lpfnWndProc == another);
+    CHECK(GetClassInfoW(me, L"MastListener", &got)); CHECK(got.lpfnWndProc == listener);
+    CHECK(GetClassInfoW(dll, L"Button", &got));
+    DestroyWindow(x); DestroyWindow(y);
+    CHECK(UnregisterClassW(L"MastListener", dll));
+    FAILS(UnregisterClassW(L"MastListener", dll), ERROR_CLASS_DOES_NOT_EXIST);
+    CHECK(GetClassInfoW(me, L"MastListener", &got));
+    DestroyWindow(h);
+    // One for all modules is found from any.
+    c.style = CS_GLOBALCLASS; c.lpszClassName = L"MastForAll";
+    CHECK(RegisterClassW(&c)); CHECK(GetClassInfoW(dll, L"MastForAll", &got));
+    CHECK(UnregisterClassW(L"MastForAll", me)); CHECK(UnregisterClassW(L"MastListener", me));
+}
+
+// What a program sets for the system it finds again, and nothing is said to be there that wasn't written. The display's configuration.
+static void settings() {
+    int mouse[3] = { -1, -1, -1 };
+    CHECK(SystemParametersInfoW(SPI_GETMOUSE, 0, mouse, 0)); CHECK(mouse[0] >= 0 && mouse[1] >= 0 && mouse[2] >= 0);
+    int raw[3] = { 0, 0, 0 }, back[3] = { 9, 9, 9 };
+    CHECK(SystemParametersInfoW(SPI_SETMOUSE, 0, raw, 0)); CHECK(SystemParametersInfoW(SPI_GETMOUSE, 0, back, 0)); CHECK(!memcmp(raw, back, sizeof raw));
+    CHECK(SystemParametersInfoW(SPI_SETMOUSE, 0, mouse, 0));
+    int speed = 0;
+    CHECK(SystemParametersInfoW(SPI_GETMOUSESPEED, 0, &speed, 0)); IS(speed, 10);
+    CHECK(SystemParametersInfoW(SPI_SETMOUSESPEED, 0, (void *)(INT_PTR)4, 0)); CHECK(SystemParametersInfoA(SPI_GETMOUSESPEED, 0, &speed, 0)); IS(speed, 4);
+    FAILS(SystemParametersInfoW(SPI_SETMOUSESPEED, 0, (void *)(INT_PTR)21, 0), ERROR_INVALID_PARAMETER);
+    IS(GetDoubleClickTime(), 500);
+    CHECK(SetDoubleClickTime(300)); IS(GetDoubleClickTime(), 300);
+    CHECK(SystemParametersInfoW(SPI_SETDOUBLECLICKTIME, 9000, NULL, 0)); IS(GetDoubleClickTime(), 5000);
+    CHECK(SetDoubleClickTime(0)); IS(GetDoubleClickTime(), 500);
+    // Games switch these keys off and put them back as they were.
+    STICKYKEYS sticky = { sizeof sticky, 0xAAAAAAAA }, off = { sizeof off, 0 }, now = { sizeof now, 0xAAAAAAAA };
+    CHECK(SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof sticky, &sticky, 0)); IS(sticky.dwFlags & SKF_STICKYKEYSON, 0);
+    CHECK(SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof off, &off, 0)); CHECK(SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof now, &now, 0)); IS(now.dwFlags, 0);
+    CHECK(SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof sticky, &sticky, 0));
+    FILTERKEYS filter = { sizeof filter, 0xAAAAAAAA, 7, 7, 7, 7 };
+    CHECK(SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof filter, &filter, 0)); IS(filter.dwFlags & FKF_FILTERKEYSON, 0);
+    TOGGLEKEYS toggle = { sizeof toggle, 0xAAAAAAAA };
+    CHECK(SystemParametersInfoW(SPI_GETTOGGLEKEYS, sizeof toggle, &toggle, 0)); IS(toggle.dwFlags & TKF_TOGGLEKEYSON, 0);
+    toggle.cbSize = 4; FAILS(SystemParametersInfoW(SPI_GETTOGGLEKEYS, 4, &toggle, 0), ERROR_INVALID_PARAMETER);
+    int some[8] = { 77 };
+    FAILS(SystemParametersInfoW(0x2FFE, 0, some, 0), ERROR_INVALID_PARAMETER); FAILS(SystemParametersInfoW(0x7777, 0, some, 0), ERROR_INVALID_PARAMETER); IS(some[0], 77);
+    IS(GetSystemMetrics(SM_CONVERTIBLESLATEMODE), 1);
+    // When somebody last did something: never later than now, and what the program sends counts.
+    LASTINPUTINFO last = { sizeof last, 0 };
+    CHECK(GetLastInputInfo(&last)); CHECK((int)(GetTickCount() - last.dwTime) >= -20);
+    Sleep(200);
+    DWORD before = GetTickCount();
+    keybd_event(VK_F13, 0, 0, 0); keybd_event(VK_F13, 0, KEYEVENTF_KEYUP, 0);
+    CHECK(GetLastInputInfo(&last)); CHECK((int)(last.dwTime - before) >= -20);
+    last.cbSize = 4; CHECK(!GetLastInputInfo(&last));
+
+    UINT32 paths = 0, modes = 0;
+    IS(GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes), ERROR_SUCCESS);
+    IS(GetDisplayConfigBufferSizes(0, &paths, &modes), ERROR_INVALID_PARAMETER);
+    CHECK(paths > 0 && modes == 2 * paths);
+    std::vector<DISPLAYCONFIG_PATH_INFO> p(paths); std::vector<DISPLAYCONFIG_MODE_INFO> q(modes);
+    DISPLAYCONFIG_TOPOLOGY_ID topology = (DISPLAYCONFIG_TOPOLOGY_ID)0;
+    IS(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, p.data(), &modes, q.data(), &topology), ERROR_INVALID_PARAMETER);
+    IS(QueryDisplayConfig(QDC_DATABASE_CURRENT, &paths, p.data(), &modes, q.data(), NULL), ERROR_INVALID_PARAMETER);
+    IS(QueryDisplayConfig(QDC_DATABASE_CURRENT, &paths, p.data(), &modes, q.data(), &topology), ERROR_SUCCESS); CHECK(topology != 0);
+    IS(QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, p.data(), &modes, q.data(), NULL), ERROR_SUCCESS);
+    auto &signal = q[p[0].targetInfo.modeInfoIdx].targetMode.targetVideoSignalInfo;
+    DISPLAYCONFIG_TARGET_PREFERRED_MODE best = {};
+    best.header = { DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE, sizeof best, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    IS(DisplayConfigGetDeviceInfo(&best.header), ERROR_SUCCESS);
+    auto &b = best.targetMode.targetVideoSignalInfo;
+    IS(b.activeSize.cx, best.width); IS(b.activeSize.cy, best.height); CHECK(best.width >= 640 && best.height >= 480);
+    CHECK(b.vSyncFreq.Denominator == 1 && b.vSyncFreq.Numerator >= 24 && b.vSyncFreq.Numerator <= 1000);
+    IS(b.pixelRate, (UINT64)best.width * best.height * b.vSyncFreq.Numerator); IS(b.scanLineOrdering, signal.scanLineOrdering);
+    best.header.size = 40; IS(DisplayConfigGetDeviceInfo(&best.header), ERROR_INSUFFICIENT_BUFFER);
+    // Nobody can switch the display's advanced color from here, which is said.
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color = {};
+    color.header = { DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof color, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    IS(DisplayConfigGetDeviceInfo(&color.header), ERROR_SUCCESS);
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE set = {};
+    set.header = { DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, sizeof set, p[0].targetInfo.adapterId, p[0].targetInfo.id };
+    set.enableAdvancedColor = !color.advancedColorEnabled; IS(DisplayConfigSetDeviceInfo(&set.header), ERROR_NOT_SUPPORTED);
+    set.enableAdvancedColor = color.advancedColorEnabled; IS(DisplayConfigSetDeviceInfo(&set.header), ERROR_SUCCESS);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
     char t[MAX_PATH];
@@ -1636,12 +1981,13 @@ int main(int argc, char **argv) {
     std::string what = argv[1];
     setvbuf(stdout, NULL, _IONBF, 0);
     if (what == "service") { SERVICE_TABLE_ENTRYA e[] = { { (LPSTR)"MastTest", service_main }, { NULL, NULL } }; return StartServiceCtrlDispatcherA(e) ? 0 : 1; }
+    if (what == "busy") { DWORD until = GetTickCount() + 300; volatile unsigned n = 0; while (GetTickCount() < until) n++; return 0; }
     static const struct { const char *name; void (*run)(); } parts[] = {
         { "power", power }, { "atoms", atoms }, { "contexts", contexts }, { "resources", resources }, { "volumes", volumes }, { "companions", companions }, { "loader_lock", loader_lock },
         { "memory", memory }, { "process", process }, { "texts", texts }, { "paths", paths }, { "pool", pool }, { "crypto", crypto },
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
-        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small },
+        { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;

@@ -143,13 +143,60 @@ pub fn linguistic(a: Wide, b: Wide, flags: u64) -> u64 {
     if a.count != b.count { return if a.count < b.count { 1 } else { 3 }; }
     if marks && second != 2 { second } else if fold { 2 } else { third }
 }
+const NORM_IGNOREKANATYPE: u64 = 0x10000;
+const NORM_IGNOREWIDTH: u64 = 0x20000;
+const SORT_DIGITSASNUMBERS: u64 = 8;
+/// The order of two texts by the flags of CompareString.
+fn ordered<S: Sys>(s: &S, a: Wide, b: Wide, flags: u64) -> u64 {
+    let (mut a, mut b) = (a, b);
+    if flags & (NORM_IGNOREKANATYPE | NORM_IGNOREWIDTH) != 0 { (a, b) = (formed(s, a, flags), formed(s, b, flags)); }
+    let order = |a: Wide, b: Wide| -> u64 { if flags & SORT_DIGITSASNUMBERS != 0 { numbered(a, b, flags) } else { linguistic(a, b, flags) } };
+    let first = order(a, b);
+    // A letter and a mark after it are the letter with the mark.
+    let marks = |w: Wide| -> bool { let mut i = 0u64; while i < w.count { let c = w.get(i); if c >= 0x300 && c < 0x370 || c == 0x3099 || c == 0x309A { return true; } i += 1; } false };
+    if first == 2 || !marks(a) && !marks(b) { return first; }
+    order(crate::k_normal::normal(s, 2, a), crate::k_normal::normal(s, 2, b))
+}
+/// The text without the differences that the flags leave out: katakana for hiragana, and full width for half.
+fn formed<S: Sys>(s: &S, w: Wide, flags: u64) -> Wide {
+    crate::k_width::map(s, w, if flags & NORM_IGNOREKANATYPE != 0 { crate::k_width::KATAKANA } else { 0 } | if flags & NORM_IGNOREWIDTH != 0 { crate::k_width::FULL } else { 0 })
+}
+fn digit(w: Wide, i: u64) -> Option<u64> { if i >= w.count { return None; } let c = w.get(i); if c >= 48 && c < 58 { Some(c - 48) } else if c >= 0xFF10 && c < 0xFF1A { Some(c - 0xFF10) } else { None } }
+/// Where the digits from `i` on begin to count, after the zeros before them, and where they end.
+fn digits_from(w: Wide, i: u64) -> (u64, u64) {
+    let (mut from, mut to) = (i, i);
+    while digit(w, to).is_some() { if digit(w, to) == Some(0) && from == to { from += 1; } to += 1; }
+    (from, to)
+}
+/// As `linguistic`, but digits that follow each other are a number, so that "file2" comes before "file10".
+fn numbered(a: Wide, b: Wide, flags: u64) -> u64 {
+    let (mut i, mut j) = (0u64, 0u64);
+    // The parts between the numbers count first to last, each with its letters; how marks and case differ counts after all of them.
+    let mut second = 2u64;
+    loop {
+        let (mut p, mut q) = (i, j);
+        while p < a.count && digit(a, p).is_none() { p += 1; }
+        while q < b.count && digit(b, q).is_none() { q += 1; }
+        let (x, y) = (a.from(i).first(p - i), b.from(j).first(q - j));
+        let plain = linguistic(x, y, flags | 0x13);
+        if plain != 2 { return plain; }
+        if second == 2 { second = linguistic(x, y, flags); }
+        if p >= a.count || q >= b.count { return if p >= a.count && q >= b.count { second } else if p >= a.count { 1 } else { 3 }; }
+        let ((u, m), (v, n)) = (digits_from(a, p), digits_from(b, q));
+        if m - u != n - v { return if m - u < n - v { 1 } else { 3 }; }
+        let mut k = 0u64;
+        while k < m - u { let (c, d) = (digit(a, u + k), digit(b, v + k)); if c != d { return if c < d { 1 } else { 3 }; } k += 1; }
+        i = m;
+        j = n;
+    }
+}
 /// Text for a comparison, where -1 stands for up to the zero, which doesn't count.
 fn compared<S: Sys>(s: &S, at: u64, count: u64) -> Result<Wide, Fault> { if negative(signed32(count)) { s.wide(at) } else { s.units(at, count & 0xFFFFFFFF) } }
 const COMPARE_FLAGS: u64 = 0x1803101F | 0x8000000;
 fn compare_string<S: Sys>(s: &S, flags: u64, a: u64, m: u64, b: u64, n: u64) -> Answer {
     if a == 0 || b == 0 { return fail(s, ERROR_BAD_PARAMETER); }
     if flags & !COMPARE_FLAGS != 0 { return fail(s, ERROR_INVALID_FLAGS); }
-    Ok(linguistic(compared(s, a, m)?, compared(s, b, n)?, flags))
+    Ok(ordered(s, compared(s, a, m)?, compared(s, b, n)?, flags))
 }
 pub fn CompareStringW<S: Sys>(s: &S, _locale: u64, flags: u64, a: u64, m: u64, b: u64, n: u64) -> Answer { compare_string(s, flags, a, m, b, n) }
 pub fn CompareStringEx<S: Sys>(s: &S, _locale: u64, flags: u64, a: u64, m: u64, b: u64, n: u64, _version: u64, _zero: u64, _handle: u64) -> Answer { compare_string(s, flags, a, m, b, n) }
@@ -157,7 +204,7 @@ pub fn CompareStringA<S: Sys>(s: &S, _locale: u64, flags: u64, a: u64, m: u64, b
     if a == 0 || b == 0 { return fail(s, ERROR_BAD_PARAMETER); }
     if flags & !COMPARE_FLAGS != 0 { return fail(s, ERROR_INVALID_FLAGS); }
     let side = |at: u64, count: u64| -> Result<Wide, Fault> { if negative(signed32(count)) { narrow_in(s, at) } else { let n = count & 0xFFFFFFFF; Ok(text::widen(s, text::ANSI, if n == 0 { 0 } else { s.span(at, n, READ)? }, n).0) } };
-    Ok(linguistic(side(a, m)?, side(b, n)?, flags))
+    Ok(ordered(s, side(a, m)?, side(b, n)?, flags))
 }
 pub fn CompareStringOrdinal<S: Sys>(s: &S, a: u64, m: u64, b: u64, n: u64, fold: u64) -> Answer {
     if a == 0 || b == 0 { return fail(s, ERROR_BAD_PARAMETER); }
@@ -184,14 +231,31 @@ fn map_string<S: Sys>(s: &S, v: u64, flags: u64, from: u64, count: u64, to: u64,
     let count = count & 0xFFFFFFFF;
     let room = room & 0xFFFFFFFF;
     if from == 0 || count == 0 || room >> 31 != 0 { return fail(s, ERROR_BAD_PARAMETER); }
-    if flags & 0x300 == 0x300 { return fail(s, ERROR_INVALID_FLAGS); }
-    let w = if count >> 31 != 0 { counted(s, from, 0xFFFFFFFF)? } else { s.units(from, count)? };
+    // LCMAP_SIMPLIFIED_CHINESE and LCMAP_TRADITIONAL_CHINESE together, or both kana, or both widths.
+    if flags & 0x6000000 == 0x6000000 || crate::k_width::contradict(flags) { return fail(s, ERROR_INVALID_FLAGS); }
+    let mut w = if count >> 31 != 0 { counted(s, from, 0xFFFFFFFF)? } else { s.units(from, count)? };
     if flags & 0x400 != 0 {
         // A sort key: bytes whose order is the order of the texts. The parts are those of `linguistic`.
         let mut b = Buffer::new(s);
-        let w = if w.count != 0 && w.get(w.count - 1) == 0 { w.first(w.count - 1) } else { w };
+        let mut w = if w.count != 0 && w.get(w.count - 1) == 0 { w.first(w.count - 1) } else { w };
+        if flags & (NORM_IGNOREKANATYPE | NORM_IGNOREWIDTH) != 0 { w = formed(s, w, flags); }
+        w = crate::k_normal::normal(s, 2, w);
         let mut i = 0u64;
-        while i < w.count { let k = weight(w.get(i)); b.byte((k >> 16) + 2); b.byte(((k >> 8) & 0xFF) | 1); b.byte(most(k & 0xFF, 1)); i += 1; }
+        while i < w.count {
+            // A number: how many digits, then they.
+            if flags & SORT_DIGITSASNUMBERS != 0 && digit(w, i).is_some() {
+                let (from, to) = digits_from(w, i);
+                b.byte(5);
+                b.byte(least(to - from + 1, 255));
+                for k in from..to { b.byte(digit(w, k).unwrap_or(0) + 2); }
+                i = to;
+                continue;
+            }
+            let k = weight(w.get(i));
+            b.byte((k >> 16) + 2); b.byte(((k >> 8) & 0xFF) | 1);
+            b.byte(most(k & 0xFF, 1));
+            i += 1;
+        }
         b.byte(1);
         if flags & 2 == 0 { let mut i = 0u64; while i < w.count { let c = text::lower(w.get(i)); b.byte(if weight(c) & 0xFFFF == c { 2 } else { most(c & 0xFF, 3) }); i += 1; } }
         b.byte(1);
@@ -204,9 +268,13 @@ fn map_string<S: Sys>(s: &S, v: u64, flags: u64, from: u64, count: u64, to: u64,
         s.give(to, b.at, b.size)?;
         return Ok(b.size);
     }
+    if flags & 0xF00000 != 0 { w = crate::k_width::map(s, w, flags); }
     if room == 0 { return Ok(w.count); }
     if room < w.count { return fail(s, ERROR_INSUFFICIENT_BUFFER); }
     let p = s.span(to, 2 * w.count, WRITE)?;
+    // LCMAP_TITLECASE is both cases: the first letter of a word is a capital, the others are small. An apostrophe ends no word.
+    let title = flags & 0x300 == 0x300;
+    let mut inside = false;
     let turkish = flags & 0x01000000 != 0 && v != locale::NONE && match locale::id(v) & 0x3FF { 0x1F | 0x2C => true, _ => false };
     let mut i = 0u64;
     while i < w.count {
@@ -214,6 +282,7 @@ fn map_string<S: Sys>(s: &S, v: u64, flags: u64, from: u64, count: u64, to: u64,
         // LCMAP_LINGUISTIC_CASING: in Turkish and Azeri the letters i with a dot and without are two.
         let d = if turkish && flags & 0x100 != 0 && (c == 73 || c == 0x130) { if c == 73 { 0x131 } else { 105 } }
             else if turkish && flags & 0x200 != 0 && (c == 105 || c == 0x131) { if c == 105 { 0x130 } else { 73 } }
+            else if title { let up = !inside; inside = text::kind(c) & 0x104 != 0 || inside && (c == 39 || c == 0x2019); if up { text::upper(c) } else { text::lower(c) } }
             else if flags & 0x100 != 0 { text::lower(c) } else if flags & 0x200 != 0 { text::upper(c) } else { c };
         poke16(p + 2 * i, if flags & 0x800 != 0 { ((d & 0xFF) << 8) | (d >> 8) } else { d });
         i += 1;

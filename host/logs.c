@@ -103,6 +103,18 @@ static void put(FILE *f, const char *at, size_t size) {
     }
 }
 
+// Why a program can't start, for Mast.app and the apps in ~/Applications/Mast: they name a file in MAST_CANNOT_START, which each process
+// that Windows programs start has too, and look at it. Without that name nobody wants to know.
+int64_t mast_cannot_start(const char *line, int64_t size) {
+    const char *path = getenv("MAST_CANNOT_START");
+    if (!path || *path != '/') return 0;
+    int fd = open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno;
+    int64_t r = write(fd, line, (size_t)size) == size ? 0 : errno;
+    close(fd);
+    return r;
+}
+
 // The report of a crash. `told` is where its path goes, of 1024 bytes, or an empty text. 0, or an error number.
 int64_t mast_crash_report(const char *body, int64_t size, char *told) {
     *told = 0;

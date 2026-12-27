@@ -214,7 +214,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `NetShareSetInfo` | netapi32.dll | stub | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/lmshare/nf-lmshare-netsharesetinfo) | – | Waits | Waits |
 | `NetshStart` | netsh.exe | partial | `runtime/src/tools.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/netsh) | – | Waits | Waits |
 | `NetStart` | net.exe | partial | `runtime/src/tools.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/net-commands-on-windows) | – | Waits | Waits |
-| `NetStatisticsGet` | netapi32.dll | stub | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/lmstats/nf-lmstats-netstatisticsget) | – | Waits | Waits |
+| `NetStatisticsGet` | netapi32.dll | implemented | `runtime/src/sys_rest.rt` | no page of its own | – | Waits | Waits |
 | `NetUnjoinDomain` | netapi32.dll | stub | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/lmjoin/nf-lmjoin-netunjoindomain) | – | Waits | Waits |
 | `NetUseAdd` | netapi32.dll | stub | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/lmuse/nf-lmuse-netuseadd) | – | Waits | Waits |
 | `NetUseDel` | netapi32.dll | stub | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/lmuse/nf-lmuse-netusedel) | – | Waits | Waits |

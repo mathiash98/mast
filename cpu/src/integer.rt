@@ -1024,12 +1024,15 @@ pub fn execute(cpu: Cpu, insn: &Insn, paged: bool) -> Result<Option<u64>, Stop> 
         ops::CLFLUSH => { check(cpu, insn.address, 1, READ)?; }
         ops::CPUID => cpuid(cpu),
         ops::RDTSC => {
-            // rdtscp is F9. It also gives the number of the processor, which GetCurrentProcessorNumber says is 0. F8 is `swapgs`.
+            // rdtscp is F9. It also gives the number of the processor, the same as GetCurrentProcessorNumber. F8 is `swapgs`.
             if insn.sub == 1 && insn.modrm != 0xF9 { return Err(if insn.modrm == 0xF8 { PRIVILEGED_CODE } else { ILLEGAL }); }
             let time = stamp(cpu);
             cpu.set_reg(RAX, time & 0xFFFFFFFF);
             cpu.set_reg(RDX, time >> 32);
-            if insn.sub == 1 { cpu.set_reg(RCX, 0); }
+            if insn.sub == 1 {
+                let (at, bound) = (crate::host::processor(), cpu.get(crate::state::BOUND));
+                cpu.set_reg(RCX, if bound == 0 || bound >> (at as u32 & 63) & 1 != 0 { at } else { bound.trailing_zeros() as u64 });
+            }
         }
         ops::XLAT => {
             let x = read(cpu, insn.place(cpu.reg(RBX).wrapping_add(cpu.reg(RAX) & 0xFF)), 0)?;

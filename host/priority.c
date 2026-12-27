@@ -147,3 +147,6 @@ uint64_t mast_counter_scale(void) {
     return 0;
 }
 #endif
+
+// The processor that this thread runs on now.
+uint64_t mast_cpu_number(uint64_t to) { size_t n = 0; int r = pthread_cpu_number_np(&n); *(uint64_t *)to = r ? 0 : n; return (uint64_t)r; }

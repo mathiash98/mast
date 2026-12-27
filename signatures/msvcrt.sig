@@ -11,8 +11,8 @@ __p___initenv ptr() implemented -
 __p___winitenv ptr() implemented -
 _onexit ptr(ptr) implemented -
 __dllonexit ptr(ptr,ptr,ptr) partial -
-_lock void(i32) partial -
-_unlock void(i32) partial -
+_lock void(i32) implemented -
+_unlock void(i32) implemented -
 _XcptFilter i32(u32,ptr) partial -
 _amsg_exit void(i32) implemented -
 __set_app_type = ucrtbase._set_app_type
@@ -202,6 +202,14 @@ _cwprintf_p i32(wstr) partial
 _vcwprintf_p i32(wstr,ptr) partial
 _cwprintf_p_l i32(wstr,ptr) partial
 _vcwprintf_p_l i32(wstr,ptr,ptr) partial
+_cscanf i32(str) partial
+_cscanf_l i32(str,ptr) partial
+_cscanf_s i32(str) partial
+_cscanf_s_l i32(str,ptr) partial
+_cwscanf i32(wstr) partial
+_cwscanf_l i32(wstr,ptr) partial
+_cwscanf_s i32(wstr) partial
+_cwscanf_s_l i32(wstr,ptr) partial
 scanf i32(str) partial
 vscanf i32(str,ptr) partial
 _scanf_l i32(str,ptr) partial

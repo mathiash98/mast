@@ -404,35 +404,37 @@ pub fn AddDllDirectory<S: Sys>(s: &S, folder: u64) -> Answer {
 pub fn RemoveDllDirectory<S: Sys>(s: &S, cookie: u64) -> Answer {
     let mut link = 0u64;
     let mut e = s.p(DLL_FOLDERS);
-    while e != 0 && e != cookie { link = e; e = peek(e); }
+    // A 32-bit program got the lower half of it.
+    let seen = if s.narrow() { 0xFFFFFFFF } else { u64::MAX };
+    while e != 0 && e & seen != cookie { link = e; e = peek(e); }
     if e == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
     if link == 0 { s.set_p(DLL_FOLDERS, peek(e)); } else { poke(link, peek(e)); }
     give_back(peek(e + 8));
     give_back(e);
     Ok(1)
 }
-/// SetDefaultDllDirectories: which folders LoadLibrary looks in. Mast keeps the flags; it looks in its own DLL set
-/// and the program's folder whatever they say.
+/// SetDefaultDllDirectories: which folders a load looks in that says nothing of it itself, from now on, see `module::Look`.
 pub fn SetDefaultDllDirectories<S: Sys>(s: &S, flags: u64) -> Answer {
     if flags & 0x1F00 == 0 { return fail(s, ERROR_INVALID_PARAMETER); }
-    s.set_p(DLL_SEARCH, flags & 0xFFFFFFFF);
+    s.set_p(DLL_SEARCH, flags & crate::module::ANY_SEARCH);
     Ok(1)
 }
-/// SetDllDirectory: one more folder, looked in after the program's; NULL forgets it.
+/// SetDllDirectory: one more folder, looked in after the program's, and the current one no more. An empty name does the latter alone, and
+/// NULL undoes both.
 pub fn SetDllDirectoryW<S: Sys>(s: &S, folder: u64) -> Answer {
-    let w = if folder == 0 { Wide { at: 0, count: 0 } } else { s.wide(folder)? };
+    let w = if folder == 0 { None } else { Some(s.wide(folder)?) };
     set_dll_directory(s, w)
 }
 pub fn SetDllDirectoryA<S: Sys>(s: &S, folder: u64) -> Answer {
-    let w = if folder == 0 { Wide { at: 0, count: 0 } } else { crate::k_base::narrow_in(s, folder)? };
+    let w = if folder == 0 { None } else { Some(crate::k_base::narrow_in(s, folder)?) };
     set_dll_directory(s, w)
 }
-fn set_dll_directory<S: Sys>(s: &S, w: Wide) -> Answer {
+fn set_dll_directory<S: Sys>(s: &S, w: Option<Wide>) -> Answer {
     if s.p(DLL_FOLDER) != 0 { give_back(s.p(DLL_FOLDER)); }
     s.set_p(DLL_FOLDER, 0);
     s.set_p(DLL_FOLDER + 8, 0);
-    if w.count != 0 {
-        let kept = crate::own::keep_wide(crate::path::full(s, w));
+    if let Some(w) = w {
+        let kept = crate::own::keep_wide(if w.count == 0 { w } else { crate::path::full(s, w) });
         s.set_p(DLL_FOLDER, kept.at);
         s.set_p(DLL_FOLDER + 8, kept.count);
     }
@@ -442,14 +444,14 @@ pub fn GetDllDirectoryW<S: Sys>(s: &S, room: u64, to: u64) -> Answer {
     let w = Wide { at: s.p(DLL_FOLDER), count: s.p(DLL_FOLDER + 8) };
     put_wide(s, to, room & 0xFFFFFFFF, w)
 }
-/// The folders that the program added, for `module::search`: the one SetDllDirectory gave, then AddDllDirectory's.
-pub fn folders<S: Sys>(s: &S, i: u64) -> Option<Wide> {
+/// The folders that the program added, for `module::folders`: the one SetDllDirectory gave, then with `all` AddDllDirectory's.
+pub fn folders<S: Sys>(s: &S, i: u64, all: bool) -> Option<Wide> {
     let mut k = 0u64;
-    if s.p(DLL_FOLDER) != 0 {
+    if s.p(DLL_FOLDER + 8) != 0 {
         if i == 0 { return Some(Wide { at: s.p(DLL_FOLDER), count: s.p(DLL_FOLDER + 8) }); }
         k = 1;
     }
-    let mut e = s.p(DLL_FOLDERS);
+    let mut e = if all { s.p(DLL_FOLDERS) } else { 0 };
     while e != 0 {
         if k == i { return Some(Wide { at: peek(e + 8), count: peek(e + 16) }); }
         k += 1;
@@ -495,19 +497,6 @@ fn resource_key<S: Sys>(s: &S, at: u64) -> Result<u64, Fault> {
     Ok(place)
 }
 
-/// ReOpenFile: another handle to the same file, with other access. Partial: the new access isn't checked against
-/// how the file was shared, and the flags of the new handle are those of the old.
-pub fn ReOpenFile<S: Sys>(s: &S, h: u64, access: u64, _share: u64, _flags: u64) -> Answer {
-    let this = object::THIS_PROCESS;
-    let place = crate::process::guest_keep(s, 8);
-    if place == 0 { return fail(s, 8); }
-    let r = crate::k_files::DuplicateHandle(s, this, h, this, place, access, 0, 0)?;
-    let new = s.r64(place)?;
-    crate::heap::free(s, s.p(HEAP), place);
-    if r == 0 { return Ok(0xFFFFFFFFFFFFFFFF); }
-    Ok(new)
-}
-
 /// CancelSynchronousIo: a thread's read that waits for a pipe to have something ends with ERROR_OPERATION_ABORTED, see
 /// `named_pipe::await_data`. Partial: a write that waits for room, and a read of the console, go on.
 pub fn CancelSynchronousIo<S: Sys>(s: &S, h: u64) -> Answer {
@@ -520,7 +509,7 @@ pub fn CancelSynchronousIo<S: Sys>(s: &S, h: u64) -> Answer {
 fn drive_letters<S: Sys>(s: &S) -> u64 { crate::k_files::GetLogicalDrives(s).unwrap_or(4) }
 
 /// A volume's name: \\?\Volume{GUID}\, whose GUID tells the drive.
-fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
+pub fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
     let mut b = Buffer::new(s);
     b.ascii(b"\\\\?\\Volume{4d617374-0000-4000-8000-0000000000");
     b.hex(letter, 2, true);
@@ -528,7 +517,7 @@ fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
     b.done()
 }
 /// The drive of a volume's name, or 0.
-fn volume_letter<S: Sys>(s: &S, w: Wide) -> u64 {
+pub fn volume_letter<S: Sys>(s: &S, w: Wide) -> u64 {
     let start = volume_name(s, 65);
     if w.count < start.count - 1 { return 0; }
     let prefix = start.count - 4;
@@ -1007,16 +996,20 @@ fn processor_number<S: Sys>(s: &S, at: u64) -> Result<Option<u64>, Fault> {
     Ok(if group == 0 && number < s.processors() { Some(number) } else { None })
 }
 pub fn GetThreadIdealProcessorEx<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     s.clear(to, 4)?;
+    s.w8(to + 2, ideal(o))?;
     Ok(1)
 }
-/// SetThreadIdealProcessorEx. Partial: the host places threads itself, so a processor is checked and the ideal one
-/// stays processor 0 of group 0.
+/// A thread's ideal processor, the first until it is set.
+pub fn ideal(o: u64) -> u64 { let n = peek32(o + object::IDEAL); if n == 0 { 0 } else { n - 1 } }
+pub fn set_ideal(o: u64, processor: u64) { poke32(o + object::IDEAL, processor + 1); }
+/// SetThreadIdealProcessorEx. The host places threads itself; what is asked is kept.
 pub fn SetThreadIdealProcessorEx<S: Sys>(s: &S, h: u64, ideal: u64, previous: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
-    if processor_number(s, ideal)?.is_none() { return fail(s, ERROR_BAD_PARAMETER); }
-    if previous != 0 { s.clear(previous, 4)?; }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    let number = match processor_number(s, ideal)? { Some(n) => n, None => return fail(s, ERROR_BAD_PARAMETER) };
+    if previous != 0 { s.clear(previous, 4)?; s.w8(previous + 2, crate::system::ideal(o))?; }
+    set_ideal(o, number);
     Ok(1)
 }
 /// CreateRemoteThreadEx: as CreateRemoteThread. Partial: an attribute list is taken, and its attributes, which
@@ -1082,17 +1075,17 @@ pub fn GetProcessGroupAffinity<S: Sys>(s: &S, h: u64, count: u64, to: u64) -> An
     Ok(1)
 }
 pub fn GetThreadGroupAffinity<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     s.clear(to, 16)?;
-    s.w64(to, all_processors(s))?;
+    s.w64(to, crate::k_base::bound(s, o))?;
     Ok(1)
 }
-/// SetThreadGroupAffinity. The host places threads itself, so a mask is checked and kept as the answer to
-/// GetThreadGroupAffinity's question would be, which is all of them.
+/// SetThreadGroupAffinity. The host places threads itself; the mask is kept, as SetThreadAffinityMask's.
 pub fn SetThreadGroupAffinity<S: Sys>(s: &S, h: u64, from: u64, previous: u64) -> Answer {
-    if let Err(e) = object::get(s, h, object::THREAD_OBJECT) { return refuse(s, e); }
+    let o = match object::get(s, h, object::THREAD_OBJECT) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let (mask, group) = (s.r64(from)?, s.r16(from + 8)?);
     if group != 0 || mask == 0 || mask & !all_processors(s) != 0 { return fail(s, ERROR_INVALID_PARAMETER); }
-    if previous != 0 { s.clear(previous, 16)?; s.w64(previous, all_processors(s))?; }
+    if previous != 0 { s.clear(previous, 16)?; s.w64(previous, crate::k_base::bound(s, o))?; }
+    poke(o + object::AFFINITY, mask);
     Ok(1)
 }

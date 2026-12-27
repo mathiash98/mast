@@ -8,9 +8,13 @@ use crate::own::{give_back, keep};
 use crate::state::*;
 
 // A table: the next, where it is, how many entries, the base that they count from, and for a table that grows the
-// end of its range, or 0, and how many entries it may grow to.
+// end of its range, or 0, and how many entries it may grow to. For a range whose entries a function of the program's gives when they are
+// asked for, that function, what it is given, and the thread that it runs in: then the place is only the number that takes the range off again.
 const FIRST: u64 = DYNAMIC_TABLES;
-const SIZE: u64 = 48;
+const SIZE: u64 = 72;
+const CALLBACK: u64 = 48;
+const CONTEXT: u64 = 56;
+const ASKED_BY: u64 = 64;
 
 pub fn add<S: Sys>(s: &S, at: u64, count: u64, base: u64) { let _ = add_range(s, at, count, base, 0, count); }
 
@@ -25,6 +29,13 @@ pub fn add_range<S: Sys>(s: &S, at: u64, count: u64, base: u64, end: u64, most: 
     poke(t + 40, most);
     s.set_p(FIRST, t);
     t
+}
+
+/// A range whose entries `callback` gives.
+pub fn add_callback<S: Sys>(s: &S, number: u64, base: u64, length: u64, callback: u64, context: u64) {
+    let t = add_range(s, number, 0, base, base + length, 0);
+    poke(t + CALLBACK, callback);
+    poke(t + CONTEXT, context);
 }
 
 /// Whether `t` is a table's record.
@@ -59,28 +70,64 @@ pub fn remove<S: Sys>(s: &S, at: u64) -> bool {
     true
 }
 
+/// The entry that has the offset. Most tables are in order, so the search is by halves; nothing says that they must be, so one that
+/// isn't found so is looked for among all.
+fn entry_in(p: u64, count: u64, offset: u64) -> Option<u64> {
+    let (mut low, mut high) = (0u64, count);
+    while low < high {
+        let middle = (low + high) / 2;
+        let e = p + 12 * middle;
+        if offset < peek32(e) { high = middle; } else if offset >= peek32(e + 4) { low = middle + 1; } else { return Some(e); }
+    }
+    let mut e = p;
+    while e < p + 12 * count { if offset >= peek32(e) && offset < peek32(e + 4) { return Some(e); } e += 12; }
+    None
+}
+
 pub fn find<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> {
     let mut t = s.p(FIRST);
     while t != 0 {
         let base = peek(t + 24);
         let offset = address.wrapping_sub(base);
         let end = peek(t + 32);
-        if s.arm() && offset >> 32 == 0 && (end == 0 || address < end) {
+        if peek(t + CALLBACK) != 0 {
+            if address >= base && address < end { return asked(s, t, address); }
+        } else if s.arm() && offset >> 32 == 0 && (end == 0 || address < end) {
             if let Ok(p) = s.span(peek(t + 8), 8 * peek(t + 16), READ) {
                 if let Some(e) = crate::arm::entry_in(s, p, peek(t + 16), base, offset) { return Some((e, base)); }
             }
         } else if offset >> 32 == 0 && (end == 0 || address < end) {
-            let mut i = 0u64;
-            while i < peek(t + 16) {
-                let e = peek(t + 8) + 12 * i;
-                match s.span(e, 12, READ) {
-                    Ok(p) => if offset >= peek32(p) && offset < peek32(p + 4) { return Some((p, base)); },
-                    Err(_) => break,
+            let (at, count) = (peek(t + 8), peek(t + 16));
+            if let Ok(p) = s.span(at, 12 * count, READ) {
+                if let Some(e) = entry_in(p, count, offset) { return Some((e, base)); }
+            } else {
+                // Only a part of it can be read.
+                let mut i = 0u64;
+                while i < count {
+                    match s.span(at + 12 * i, 12, READ) {
+                        Ok(p) => if offset >= peek32(p) && offset < peek32(p + 4) { return Some((p, base)); },
+                        Err(_) => break,
+                    }
+                    i += 1;
                 }
-                i += 1;
             }
         }
         t = peek(t);
     }
     None
+}
+
+/// What the program's function says of an address in its range. It may take the range off meanwhile, so nothing of the record is read after it.
+/// An exception in the function itself doesn't ask it again, which would never end.
+fn asked<S: Sys>(s: &S, t: u64, address: u64) -> Option<(u64, u64)> {
+    let base = peek(t + 24);
+    if peek(t + ASKED_BY) == s.t(THREAD_ID) { return None; }
+    poke(t + ASKED_BY, s.t(THREAD_ID));
+    let entry = s.call(peek(t + CALLBACK), &[address, peek(t + CONTEXT)]);
+    if listed(s, t) && peek(t + ASKED_BY) == s.t(THREAD_ID) { poke(t + ASKED_BY, 0); }
+    let Ok(entry) = entry else { return None; };
+    let p = if entry == 0 { return None; } else { s.span(entry, if s.arm() { 8 } else { 12 }, READ).ok()? };
+    let offset = address - base;
+    if offset < peek32(p) || (!s.arm() && offset >= peek32(p + 4)) { return None; }
+    Some((p, base))
 }

@@ -188,6 +188,9 @@ __crtSetUnhandledExceptionFilter = kernel32.SetUnhandledExceptionFilter
 __crtCaptureCurrentContext = ntdll.RtlCaptureContext
 __crtLCMapStringW = kernel32.LCMapStringW
 __crtCompareStringW = kernel32.CompareStringW
+# Of 64-bit programs alone.
+_set_FMA3_enable = ucrtbase._set_FMA3_enable
+_get_FMA3_enable = ucrtbase._get_FMA3_enable
 __crtLCMapStringA = msvcr120.crt_lcmap_a
 __crtCompareStringA = msvcr120.crt_compare_a
 __crt_debugger_hook = msvcr120.crt_debugger_hook

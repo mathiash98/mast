@@ -1,7 +1,7 @@
 // Copyright 2026 MetalSharp
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// host/events.c: mast_options' on_event. mast-host writes a line for each crash and missing export to a pipe that
+// host/events.c: mast_options' on_event. mast-host writes a line for each crash, missing export and missing DLL to a pipe that
 // only the process Mast.framework started has; a thread of the caller's process reads them, calls on_event for
 // each, and when the pipe ends waits for the exit code, gives MAST_EVENT_EXIT and lets go of the process.
 
@@ -26,6 +26,7 @@ static void give(struct events *e, uint32_t kind, int32_t code, const char *deta
 static void line(struct events *e, char *text) {
     if (!strncmp(text, "crash ", 6)) give(e, MAST_EVENT_CRASH, 0, text + 6);
     else if (!strncmp(text, "missing ", 8)) give(e, MAST_EVENT_MISSING_EXPORT, 0, text + 8);
+    else if (!strncmp(text, "nodll ", 6)) { text[strcspn(text, "\t")] = 0; give(e, MAST_EVENT_MISSING_DLL, 0, text + 6); }
 }
 
 static void *reader(void *record) {

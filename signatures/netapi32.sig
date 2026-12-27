@@ -111,7 +111,7 @@ NetScheduleJobEnum u32(wstr,ptr,u32,ptr,ptr,ptr) stub 50 - https://learn.microso
 NetScheduleJobGetInfo u32(wstr,u32,ptr) stub 50 - https://learn.microsoft.com/en-us/windows/win32/api/lmat/nf-lmat-netschedulejobgetinfo
 NetAlertRaise u32(wstr,ptr,u32) stub 50 - https://learn.microsoft.com/en-us/windows/win32/api/lmalert/nf-lmalert-netalertraise
 NetAlertRaiseEx u32(wstr,ptr,u32,wstr) stub 50 - https://learn.microsoft.com/en-us/windows/win32/api/lmalert/nf-lmalert-netalertraiseex
-NetStatisticsGet u32(ptr,ptr,u32,u32,ptr) stub 5 - https://learn.microsoft.com/en-us/windows/win32/api/lmstats/nf-lmstats-netstatisticsget
+NetStatisticsGet u32(ptr,ptr,u32,u32,ptr) implemented - https://learn.microsoft.com/en-us/windows/win32/api/lmstats/nf-lmstats-netstatisticsget
 NetRemoteTOD u32(wstr,ptr) stub 53 - https://learn.microsoft.com/en-us/windows/win32/api/lmremutl/nf-lmremutl-netremotetod
 NetRemoteComputerSupports u32(wstr,u32,ptr) stub 53 - https://learn.microsoft.com/en-us/windows/win32/api/lmremutl/nf-lmremutl-netremotecomputersupports
 NetDfsGetInfo u32(wstr,wstr,wstr,u32,ptr) stub 2662 - https://learn.microsoft.com/en-us/windows/win32/api/lmdfs/nf-lmdfs-netdfsgetinfo

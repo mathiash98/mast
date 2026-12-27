@@ -174,6 +174,26 @@ void start(void) {
     say(", no filter %d %u\r\n", ok, GetLastError());
     CloseHandle(d);
 
+    // The extended form, which says what the file is like too.
+    BOOL (WINAPI *more)(HANDLE, void *, DWORD, BOOL, DWORD, DWORD *, OVERLAPPED *, LPOVERLAPPED_COMPLETION_ROUTINE, int) =
+        (void *)GetProcAddress(GetModuleHandleA("kernel32"), "ReadDirectoryChangesExW");
+    d = folder(0);
+    t = CreateThread(NULL, 0, later, (void *)L"told.txt", 0, NULL);
+    memset(other, 0x55, sizeof other);
+    ok = more(d, other, sizeof other, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME, &n, NULL, NULL, 2);
+    WaitForSingleObject(t, 5000);
+    const char *e = (const char *)other;
+    BY_HANDLE_FILE_INFORMATION facts, above;
+    HANDLE told = CreateFileW(in(L"told.txt"), 0, 7, NULL, OPEN_EXISTING, 0, NULL);
+    GetFileInformationByHandle(told, &facts);
+    GetFileInformationByHandle(d, &above);
+    CloseHandle(told);
+    say("extended %d: %u %u, %d %d, created %d, folder %d, same file %d, in its folder %d\r\n", ok, *(DWORD *)e, *(DWORD *)(e + 4), *(DWORD *)(e + 80) == 16,
+        CompareStringOrdinal((const WCHAR *)(e + 84), 8, L"told.txt", 8, FALSE) == CSTR_EQUAL, CompareFileTime((const FILETIME *)(e + 8), &facts.ftCreationTime) == 0,
+        (*(DWORD *)(e + 56) & FILE_ATTRIBUTE_DIRECTORY) != 0, *(DWORD *)(e + 64) == facts.nFileIndexLow && *(DWORD *)(e + 68) == facts.nFileIndexHigh,
+        *(DWORD *)(e + 72) == above.nFileIndexLow && *(DWORD *)(e + 76) == above.nFileIndexHigh);
+    CloseHandle(d);
+
     // The notifications.
     HANDLE c = FindFirstChangeNotificationW(top, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
     DWORD before = WaitForSingleObject(c, 300);
@@ -187,8 +207,8 @@ void start(void) {
     c = FindFirstChangeNotificationW(in(L"nowhere"), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
     say("nowhere %d %u\r\n", c == INVALID_HANDLE_VALUE, GetLastError());
 
-    static const WCHAR *const names[] = { L"old.txt", L"between.txt", L"waited.txt", L"too long for it.txt", L"sub\\unheard.txt", L"sub\\deep \x00E4\x4E2D.txt" };
-    for (int i = 0; i < 6; i++) DeleteFileW(in(names[i]));
+    static const WCHAR *const names[] = { L"old.txt", L"between.txt", L"waited.txt", L"too long for it.txt", L"told.txt", L"sub\\unheard.txt", L"sub\\deep \x00E4\x4E2D.txt" };
+    for (int i = 0; i < 7; i++) DeleteFileW(in(names[i]));
     RemoveDirectoryW(in(L"sub"));
     say("clean %d\r\n", RemoveDirectoryW(top));
     ExitProcess(0);

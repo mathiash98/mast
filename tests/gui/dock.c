@@ -134,6 +134,7 @@ int main(void) {
     DestroyWindow(h);
     maximized();
     pump();
+    Sleep(300);   // the log's last line comes from the main thread
     printf("dock: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

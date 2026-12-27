@@ -825,6 +825,34 @@ static uint64_t table_memory(uint64_t at, uint64_t size, uint64_t protect) {
     return was;
 }
 
+// An engine may put another function into a vtable long after the program knows the table: D3DMetal's bridge does for textures that are
+// shared, once the first of them is made. The new one has the types of the method whose place it has. This is for a program that calls
+// it through the table, and gives the function's number, plus 1, or 0. `at` is what it called, by an object with this table.
+static uint32_t see_patched(uint64_t vtable, uint64_t at) {
+    uint32_t number = 0;
+    uint64_t method;
+    os_unfair_lock_lock(&tables);
+    for (size_t i = 0; i < known_count && !number; i++) {
+        const Known *k = &known_tables[i];
+        if (k->vtable != vtable) continue;
+        for (uint32_t m = 0; m < k->of->method_count && !number; m++)
+            if (peeked(vtable + 8 * m, &method) && method == at) number = add_reached((void *)at, k->of->methods[m].types, k->of->methods[m].refs, k->scope, k->of->name, k->of->methods[m].name);
+    }
+    os_unfair_lock_unlock(&tables);
+    return number;
+}
+// Doors for the methods of a table that have none. `tables` is held. For a table that is known this costs a look at each method.
+static void put_doors(uint64_t vtable, const mbi_interface *of, Scope *scope) {
+    for (uint32_t i = 0; i < of->method_count; i++) {
+        const mbi_function *m = &of->methods[i];
+        void **slot = &((void **)vtable)[i], *function = (void *)method_before(vtable, i, (uint64_t)*slot);
+        if (is_door((uint64_t)function) || guests((uint64_t)function)) continue;
+        uint32_t number = add_reached(function, m->types, m->refs, scope, of->name, m->name);
+        uint64_t stub = DOORED && number ? arm_stub(number - 1) : 0;
+        if (stub && *slot == function) __atomic_store_n(slot, (void *)door((uint64_t)function, (uint64_t)function, stub), __ATOMIC_RELEASE);
+    }
+}
+
 // The object that a function gave has this interface: its methods can be called from now on. A guest's object that
 // comes back has a vtable of the guest's, which needs nothing.
 static void see_object(uint64_t object, const mbi_interface *of, Scope *scope) {
@@ -838,19 +866,15 @@ static void see_object(uint64_t object, const mbi_interface *of, Scope *scope) {
     if (new) {
         scope = scope_home(of, scope);
         if (DOORED) opened(vtable, of->method_count);
-        for (uint32_t i = 0; i < of->method_count; i++) {
-            const mbi_function *m = &of->methods[i];
-            void **slot = &((void **)vtable)[i], *function = (void *)method_before(vtable, i, (uint64_t)*slot);
-            if (is_door((uint64_t)function) || guests((uint64_t)function)) continue;
-            uint32_t number = add_reached(function, m->types, m->refs, scope, of->name, m->name);
-            uint64_t stub = DOORED && number ? arm_stub(number - 1) : 0;
-            if (stub && *slot == function) __atomic_store_n(slot, (void *)door((uint64_t)function, (uint64_t)function, stub), __ATOMIC_RELEASE);
-        }
+        put_doors(vtable, of, scope);
         table_put(&by_vtable, key, 1);
         know_table(vtable, of, scope);
         // An interface may be described more than once, by two bridges or by copies in one: see_newer looks for the one that came first.
         const mbi_interface *first = interface_of(of->iid, as_windows(of));
         if (first && first != of) table_put(&by_vtable, pair(vtable, (uint64_t)first), 1);
+    } else if (DOORED) {
+        // What the engine has put there since is the bare function, which this program can't call.
+        put_doors(vtable, of, scope_home(of, scope));
     }
     os_unfair_lock_unlock(&tables);
     // Nothing tells later that the program calls a method of a newer interface, see see_newer: it is looked up now.
@@ -1352,6 +1376,8 @@ static uint64_t fetch(uint64_t t, uint64_t at) {
     uint32_t number = there ? (uint32_t)*there : 0;
     os_unfair_lock_unlock(&tables);
     if (number) return stub_of(t, number - 1);
+    uint64_t vtable;
+    if (!bridge_narrow && FIELD(t, RCX) && peeked(FIELD(t, RCX), &vtable) && (number = see_patched(vtable, at))) return stub_of(t, number - 1);
     if (see_newer(t, at)) {
         os_unfair_lock_lock(&tables);
         there = table_find(&by_function, at);
@@ -2560,7 +2586,10 @@ uint64_t mast_bridge(uint64_t t, uint64_t what, uint64_t a, uint64_t b, uint64_t
         of_system32 = b != 0;
         const char *path = shown_file((const char *)a);
         of_system32 = 0;
-        return (uint64_t)path;
+        // As it really is: the runtime opens it below the Mac's root and follows no link out of there, and the folder of caches may be
+        // behind one, on another disk.
+        static __thread char real[PATH_MAX];
+        return (uint64_t)(path && realpath(path, real) ? real : path);
     }
     case BRIDGE_FILES: {
         size_t size = 0;

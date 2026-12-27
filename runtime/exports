@@ -32,6 +32,7 @@ mast_container_grant runtime::launch::grant iiiii>i
 mast_capabilities runtime::launch::capabilities i>i
 mast_check runtime::check::check ii>i
 mast_report_free runtime::check::free i>i
+mast_lacking runtime::check::lacking iiii>i
 mast_command runtime::command::run ii>i
 mast_ui_event runtime::window::event iiiiiii>i
 mast_bridge_ask runtime::bridge::ask iiiiii>i
@@ -617,6 +618,7 @@ mast_k_files_MoveFileExA runtime::api::k_files_MoveFileExA iiii>i
 mast_k_files_MoveFileW runtime::api::k_files_MoveFileW iii>i
 mast_k_files_MoveFileA runtime::api::k_files_MoveFileA iii>i
 mast_k_files_GetFileInformationByHandleEx runtime::api::k_files_GetFileInformationByHandleEx iiiii>i
+mast_k_files_ReOpenFile runtime::api::k_files_ReOpenFile iiiii>i
 mast_k_files_GetCurrentDirectoryW runtime::api::k_files_GetCurrentDirectoryW iii>i
 mast_k_files_GetCurrentDirectoryA runtime::api::k_files_GetCurrentDirectoryA iii>i
 mast_k_files_SetCurrentDirectoryW runtime::api::k_files_SetCurrentDirectoryW ii>i
@@ -940,7 +942,6 @@ mast_system_SetDllDirectoryA runtime::api::system_SetDllDirectoryA ii>i
 mast_system_GetDllDirectoryW runtime::api::system_GetDllDirectoryW iii>i
 mast_system_NeedCurrentDirectoryForExePathW runtime::api::system_NeedCurrentDirectoryForExePathW ii>i
 mast_system_NeedCurrentDirectoryForExePathA runtime::api::system_NeedCurrentDirectoryForExePathA ii>i
-mast_system_ReOpenFile runtime::api::system_ReOpenFile iiiii>i
 mast_system_FindFirstVolumeW runtime::api::system_FindFirstVolumeW iii>i
 mast_system_FindNextVolumeW runtime::api::system_FindNextVolumeW iiii>i
 mast_system_FindVolumeClose runtime::api::system_FindVolumeClose ii>i
@@ -1544,6 +1545,7 @@ mast_odds_InterlockedPushListSListEx runtime::api::odds_InterlockedPushListSList
 mast_odds_LoadModule runtime::api::odds_LoadModule iii>i
 mast_odds_GetNumaNodeProcessorMask2 runtime::api::odds_GetNumaNodeProcessorMask2 iiiii>i
 mast_odds_GetProcessDefaultCpuSetMasks runtime::api::odds_GetProcessDefaultCpuSetMasks iiiii>i
+mast_odds_SetProcessDefaultCpuSetMasks runtime::api::odds_SetProcessDefaultCpuSetMasks iiii>i
 mast_odds_GetThreadSelectedCpuSetMasks runtime::api::odds_GetThreadSelectedCpuSetMasks iiiii>i
 mast_odds_SetThreadSelectedCpuSetMasks runtime::api::odds_SetThreadSelectedCpuSetMasks iiii>i
 mast_odds_CheckTokenMembershipEx runtime::api::odds_CheckTokenMembershipEx iiiii>i
@@ -2135,6 +2137,14 @@ mast_crt_io__cputs runtime::api::crt_io__cputs ii>i
 mast_crt_io__cputws runtime::api::crt_io__cputws ii>i
 mast_crt_io__putch runtime::api::crt_io__putch ii>i
 mast_crt_io__putwch runtime::api::crt_io__putwch ii>i
+mast_crt_io___conio_common_vcprintf runtime::api::crt_io___conio_common_vcprintf iiiii>i
+mast_crt_io___conio_common_vcprintf_s runtime::api::crt_io___conio_common_vcprintf_s iiiii>i
+mast_crt_io___conio_common_vcprintf_p runtime::api::crt_io___conio_common_vcprintf_p iiiii>i
+mast_crt_io___conio_common_vcwprintf runtime::api::crt_io___conio_common_vcwprintf iiiii>i
+mast_crt_io___conio_common_vcwprintf_s runtime::api::crt_io___conio_common_vcwprintf_s iiiii>i
+mast_crt_io___conio_common_vcwprintf_p runtime::api::crt_io___conio_common_vcwprintf_p iiiii>i
+mast_crt_io___conio_common_vcscanf runtime::api::crt_io___conio_common_vcscanf iiiii>i
+mast_crt_io___conio_common_vcwscanf runtime::api::crt_io___conio_common_vcwscanf iiiii>i
 mast_crt_io__fstat64i32 runtime::api::crt_io__fstat64i32 iii>i
 mast_crt_io__fstat32 runtime::api::crt_io__fstat32 iii>i
 mast_crt_io__findfirst64 runtime::api::crt_io__findfirst64 iii>i
@@ -2179,6 +2189,8 @@ mast_crt_math__fdsign runtime::api::crt_math__fdsign ii>i
 mast_crt_math__chgsign runtime::api::crt_math__chgsign ii>i
 mast_crt_math__chgsignf runtime::api::crt_math__chgsignf ii>i
 mast_crt_math___fpe_flt_rounds runtime::api::crt_math___fpe_flt_rounds i>i
+mast_crt_math__set_FMA3_enable runtime::api::crt_math__set_FMA3_enable ii>i
+mast_crt_math__get_FMA3_enable runtime::api::crt_math__get_FMA3_enable i>i
 mast_crt_time__localtime64 runtime::api::crt_time__localtime64 ii>i
 mast_crt_time__localtime32 runtime::api::crt_time__localtime32 ii>i
 mast_crt_time__gmtime64 runtime::api::crt_time__gmtime64 ii>i
@@ -2623,6 +2635,14 @@ mast_oldcrt__cwprintf_p runtime::api::oldcrt__cwprintf_p ii>i
 mast_oldcrt__vcwprintf_p runtime::api::oldcrt__vcwprintf_p iii>i
 mast_oldcrt__cwprintf_p_l runtime::api::oldcrt__cwprintf_p_l iii>i
 mast_oldcrt__vcwprintf_p_l runtime::api::oldcrt__vcwprintf_p_l iiii>i
+mast_oldcrt__cscanf runtime::api::oldcrt__cscanf ii>i
+mast_oldcrt__cscanf_l runtime::api::oldcrt__cscanf_l iii>i
+mast_oldcrt__cscanf_s runtime::api::oldcrt__cscanf_s ii>i
+mast_oldcrt__cscanf_s_l runtime::api::oldcrt__cscanf_s_l iii>i
+mast_oldcrt__cwscanf runtime::api::oldcrt__cwscanf ii>i
+mast_oldcrt__cwscanf_l runtime::api::oldcrt__cwscanf_l iii>i
+mast_oldcrt__cwscanf_s runtime::api::oldcrt__cwscanf_s ii>i
+mast_oldcrt__cwscanf_s_l runtime::api::oldcrt__cwscanf_s_l iii>i
 mast_oldcrt_scanf runtime::api::oldcrt_scanf ii>i
 mast_oldcrt_vscanf runtime::api::oldcrt_vscanf iii>i
 mast_oldcrt__scanf_l runtime::api::oldcrt__scanf_l iii>i
@@ -5461,6 +5481,7 @@ mast_sys_rest_NetServerGetInfo runtime::api::sys_rest_NetServerGetInfo iiii>i
 mast_sys_rest_NetUserEnum runtime::api::sys_rest_NetUserEnum iiiiiiiii>i
 mast_sys_rest_NetUserGetLocalGroups runtime::api::sys_rest_NetUserGetLocalGroups iiiiiiiii>i
 mast_sys_rest_NetUserGetGroups runtime::api::sys_rest_NetUserGetGroups iiiiiiii>i
+mast_sys_rest_NetStatisticsGet runtime::api::sys_rest_NetStatisticsGet iiiiii>i
 mast_netlist_DllGetClassObject runtime::api::netlist_DllGetClassObject iiii>i
 mast_netlist_DllCanUnloadNow runtime::api::netlist_DllCanUnloadNow i>i
 mast_netlist_MastNet_CreateInstance runtime::api::netlist_MastNet_CreateInstance iiiii>i
@@ -8412,6 +8433,7 @@ mast_crt_more___telemetry_main_return_trigger runtime::api::crt_more___telemetry
 mast_crt_more__SetWinRTOutOfMemoryExceptionCallback runtime::api::crt_more__SetWinRTOutOfMemoryExceptionCallback ii>i
 mast_crt_more_set_unexpected runtime::api::crt_more_set_unexpected ii>i
 mast_crt_more_unexpected runtime::api::crt_more_unexpected i>i
+mast_k_reg_GetFileVersionInfoByHandle runtime::api::k_reg_GetFileVersionInfoByHandle iiiii>i
 mast_small_WerReportCreate runtime::api::small_WerReportCreate iiiii>i
 mast_small_WerReportSetParameter runtime::api::small_WerReportSetParameter iiiii>i
 mast_small_WerReportAddDump runtime::api::small_WerReportAddDump iiiiiiii>i
@@ -8648,6 +8670,7 @@ mast_winsock_GetHostNameW runtime::api::winsock_GetHostNameW iii>i
 mast_winsock_AcceptEx runtime::api::winsock_AcceptEx iiiiiiiii>i
 mast_winsock_GetAcceptExSockaddrs runtime::api::winsock_GetAcceptExSockaddrs iiiiiiiii>i
 mast_winsock_ConnectEx runtime::api::winsock_ConnectEx iiiiiiii>i
+mast_winsock_WSARecvMsg runtime::api::winsock_WSARecvMsg iiiiii>i
 mast_winsock_DisconnectEx runtime::api::winsock_DisconnectEx iiiii>i
 mast_winsock_TransmitFile runtime::api::winsock_TransmitFile iiiiiiii>i
 mast_net_more_WSAAsyncSelect runtime::api::net_more_WSAAsyncSelect iiiii>i
@@ -8669,6 +8692,7 @@ mast_net_more_WSAEnumNameSpaceProvidersA runtime::api::net_more_WSAEnumNameSpace
 mast_net_more_WSAEnumProtocolsW runtime::api::net_more_WSAEnumProtocolsW iiii>i
 mast_net_more_WSAEnumProtocolsA runtime::api::net_more_WSAEnumProtocolsA iiii>i
 mast_net_more_MastAsyncSelect runtime::api::net_more_MastAsyncSelect ii>i
+mast_net_more_MastAddrInfoEx runtime::api::net_more_MastAddrInfoEx ii>i
 mast_net_more_WSCEnumProtocols runtime::api::net_more_WSCEnumProtocols iiiii>i
 mast_net_more_WSCGetProviderPath runtime::api::net_more_WSCGetProviderPath iiiii>i
 mast_net_more_GetAddrInfoExW runtime::api::net_more_GetAddrInfoExW iiiiiiiiiii>i

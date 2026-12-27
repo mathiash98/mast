@@ -65,6 +65,11 @@ pub fn KillTimer<S: Sys>(s: &S, h: u64, id: u64) -> Answer {
     unlink(s, t);
     Ok(1)
 }
+/// The id of Mast's own timer for WM_MOUSEHOVER, which no program has.
+pub const HOVER: u64 = 0x4D61737400484F56;
+/// One of Mast's own for a window.
+pub fn set_own<S: Sys>(s: &S, w: u64, id: u64, ms: u64) { let _ = set(s, handle(w), id, ms, 0); }
+pub fn kill<S: Sys>(s: &S, w: u64, id: u64) { let t = find(s, w, id); if t != 0 { unlink(s, t); } }
 fn unlink<S: Sys>(s: &S, t: u64) {
     let mut link = 0u64;
     let mut x = s.p(UI_TIMERS);
@@ -91,20 +96,22 @@ pub fn kill_window<S: Sys>(s: &S, w: u64) {
     }
 }
 /// A timer of this thread's that is due, for a window or its children if `filter` isn't 0: its window, id and
-/// function. When it is taken, it is due again an interval from now.
+/// function: of several the one that has waited longest, so that one that takes longer than its interval doesn't keep the others
+/// from theirs. When it is taken, it is due again an interval from now.
 pub fn due<S: Sys>(s: &S, filter: u64, remove: bool) -> Option<(u64, u64, u64)> {
     let now = s.ticks();
-    let mut t = s.p(UI_TIMERS);
+    let (mut t, mut first) = (s.p(UI_TIMERS), 0u64);
     while t != 0 {
         let w = peek(t + T_WINDOW);
-        if peek(t + T_THREAD) == s.thread() && now >= peek(t + T_DUE)
+        if peek(t + T_THREAD) == s.thread() && now >= peek(t + T_DUE) && (first == 0 || peek(t + T_DUE) < peek(first + T_DUE))
             && (filter == 0 || w == filter || (w != 0 && match crate::window::IsChild(s, handle(filter), handle(w)) { Ok(v) => v != 0, Err(_) => false })) {
-            if remove { poke(t + T_DUE, now + peek(t + T_INTERVAL)); }
-            return Some((w, peek(t + T_ID), peek(t + T_PROC)));
+            first = t;
         }
         t = peek(t + T_NEXT);
     }
-    None
+    if first == 0 { return None; }
+    if remove { poke(first + T_DUE, now + peek(first + T_INTERVAL)); }
+    Some((peek(first + T_WINDOW), peek(first + T_ID), peek(first + T_PROC)))
 }
 pub fn any_due<S: Sys>(s: &S) -> bool {
     let now = s.ticks();

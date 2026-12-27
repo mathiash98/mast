@@ -38,6 +38,13 @@ struct A { int a = 11; virtual ~A() {} };
 struct B { int b = 22; virtual ~B() {} };
 struct C : A, B { int c = 33; };
 static C shared;
+// How many exceptions are on their way while it is destroyed; only the newest runtime gives the number by this name.
+#ifdef LOCAL_NEW
+extern "C" __declspec(dllimport) int __uncaught_exceptions();
+#else
+static int __uncaught_exceptions() { return 1; }
+#endif
+struct Way { int *n; Way(int *p) : n(p) {} ~Way() { *n = *n * 10 + __uncaught_exceptions(); } };
 struct Guard { int *n; Guard(int *p) : n(p) {} ~Guard() { (*n)++; } };
 
 __declspec(noinline) static void throw_e(int x) { if (x >= 0) throw E(x); }
@@ -54,6 +61,17 @@ __declspec(noinline) static int rethrows(int *inner) {
 __declspec(noinline) static int compare(const void *a, const void *b) {
     if (*(const int *)a == 13 || *(const int *)b == 13) throw 13;
     return *(const int *)a - *(const int *)b;
+}
+
+// One catch block inside another, each with an object of its own that is there until its block is over.
+__declspec(noinline) static int inside(int depth) {
+    int before = destroyed, more = 0;
+    try { throw_e(depth); }
+    catch (E &e) {
+        if (depth > 1) more = inside(depth - 1);
+        return destroyed - before == depth - 1 && e.v == depth ? more + 1 : -1000;
+    }
+    return 0;
 }
 
 extern "C" void entry() {
@@ -119,6 +137,16 @@ extern "C" void entry() {
     CHECK(got == 6, "rethrow", got);
     CHECK(made == 1 && copied == 0 && destroyed == 1, "rethrow lifetime", made * 100 + copied * 10 + destroyed);
 
+    int ways = 0;
+    try {
+        Way outer(&ways);
+        try { Way w(&ways); throw_e(3); } catch (E &) { Way w(&ways); throw; }
+    } catch (E &) { got = 5; }
+#ifdef LOCAL_NEW
+    CHECK(__uncaught_exceptions() == 0, "none on its way", __uncaught_exceptions());
+#endif
+    CHECK(got == 5 && ways == 111, "on its way again after throw;", ways);
+
     // A try block in a catch block, and an exception from a catch block to an outer try.
     got = 0;
     try {
@@ -129,6 +157,12 @@ extern "C" void entry() {
         }
     } catch (int v) { got += v; }
     CHECK(got == 22, "nested in catch", got);
+
+    for (int depth = 1; depth <= 100; depth += 11) {
+        made = copied = destroyed = 0;
+        got = inside(depth);
+        CHECK(got == depth && made == depth && destroyed == depth, "catch blocks inside each other", destroyed);
+    }
 
     // An exception from a catch block isn't caught by its own try block's handlers.
     got = 0;

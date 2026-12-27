@@ -14,6 +14,7 @@
 #include <security.h>
 #include <schannel.h>
 #include <wintrust.h>
+#include <psapi.h>
 #include <softpub.h>
 #include <mscat.h>
 #include <stdio.h>
@@ -28,6 +29,108 @@ static int failures;
 typedef std::vector<BYTE> Bytes;
 static Bytes hex(const char *t) { Bytes b; for (; t[0] && t[1]; t += 2) { unsigned v; sscanf(t, "%2x", &v); b.push_back((BYTE)v); } return b; }
 static bool are(const void *at, const char *t) { Bytes b = hex(t); return !memcmp(at, b.data(), b.size()); }
+
+static SIZE_T memory_used() {
+    PROCESS_MEMORY_COUNTERS_EX c = {};
+    c.cb = sizeof c;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&c, sizeof c);
+    return c.WorkingSetSize;
+}
+// Digests of data that comes in pieces, by CNG and by CryptoAPI, against those made at once.
+static void hashes() {
+    static const struct { const WCHAR *name; ALG_ID id; ULONG size; const char *abc; } all[] = {
+        { L"MD5", CALG_MD5, 16, "900150983cd24fb0d6963f7d28e17f72" },
+        { L"SHA1", CALG_SHA1, 20, "a9993e364706816aba3e25717850c26c9cd0d89d" },
+        { L"SHA256", CALG_SHA_256, 32, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+        { L"SHA384", CALG_SHA_384, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7" },
+        { L"SHA512", CALG_SHA_512, 64, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f" },
+    };
+    static const ULONG pieces[] = { 1, 63, 64, 65, 0, 128, 4000, 679 };
+    Bytes data(5000), big(1 << 20, 'x');
+    for (size_t i = 0; i < data.size(); i++) data[i] = (BYTE)(i * 7 + i / 256);
+    HCRYPTPROV p = 0;
+    CHECK(CryptAcquireContextA(&p, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT));
+    for (auto &a : all) {
+        BYTE want[64], got[64];
+        BCRYPT_ALG_HANDLE plain, keyed;
+        BCRYPT_HASH_HANDLE h, twin;
+        IS(BCryptOpenAlgorithmProvider(&plain, a.name, NULL, 0), 0);
+        IS(BCryptOpenAlgorithmProvider(&keyed, a.name, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG), 0);
+        IS(BCryptHash(plain, NULL, 0, (PUCHAR)"abc", 3, got, a.size), 0);
+        CHECK(are(got, a.abc));
+        for (int k = 0; k < 2; k++) {
+            ULONG at = 0;
+            IS(BCryptHash(k ? keyed : plain, k ? (PUCHAR)"secret" : NULL, k ? 6 : 0, data.data(), (ULONG)data.size(), want, a.size), 0);
+            IS(BCryptCreateHash(k ? keyed : plain, &h, NULL, 0, k ? (PUCHAR)"secret" : NULL, k ? 6 : 0, 0), 0);
+            // Twice, as a hash begins again once it is finished; and a copy made in the middle goes on by itself.
+            for (int round = 0; round < 2; round++) {
+                at = 0;
+                for (int i = 0; i < 8; i++) {
+                    if (i == 4) IS(BCryptDuplicateHash(h, &twin, NULL, 0, 0), 0);
+                    IS(BCryptHashData(h, data.data() + at, pieces[i], 0), 0);
+                    at += pieces[i];
+                }
+                IS(at, data.size());
+                IS(BCryptFinishHash(h, got, a.size, 0), 0);
+                CHECK(!memcmp(got, want, a.size));
+                IS(BCryptHashData(twin, data.data() + 193, (ULONG)data.size() - 193, 0), 0);
+                IS(BCryptFinishHash(twin, got, a.size, 0), 0);
+                CHECK(!memcmp(got, want, a.size));
+                IS(BCryptDestroyHash(twin), 0);
+            }
+            IS(BCryptDestroyHash(h), 0);
+            // CryptoAPI's: an HMAC has its key as a key's blob, and is told its hash after it was made.
+            HCRYPTHASH c = 0, d = 0;
+            HCRYPTKEY key = 0;
+            if (k) {
+                struct { BLOBHEADER h; DWORD n; BYTE key[6]; } blob = { { PLAINTEXTKEYBLOB, CUR_BLOB_VERSION, 0, CALG_RC2 }, 6, { 's', 'e', 'c', 'r', 'e', 't' } };
+                CHECK(CryptImportKey(p, (BYTE *)&blob, sizeof blob, 0, CRYPT_IPSEC_HMAC_KEY, &key));
+                HMAC_INFO info = {};
+                info.HashAlgid = a.id;
+                CHECK(CryptCreateHash(p, CALG_HMAC, key, 0, &c));
+                CHECK(CryptSetHashParam(c, HP_HMAC_INFO, (BYTE *)&info, 0));
+            } else CHECK(CryptCreateHash(p, a.id, 0, 0, &c));
+            CHECK(CryptHashData(c, data.data(), 100, 0));
+            CHECK(CryptDuplicateHash(c, NULL, 0, &d));
+            CHECK(CryptHashData(c, data.data() + 100, (DWORD)data.size() - 100, 0));
+            CHECK(CryptHashData(d, data.data() + 100, (DWORD)data.size() - 100, 0));
+            HCRYPTHASH both[] = { c, d };
+            for (HCRYPTHASH x : both) {
+                DWORD n = sizeof got;
+                CHECK(CryptGetHashParam(x, HP_HASHVAL, got, &n, 0));
+                CHECK(n == a.size && !memcmp(got, want, n));
+                CHECK(CryptDestroyHash(x));
+            }
+            if (key) CryptDestroyKey(key);
+        }
+        // No data at all, with a key that is none.
+        IS(BCryptHash(keyed, NULL, 0, NULL, 0, want, a.size), 0);
+        IS(BCryptHash(plain, NULL, 0, NULL, 0, got, a.size), 0);
+        CHECK(memcmp(want, got, a.size));
+        IS(BCryptCreateHash(keyed, &h, NULL, 0, NULL, 0, 0), 0);
+        IS(BCryptFinishHash(h, got, a.size, 0), 0);
+        CHECK(!memcmp(want, got, a.size));
+        BCryptDestroyHash(h);
+        BCryptCloseAlgorithmProvider(plain, 0);
+        BCryptCloseAlgorithmProvider(keyed, 0);
+    }
+    // What was hashed isn't kept: a program checks a download of any size this way.
+    BCRYPT_HASH_HANDLE h;
+    HCRYPTHASH c = 0;
+    BYTE one[32], two[32];
+    DWORD n = 32;
+    IS(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &h, NULL, 0, NULL, 0, 0), 0);
+    CHECK(CryptCreateHash(p, CALG_SHA_256, 0, 0, &c));
+    SIZE_T before = memory_used();
+    for (int i = 0; i < 100; i++) { BCryptHashData(h, big.data(), (ULONG)big.size(), 0); CryptHashData(c, big.data(), (DWORD)big.size(), 0); }
+    CHECK(memory_used() < before + (32 << 20));
+    IS(BCryptFinishHash(h, one, 32, 0), 0);
+    CHECK(CryptGetHashParam(c, HP_HASHVAL, two, &n, 0));
+    CHECK(!memcmp(one, two, 32));
+    BCryptDestroyHash(h);
+    CryptDestroyHash(c);
+    CryptReleaseContext(p, 0);
+}
 
 static void keys() {
     BCRYPT_ALG_HANDLE a;
@@ -578,10 +681,202 @@ static void signers() {
     IS(chain_errors(its_root, sizeof its_root), CERT_TRUST_IS_UNTRUSTED_ROOT);
 }
 
+// Chains of the certificates that security.sh made: `errors` is what is wrong with one of a file, `policy` what the policy for a server says of
+// it with `checks` let pass.
+static PCCERT_CONTEXT certificate_in(const char *name) {
+    Bytes b(8192);
+    FILE *f = fopen(name, "rb");
+    CHECK(f);
+    if (!f) return NULL;
+    b.resize(fread(b.data(), 1, b.size(), f));
+    fclose(f);
+    PCCERT_CONTEXT c = CertCreateCertificateContext(X509_ASN_ENCODING, b.data(), (DWORD)b.size());
+    CHECK(c);
+    return c;
+}
+struct Judged { DWORD errors, elements, policy; };
+static Judged judged(PCCERT_CONTEXT c, HCERTCHAINENGINE engine, HCERTSTORE more, DWORD flags, DWORD checks) {
+    CERT_CHAIN_PARA para = { sizeof para };
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    CHECK(CertGetCertificateChain(engine, c, NULL, more, &para, flags, NULL, &chain));
+    HTTPSPolicyCallbackData https = {};
+    https.cbStruct = sizeof https; https.dwAuthType = AUTHTYPE_SERVER; https.fdwChecks = checks;
+    CERT_CHAIN_POLICY_PARA pp = { sizeof pp, 0, &https };
+    CERT_CHAIN_POLICY_STATUS ps = { sizeof ps };
+    CHECK(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &pp, &ps));
+    Judged j = { chain->TrustStatus.dwErrorStatus, chain->rgpChain[0]->cElement, ps.dwError };
+    CertFreeCertificateChain(chain);
+    CertFreeCertificateContext(c);
+    return j;
+}
+static Judged judged(const char *name, HCERTCHAINENGINE engine, HCERTSTORE more, DWORD flags, DWORD checks) { return judged(certificate_in(name), engine, more, flags, checks); }
+// The certificate in the store CA with this name, or NULL.
+static PCCERT_CONTEXT in_ca(const wchar_t *name) {
+    HCERTSTORE s = CertOpenSystemStoreW(0, L"CA");
+    PCCERT_CONTEXT c = CertFindCertificateInStore(s, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, name, NULL);
+    CertCloseStore(s, 0);
+    return c;
+}
+#define STAMPER CertCreateCertificateContext(X509_ASN_ENCODING, stamper, sizeof stamper)
+static const wchar_t STAMPS[] = L"DigiCert Trusted G4 RSA4096 SHA256 TimeStamping CA";
+// What the program before this one learned: one is found without anybody's help.
+static void learned() {
+    Judged j = judged(STAMPER, NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    PCCERT_CONTEXT c = in_ca(STAMPS);
+    CHECK(c && c->cbCertEncoded == sizeof its_issuer && !memcmp(c->pbCertEncoded, its_issuer, sizeof its_issuer));
+    CHECK(!in_ca(L"Mast inter"));
+}
+static HCERTCHAINENGINE only(const char *root) {
+    HCERTSTORE roots = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    PCCERT_CONTEXT c = certificate_in(root);
+    CHECK(CertAddCertificateContextToStore(roots, c, CERT_STORE_ADD_ALWAYS, NULL));
+    CertFreeCertificateContext(c);
+    CERT_CHAIN_ENGINE_CONFIG ec = { sizeof ec };
+    ec.hExclusiveRoot = roots;
+    HCERTCHAINENGINE engine = NULL;
+    CHECK(CertCreateCertificateChainEngine(&ec, &engine));
+    CertCloseStore(roots, 0);
+    return engine;
+}
+static void chains() {
+    // One that has ended and that nobody trusts is both, so a program that lets old ones pass doesn't let it.
+    Judged j = judged("ended.der", NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0x2000);
+    IS(j.errors, CERT_TRUST_IS_NOT_TIME_VALID | CERT_TRUST_IS_UNTRUSTED_ROOT);
+    IS(j.policy, (DWORD)CERT_E_UNTRUSTEDROOT);
+    HCERTCHAINENGINE its = only("ended.der");
+    j = judged("ended.der", its, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0x2000);
+    IS(j.errors, CERT_TRUST_IS_NOT_TIME_VALID);
+    IS(j.policy, 0);
+    IS(judged("ended.der", its, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0).policy, (DWORD)CERT_E_EXPIRED);
+    CertFreeCertificateChainEngine(its);
+
+    // An issuer that nobody gave is fetched from where the certificate says that it is, as a certificate or in a message, unless the program forbids it.
+    HCERTCHAINENGINE below = only("root.der");
+    j = judged("alone.der", below, NULL, 0x2000 /* CERT_CHAIN_DISABLE_AIA */, 0);
+    IS(j.errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    IS(j.elements, 1);
+    IS(judged("alone.der", below, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0).errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    for (const char *name : { "alone.der", "bundled.der" }) {
+        j = judged(name, below, NULL, 0, 0);
+        IS(j.errors, 0);
+        IS(j.elements, 3);
+    }
+    // The store CA helps to build a chain. It isn't a reason for trust, and what the Mac doesn't trust doesn't get there by itself.
+    CHECK(!in_ca(L"Mast inter"));
+    HCERTSTORE ca = CertOpenSystemStoreW(0, L"CA");
+    PCCERT_CONTEXT inter = certificate_in("inter.der"), kept = NULL;
+    CHECK(CertAddCertificateContextToStore(ca, inter, CERT_STORE_ADD_ALWAYS, &kept));
+    j = judged("alone.der", below, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    j = judged("alone.der", NULL, NULL, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, 0);
+    IS(j.errors, CERT_TRUST_IS_PARTIAL_CHAIN);
+    IS(j.elements, 2);
+    CHECK(CertDeleteCertificateFromStore(kept));
+    CertFreeCertificateContext(inter);
+    CertCloseStore(ca, 0);
+    // Certificates that are deleted while they are enumerated, as the page of CertDeleteCertificateFromStore shows it.
+    HCERTSTORE emptied = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    for (const char *file : { "alone.der", "inter.der", "alone.der" }) {
+        PCCERT_CONTEXT one = certificate_in(file);
+        CHECK(CertAddCertificateContextToStore(emptied, one, CERT_STORE_ADD_ALWAYS, NULL));
+        CertFreeCertificateContext(one);
+    }
+    int deleted = 0;
+    for (PCCERT_CONTEXT one = NULL; (one = CertEnumCertificatesInStore(emptied, one)) != NULL; deleted++) CHECK(CertDeleteCertificateFromStore(CertDuplicateCertificateContext(one)));
+    IS(deleted, 3);
+    CHECK(!CertEnumCertificatesInStore(emptied, NULL));
+    CertCloseStore(emptied, 0);
+    CertFreeCertificateChainEngine(below);
+    // An engine's additional stores help as CA does.
+    HCERTSTORE more = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL), roots = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    PCCERT_CONTEXT below_root = certificate_in("inter.der"), its_own = certificate_in("root.der"), named = certificate_in("alone.der");
+    CHECK(CertAddCertificateContextToStore(more, below_root, CERT_STORE_ADD_ALWAYS, NULL) && CertAddCertificateContextToStore(roots, its_own, CERT_STORE_ADD_ALWAYS, NULL));
+    CERT_CHAIN_ENGINE_CONFIG ec = { sizeof ec };
+    ec.cAdditionalStore = 1; ec.rghAdditionalStore = &more; ec.hExclusiveRoot = roots;
+    ec.dwFlags = CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL;
+    HCERTCHAINENGINE helped = NULL;
+    CHECK(CertCreateCertificateChainEngine(&ec, &helped));
+    CertCloseStore(roots, 0);
+    j = judged("alone.der", helped, NULL, 0, 0);
+    IS(j.errors, 0);
+    IS(j.elements, 3);
+    // Servers by their IPv6 address.
+    for (const wchar_t *server : { L"::1", L"[::1]", L"0:0:0:0:0:0:0:1", L"::2", L"mast.test", L"other.test" }) {
+        CERT_CHAIN_PARA para = { sizeof para };
+        PCCERT_CHAIN_CONTEXT chain = NULL;
+        CHECK(CertGetCertificateChain(helped, named, NULL, NULL, &para, 0, NULL, &chain));
+        HTTPSPolicyCallbackData https = {};
+        https.cbStruct = sizeof https; https.dwAuthType = AUTHTYPE_SERVER; https.pwszServerName = (WCHAR *)server;
+        CERT_CHAIN_POLICY_PARA pp = { sizeof pp, 0, &https };
+        CERT_CHAIN_POLICY_STATUS ps = { sizeof ps };
+        CHECK(CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &pp, &ps));
+        IS(ps.dwError, wcschr(server, L'2') || *server == L'o' ? (DWORD)CERT_E_CN_NO_MATCH : 0);
+        CertFreeCertificateChain(chain);
+    }
+    // One that is in the store Disallowed is refused.
+    HCERTSTORE disallowed = CertOpenSystemStoreW(0, L"Disallowed");
+    PCCERT_CONTEXT there = NULL;
+    CHECK(CertAddCertificateContextToStore(disallowed, below_root, CERT_STORE_ADD_ALWAYS, &there));
+    j = judged("alone.der", helped, NULL, 0, 0);
+    IS(j.errors, CERT_TRUST_IS_EXPLICIT_DISTRUST);
+    IS(j.policy, (DWORD)TRUST_E_EXPLICIT_DISTRUST);
+    CHECK(CertDeleteCertificateFromStore(there));
+    IS(judged("alone.der", helped, NULL, 0, 0).errors, 0);
+    CertCloseStore(disallowed, 0);
+    CertFreeCertificateChainEngine(helped);
+    // Searches by uses, by a property and by an id.
+    CHECK(CertAddCertificateContextToStore(more, named, CERT_STORE_ADD_ALWAYS, NULL));
+    char server_use[] = szOID_PKIX_KP_SERVER_AUTH, client_use[] = szOID_PKIX_KP_CLIENT_AUTH;
+    LPSTR uses[] = { server_use, client_use };
+    CERT_ENHKEY_USAGE wanted = { 1, uses };
+    auto found = [&](DWORD flags, DWORD kind, const void *what) {
+        int n = 0;
+        for (PCCERT_CONTEXT one = NULL; (one = CertFindCertificateInStore(more, X509_ASN_ENCODING, flags, kind, what, one)) != NULL;) n++;
+        return n;
+    };
+    IS(found(0, CERT_FIND_ENHKEY_USAGE, &wanted), 1);
+    IS(found(CERT_FIND_OPTIONAL_ENHKEY_USAGE_FLAG, CERT_FIND_ENHKEY_USAGE, &wanted), 2);
+    wanted.cUsageIdentifier = 2;
+    IS(found(0, CERT_FIND_ENHKEY_USAGE, &wanted), 0);
+    IS(found(CERT_FIND_OR_ENHKEY_USAGE_FLAG, CERT_FIND_ENHKEY_USAGE, &wanted), 1);
+    DWORD friendly = CERT_FRIENDLY_NAME_PROP_ID;
+    IS(found(0, CERT_FIND_PROPERTY, &friendly), 0);
+    PCCERT_CONTEXT first = CertEnumCertificatesInStore(more, NULL);
+    CRYPT_DATA_BLOB friendly_name = { 10, (BYTE *)L"Mast" };
+    CHECK(CertSetCertificateContextProperty(first, CERT_FRIENDLY_NAME_PROP_ID, 0, &friendly_name));
+    IS(found(0, CERT_FIND_PROPERTY, &friendly), 1);
+    CERT_ID id = {};
+    id.dwIdChoice = CERT_ID_ISSUER_SERIAL_NUMBER;
+    id.IssuerSerialNumber.Issuer = first->pCertInfo->Issuer; id.IssuerSerialNumber.SerialNumber = first->pCertInfo->SerialNumber;
+    IS(found(0, CERT_FIND_CERT_ID, &id), 1);
+    CertFreeCertificateContext(first);
+    CertFreeCertificateContext(below_root); CertFreeCertificateContext(its_own); CertFreeCertificateContext(named);
+    CertCloseStore(more, 0);
+    // One that the Mac trusts is kept there for whoever reads the store later, also after a chain that wasn't good.
+    CHECK(!in_ca(STAMPS));
+    HCERTSTORE given = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+    CHECK(CertAddEncodedCertificateToStore(given, X509_ASN_ENCODING, its_issuer, sizeof its_issuer, CERT_STORE_ADD_ALWAYS, NULL));
+    PCCERT_CONTEXT c = STAMPER;
+    CERT_CHAIN_PARA para = { sizeof para };
+    PCCERT_CHAIN_CONTEXT chain = NULL;
+    SYSTEMTIME late = { 2040, 1, 0, 1 };
+    FILETIME then;
+    SystemTimeToFileTime(&late, &then);
+    CHECK(CertGetCertificateChain(NULL, c, &then, given, &para, CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, NULL, &chain));
+    CHECK(chain && chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_TIME_VALID);
+    CertFreeCertificateChain(chain);
+    CertFreeCertificateContext(c);
+    CertCloseStore(given, 0);
+    CHECK(in_ca(STAMPS));
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     std::string what = argc > 1 ? argv[1] : "";
-    if (what == "keys") { keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
+    if (what == "keys") { hashes(); keys(); signers(); } else if (what == "tls") tls(atoi(argv[2])); else if (what == "both") both(); else if (what == "chains") chains(); else if (what == "learned") learned(); else if (what == "serve") serve(atoi(argv[2])); else if (what == "signatures") signatures(argc > 2 ? argv[2] : NULL); else return 2;
     printf("%s: done, %d failed\n", what.c_str(), failures);
     return failures != 0;
 }

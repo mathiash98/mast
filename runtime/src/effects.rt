@@ -152,9 +152,12 @@ pub trait Vm: Place {
     /// LoadLibrary brought images, from module number `from` on: their translations from the cache, and a
     /// translator in the background for those that have none.
     fn loaded_images(&self, from: u64);
+    /// Puts the hash that its translations are kept under at `to`, 32 bytes, for an image that lies at `base` as its file has it: not moved
+    /// yet, and with nothing written to it. False if none are kept.
+    fn hash_image(&self, base: u64, size: u64, to: u64) -> bool;
     /// Puts a file's bytes from `offset` at whole pages of a reserved place: written back to the file if `shared`,
     /// and else the process's own copy.
-    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, shared: bool) -> bool;
+    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, how: u64) -> bool;
     /// Writes what changed in pages of a shared file to the file. Other threads run meanwhile.
     fn flush_view(&self, at: u64, size: u64) -> bool;
 }
@@ -194,6 +197,8 @@ pub trait Fs: Place {
     fn stat_open(&self, file: u64) -> Result<Stat, u64>;
     fn resize(&self, file: u64, size: u64) -> Done;
     fn flush(&self, file: u64) -> Done;
+    /// Gives whole blocks of a file back to the volume, which read as zeros from then on.
+    fn punch(&self, file: u64, from: u64, size: u64) -> Done;
     fn make_folder(&self, root: u64, path: u64) -> Done;
     fn remove(&self, root: u64, path: u64, folder: bool) -> Done;
     fn rename(&self, root: u64, from: u64, to_root: u64, to: u64) -> Done;
@@ -204,6 +209,8 @@ pub trait Fs: Place {
     /// The last name of a path as its folder has it, which may differ in case. None if the host doesn't say.
     fn name_in_folder(&self, root: u64, path: u64) -> Option<u64>;
     fn set_times(&self, file: u64, accessed: u64, written: u64) -> Done;
+    /// When a file was made. To be set after its other times, as the Mac moves it before them.
+    fn set_born(&self, file: u64, created: u64) -> Done;
     fn attribute(&self, file: u64, name: &[u8], to: u64, size: u64) -> Done;
     fn set_attribute(&self, file: u64, name: &[u8], from: u64, size: u64) -> Done;
     fn terminal(&self, file: u64) -> bool;
@@ -275,6 +282,8 @@ pub trait Machine: Place {
     fn processors(&self) -> u64;
     /// Tells the host how many of them the program sees.
     fn tell_processors(&self, count: u64);
+    /// The one that this thread runs on now, of the Mac's.
+    fn processor(&self) -> u64;
     fn memory(&self) -> u64;
     /// A number that the host's sysctl has by this name, or 0.
     fn fact(&self, name: &[u8]) -> u64;
@@ -394,7 +403,8 @@ pub trait Children: Place {
     /// A path of the host without links, written to `to`, which has room for 1025 bytes. False if there is none.
     fn real_path(&self, path: u64, to: u64) -> bool;
     /// Waits for a process that this one started and gives its status as waitpid has it.
-    fn wait_for_exit(&self, id: u64) -> u64;
+    /// At `used` it leaves how long the process ran its program and the system, in units of 100 ns.
+    fn wait_for_exit(&self, id: u64, used: u64) -> u64;
     /// Two ends of a stream of the host's that only this process has: what a pipe of Windows is here, as it can
     /// be read without taking and tells when its other end closes.
     fn stream_pair(&self) -> Result<(u64, u64), u64>;
@@ -434,6 +444,8 @@ pub trait Children: Place {
     fn open_shared(&self, name: u64) -> Result<(u64, u64), u64>;
     /// Whether libraries are shared with the session's other processes, see `pe::map`.
     fn shares_images(&self) -> bool;
+    /// Whether what this process does goes on a tape or comes from one.
+    fn taped(&self) -> bool;
     /// Lets go of it, and takes the name away when no other process has it.
     fn unshare(&self, name: u64, file: u64);
     /// Memory of this size that only this process names: a file without a name.

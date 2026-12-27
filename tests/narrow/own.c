@@ -33,6 +33,14 @@ static LONG CALLBACK seen(EXCEPTION_POINTERS *p) {
 #endif
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+// One that takes the next one off while they are asked. Its place in memory is used again at once.
+static void *next_one;
+static LONG CALLBACK takes(EXCEPTION_POINTERS *p) {
+    if (next_one) { RemoveVectoredExceptionHandler(next_one); next_one = NULL; for (int i = 0; i < 64; i++) CloseHandle(CreateEventW(NULL, 0, 0, NULL)); }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+static LONG CALLBACK taken(EXCEPTION_POINTERS *p) { SAY("  asked although it was taken off"); return EXCEPTION_CONTINUE_SEARCH; }
+static LONG CALLBACK last_one(EXCEPTION_POINTERS *p) { SAY("  the last is asked"); return EXCEPTION_CONTINUE_EXECUTION; }
 static void exceptions(void) {
     SAY("== exceptions");
     void *h = AddVectoredExceptionHandler(1, seen);
@@ -43,6 +51,12 @@ static void exceptions(void) {
     void (NTAPI *raise)(EXCEPTION_RECORD *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlRaiseException");
     raise(&r);
     SAY("went on, removed %d", RemoveVectoredExceptionHandler(h) != 0);
+    void *a = AddVectoredExceptionHandler(0, takes);
+    next_one = AddVectoredExceptionHandler(0, taken);
+    void *c = AddVectoredExceptionHandler(0, last_one);
+    for (int i = 0; i < 2; i++) RaiseException(0xE0001235, 0, 0, NULL);
+    int gone = RemoveVectoredExceptionHandler(a) != 0;
+    SAY("went on, removed %d %d", gone, RemoveVectoredExceptionHandler(c) != 0);
 }
 static __attribute__((noinline)) int trace(void **to, DWORD *hash) { return CaptureStackBackTrace(0, 8, to, hash); }
 static void stack(void) {

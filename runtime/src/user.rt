@@ -38,7 +38,14 @@ pub const Q_EVENT: u64 = 16;
 pub const Q_QUIT: u64 = 24;
 pub const Q_CODE: u64 = 32;
 pub const Q_SENT: u64 = 40;
-const Q_SIZE: u64 = 48;
+/// The sent message that the thread is in, or a number below 16 once ReplyMessage answered it, see `window::serve_sent`.
+pub const Q_SERVING: u64 = 48;
+/// When the message was made that the thread last took or looked at, and where the pointer was then: two halves.
+pub const Q_TIME: u64 = 56;
+pub const Q_PLACE: u64 = 64;
+/// Memory beside the thread's room, see `window::room_beside`.
+pub const Q_BESIDE: u64 = 72;
+const Q_SIZE: u64 = 80;
 // A message: the next, then MSG's fields.
 const M_NEXT: u64 = 0;
 const M_MSG: u64 = 8;
@@ -62,6 +69,7 @@ pub fn queue_of(thread: u64) -> u64 {
 pub fn drop_queue<S: Sys>(s: &S) {
     let q = peek(s.thread() + MESSAGES);
     if q == 0 { return; }
+    crate::window::room_back(s, 0);
     poke(s.thread() + MESSAGES, 0);
     let mut m = peek(q + Q_HEAD);
     while m != 0 { let next = peek(m + M_NEXT); crate::own::give_back(m); m = next; }
@@ -89,10 +97,17 @@ pub fn post_raw<S: Sys>(s: &S, q: u64, window: u64, message: u64, w: u64, l: u64
     poke32(m + M_MSG + 8, message & 0xFFFFFFFF);
     poke(m + M_MSG + 16, w);
     poke(m + M_MSG + 24, l);
-    poke32(m + M_MSG + 32, (s.ticks() / 10000) & 0xFFFFFFFF);
+    stamp(s, m);
     if peek(q + Q_TAIL) == 0 { poke(q + Q_HEAD, m); } else { poke(peek(q + Q_TAIL) + M_NEXT, m); }
     poke(q + Q_TAIL, m);
     wake_queue(s, q);
+}
+/// MSG's time, and its pt, the pointer's place.
+fn stamp<S: Sys>(s: &S, m: u64) {
+    poke32(m + M_MSG + 32, (s.ticks() / 10000) & 0xFFFFFFFF);
+    let (x, y) = crate::window::cursor_place(s);
+    poke32(m + M_MSG + 36, x);
+    poke32(m + M_MSG + 40, y);
 }
 /// A message at the front of a queue, as TranslateMessage's characters go.
 pub fn post_front<S: Sys>(s: &S, q: u64, window: u64, message: u64, w: u64, l: u64) {
@@ -101,7 +116,7 @@ pub fn post_front<S: Sys>(s: &S, q: u64, window: u64, message: u64, w: u64, l: u
     poke32(m + M_MSG + 8, message & 0xFFFFFFFF);
     poke(m + M_MSG + 16, w);
     poke(m + M_MSG + 24, l);
-    poke32(m + M_MSG + 32, (s.ticks() / 10000) & 0xFFFFFFFF);
+    stamp(s, m);
     poke(m + M_NEXT, peek(q + Q_HEAD));
     poke(q + Q_HEAD, m);
     if peek(q + Q_TAIL) == 0 { poke(q + Q_TAIL, m); }
@@ -145,6 +160,9 @@ pub fn take<S: Sys>(s: &S, q: u64, window: u64, low: u64, high: u64, remove: boo
         poke32(b + 8, WM_QUIT);
         poke(b + 16, peek(q + Q_CODE));
         poke32(b + 32, (s.ticks() / 10000) & 0xFFFFFFFF);
+        let (x, y) = crate::window::cursor_place(s);
+        poke32(b + 36, x);
+        poke32(b + 40, y);
         s.give(to, b, MSG_SIZE)?;
         if remove { poke(q + Q_QUIT, 0); }
         return Ok(true);
@@ -167,12 +185,21 @@ pub fn first_of(q: u64, kind: u64, remove: bool) -> Option<u64> {
 }
 /// Whether the last message of a queue is this one of this window's with this mark; then it gets these parameters.
 /// So the mouse's moves that nobody took yet are one, as on Windows.
-pub fn replace_last(q: u64, window: u64, message: u64, w: u64, l: u64, mark: u64) -> bool {
+pub fn replace_last<S: Sys>(s: &S, q: u64, window: u64, message: u64, w: u64, l: u64, mark: u64) -> bool {
     let m = peek(q + Q_TAIL);
     if m == 0 || peek(m + M_MSG) != window || peek32(m + M_MSG + 8) != message || peek32(m + M_MSG + 44) != mark { return false; }
     poke(m + M_MSG + 16, w);
     poke(m + M_MSG + 24, l);
+    stamp(s, m);
     true
+}
+/// The thread has this message now, for GetMessageTime and GetMessagePos.
+pub fn note<S: Sys>(s: &S, to: u64) -> Result<(), Fault> {
+    let q = queue_of(s.thread());
+    poke(q + Q_TIME, s.r32(to + 32)?);
+    poke32(q + Q_PLACE, s.r32(to + 36)?);
+    poke32(q + Q_PLACE + 4, s.r32(to + 40)?);
+    Ok(())
 }
 /// GetMessage: waits for a message; 0 for WM_QUIT.
 pub fn GetMessageW<S: Sys>(s: &S, to: u64, window: u64, low: u64, high: u64) -> Answer {
@@ -188,6 +215,7 @@ pub fn GetMessageW<S: Sys>(s: &S, to: u64, window: u64, low: u64, high: u64) -> 
         }
         if !crate::hooks::kept(s, to, true)? { break; }
     }
+    note(s, to)?;
     if crate::hooks::any(s, crate::hooks::WH_GETMESSAGE) { crate::hooks::run(s, crate::hooks::WH_GETMESSAGE, 1, to)?; }
     Ok(if s.r32(to + 8)? == WM_QUIT { 0 } else { 1 })
 }
@@ -211,7 +239,7 @@ pub fn PeekMessageW<S: Sys>(s: &S, to: u64, window: u64, low: u64, high: u64, fl
         if flags & 1 == 0 { let _ = crate::window::next(s, to, window, low & 0xFFFFFFFF, high & 0xFFFFFFFF, true, false)?; }
         got = crate::window::next(s, to, window, low & 0xFFFFFFFF, high & 0xFFFFFFFF, flags & 1 != 0, false)?;
     }
-    if !got { crate::window::present_now_and_then(s); }
+    if !got { crate::window::present_now_and_then(s); } else { note(s, to)?; }
     if got && crate::hooks::any(s, crate::hooks::WH_GETMESSAGE) { crate::hooks::run(s, crate::hooks::WH_GETMESSAGE, flags & 1, to)?; }
     Ok(if got { 1 } else { 0 })
 }
@@ -254,7 +282,8 @@ pub fn kinds<S: Sys>(s: &S) -> u64 {
         m = peek(m + M_NEXT);
     }
     if peek(q + Q_QUIT) != 0 { f |= 0x108; }
-    if peek(q + Q_SENT) != 0 || crate::winevents::waiting(s) { f |= 0x40; }
+    // A new size, activation and the like come from AppKit without a message, and are told as the thread looks for one.
+    if peek(q + Q_SENT) != 0 || crate::winevents::waiting(s) || crate::window::any_pending(s) { f |= 0x40; }
     if crate::paint::needs_paint(s, 0) != 0 { f |= 0x20; }
     if crate::timers::any_due(s) { f |= 0x10; }
     f
@@ -264,7 +293,8 @@ pub fn GetQueueStatus<S: Sys>(s: &S, flags: u64) -> Answer {
     let f = kinds(s) & flags & 0xFFFF;
     Ok(f | (f << 16))
 }
-pub fn GetMessageTime<S: Sys>(s: &S) -> Answer { Ok((s.ticks() / 10000) & 0x7FFFFFFF) }
+/// GetMessageTime: when the last message that the thread took was made, as in its MSG.
+pub fn GetMessageTime<S: Sys>(s: &S) -> Answer { Ok(peek(queue_of(s.thread()) + Q_TIME)) }
 
 /// MsgWaitForMultipleObjects(Ex): waits for the objects or for what `mask` names in the thread's queue, which is the one more
 /// that it can give. MWMO_WAITALL 1 waits for all the objects and a message; MWMO_ALERTABLE 2 takes APCs. What waits already
@@ -277,7 +307,7 @@ pub fn MsgWaitForMultipleObjectsEx<S: Sys>(s: &S, count: u64, handles: u64, time
     let mut i = 0u64;
     while i < count {
         let h = s.r64(handles + 8 * i)?;
-        match crate::object::any(s, h) { Ok(o) => poke(list + 8 * i, o), Err(_) => { crate::own::give_back(list); crate::rtl::set_last_error(s, 6); return Ok(0xFFFFFFFF); } }
+        match crate::object::awaited(s, h) { Ok(o) => poke(list + 8 * i, o), Err(_) => { crate::own::give_back(list); crate::rtl::set_last_error(s, 6); return Ok(0xFFFFFFFF); } }
         i += 1;
     }
     let r = message_wait(s, q, list, count, time, mask, flags);
@@ -294,6 +324,8 @@ fn message_wait<S: Sys>(s: &S, q: u64, list: u64, count: u64, time: u64, mask: u
     let start = s.ticks();
     loop {
         crate::window::serve_sent(s, q)?;
+        // Who waits for some kinds only, without those that are sent, isn't woken for what AppKit changed: it is told here.
+        if mask != 0 && mask & 0x40 == 0 { crate::window::pending(s)?; }
         if !all && count != 0 {
             // The objects come before messages.
             let r = crate::sync::wait(s, list, count, false, 0, alertable)?;
@@ -394,6 +426,8 @@ pub fn GetSystemMetrics<S: Sys>(s: &S, index: u64) -> Answer {
         61 => w + 16,
         62 => h + 16 - 40,
         63 => 3,
+        // SM_CONVERTIBLESLATEMODE: no tablet with its keyboard away. SM_MOUSEHORIZONTALWHEELPRESENT.
+        0x2003 | 91 => 1,
         // SM_REMOTESESSION, SM_SHUTTINGDOWN and the rest that are false.
         _ => 0,
     })

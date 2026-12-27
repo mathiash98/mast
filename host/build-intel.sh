@@ -72,7 +72,7 @@ for part in dispatch native; do compile -I . -x assembler-with-cpp -c "host/inte
 compile -I . -x assembler-with-cpp -c build/thunks.s -o "$objects/thunks.o"
 compile -c build/text.s -o "$objects/text.o"
 for part in host signals; do compile -Wall -Werror -O2 -I . -c "host/intel/$part.c" -o "$objects/intel-$part.o"; done
-for part in ui input tray voice dock panel quit bundles launchers locale print bridge-ui remote frame; do
+for part in ui input tray voice dock panel quit bundles addons launchers locale print bridge-ui remote frame; do
   compile -fno-objc-arc -fobjc-exceptions -Wall -Werror -Wno-deprecated-declarations -I . -c "host/$part.m" -o "$objects/$part.o"
 done
 for part in draw priority secure signer translations tls changes readers sockets confine share lock home tape events logs bridge bridge-narrow bridge-structures leftovers; do
@@ -86,7 +86,7 @@ compile -dynamiclib -o "$version/Libraries/libmast.dylib" "$objects"/*.o "$work/
   -install_name @rpath/libmast.dylib -Wl,-exported_symbols_list,"$objects/visible" -Wl,-dead_strip -Wl,-rpath,@loader_path \
   -framework Security -framework CoreFoundation -framework CoreGraphics -framework AppKit -framework QuartzCore \
   -framework CoreText -framework ImageIO -framework UniformTypeIdentifiers -framework CoreServices -framework Metal \
-  -framework IOKit -framework IOSurface -framework Carbon -lcups -lcompression
+  -framework IOKit -framework IOSurface -framework Carbon -framework SystemConfiguration -lcups -lcompression
 compile -dynamiclib -x c /dev/null -o "$version/mast" -install_name @rpath/mast.framework/Versions/A/mast \
   -Wl,-reexport_library,"$version/Libraries/libmast.dylib" -Wl,-rpath,@loader_path/Libraries
 # The segment __GUEST has all that programs may have below 8 GB, and the program itself is at 8 GB: only one that doesn't move can say so.

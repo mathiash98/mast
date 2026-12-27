@@ -9,6 +9,7 @@ int mast_input_own(void);                                       // whether the p
 int mast_input_kept(int keyboard);                              // whether windows get no messages of the mouse or the keyboard
 void mast_input_raw(int on);                                    // whether the runtime wants EV_RAW
 void mast_input_key(uint32_t vk, uint32_t scan, int down, int repeat);  // scan: with 0x100 for the prefix E0
+void mast_input_release(void);                                  // the keys that are down are let go: the program isn't in front any more
 void mast_input_button(uint32_t number, int down);
 void mast_input_wheel(int32_t right, int32_t away);
 void mast_input_by(double x, double y);

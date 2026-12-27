@@ -426,7 +426,7 @@ _dup2 i32(i32,i32) implemented
 _setmode i32(i32,i32) implemented
 _get_osfhandle i64(i32) implemented
 _open_osfhandle i32(i64,i32) implemented
-_locking i32(i32,i32,i32) partial
+_locking i32(i32,i32,i32) implemented
 fopen ptr(str,str) partial
 _wfopen ptr(wstr,wstr) partial
 _fsopen ptr(str,str,i32) partial
@@ -489,8 +489,8 @@ _putws i32(wstr) implemented
 fread u64(ptr,u64,u64,ptr) implemented
 fwrite u64(ptr,u64,u64,ptr) implemented
 fread_s u64(ptr,u64,u64,u64,ptr) implemented
-_lock_file void(ptr) partial
-_unlock_file void(ptr) partial
+_lock_file void(ptr) implemented
+_unlock_file void(ptr) implemented
 _setmaxstdio i32(i32) partial
 __stdio_common_vfprintf i32(u64,ptr,str,ptr,ptr) partial
 __stdio_common_vfprintf_s i32(u64,ptr,str,ptr,ptr) partial
@@ -561,6 +561,14 @@ _cputs i32(str) implemented
 _cputws i32(wstr) implemented
 _putch i32(i32) implemented
 _putwch u16(u16) implemented
+__conio_common_vcprintf i32(u64,str,ptr,ptr) partial
+__conio_common_vcprintf_s i32(u64,str,ptr,ptr) partial
+__conio_common_vcprintf_p i32(u64,str,ptr,ptr) partial
+__conio_common_vcwprintf i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcwprintf_s i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcwprintf_p i32(u64,wstr,ptr,ptr) partial
+__conio_common_vcscanf i32(u64,str,ptr,ptr) partial
+__conio_common_vcwscanf i32(u64,wstr,ptr,ptr) partial
 _fclose_nolock = ucrtbase.fclose
 _fflush_nolock = ucrtbase.fflush
 _fgetc_nolock = ucrtbase.fgetc
@@ -629,6 +637,8 @@ _fdsign i32(f32) implemented
 _chgsign f64(f64) implemented
 _chgsignf f32(f32) implemented
 __fpe_flt_rounds i32() implemented
+_set_FMA3_enable i32(i32) implemented https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-fma3-enable-set-fma3-enable
+_get_FMA3_enable i32() implemented https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-fma3-enable-set-fma3-enable
 # What 64-bit programs of newer compilers and .NET's own runtime call for these; 32-bit ones have them in SSE2's registers, see `narrow`.
 __libm_sse2_acos f64(f64) host:acos partial https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions
 __libm_sse2_asin f64(f64) host:asin partial https://learn.microsoft.com/en-us/cpp/c-runtime-library/internal-crt-globals-and-functions

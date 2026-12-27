@@ -38,6 +38,9 @@ pub fn create_file<S: Sys>(s: &S, name: Wide, access: u64, share: u64, how: u64,
         return match r { Ok(h) => { set_last_error(s, 0); Ok(h) } Err(e) => { fail(s, e)?; Ok(NO_HANDLE) } };
     }
     let spot = match path::resolve(s, name) { Ok(spot) => spot, Err(e) => return failed(s, if name.count == 0 { OBJECT_PATH_NOT_FOUND } else { e }) };
+    create_at(s, spot, access, share, how, action, flags)
+}
+fn create_at<S: Sys>(s: &S, spot: path::Spot, access: u64, share: u64, how: u64, action: u64, flags: u64) -> Answer {
     let mut options = if flags & 0x2000000 != 0 { 0 } else { file::ONLY_FILE };
     let mut wanted = access | 0x100080;
     if flags & 0x4000000 != 0 { options |= file::DELETE_ON_CLOSE; wanted |= file::DELETE; }
@@ -49,6 +52,23 @@ pub fn create_file<S: Sys>(s: &S, name: Wide, access: u64, share: u64, how: u64,
         }
         Err(e) => { failed(s, e)?; if e == OBJECT_NAME_COLLISION { set_last_error(s, if how == 1 { ERROR_FILE_EXISTS } else { ERROR_DENIED }); } Ok(NO_HANDLE) }
     }
+}
+/// ReOpenFile: the same file opened anew, with a place, access, sharing and flags of its own. Partial: the end of a pipe gets another
+/// handle and no more.
+pub fn ReOpenFile<S: Sys>(s: &S, h: u64, access: u64, share: u64, flags: u64) -> Answer {
+    let o = match file_of(s, h) { Ok(o) => o, Err(e) => return failed(s, e) };
+    if peek(o + file::DEVICE) != 0 || peek(o + file::PATH) == 0 {
+        let new = object::open(s, o)?;
+        return Ok(new);
+    }
+    let spot = path::Spot { drive: peek(o + file::DRIVE), path: peek(o + file::PATH), full: Wide { at: peek(o + file::FULL), count: peek(o + file::FULL + 8) } };
+    let new = create_at(s, spot, access, share & 0xFFFFFFFF, 3, file::OPEN, flags & 0xFFFF0000)?;
+    if new == NO_HANDLE { return Ok(new); }
+    // Another file may have the name by now.
+    if let Ok(n) = file_of(s, new) {
+        if peek(n + file::ID) != peek(o + file::ID) || peek(n + file::VOLUME) != peek(o + file::VOLUME) { object::close(s, new); return failed(s, OBJECT_NAME_NOT_FOUND); }
+    }
+    Ok(new)
 }
 pub fn CreateFileW<S: Sys>(s: &S, name: u64, access: u64, share: u64, security: u64, how: u64, flags: u64, _template: u64) -> Answer { let w = name_of(s, name, false)?; let h = create_file(s, w, access, share, how, flags)?; inheritable(s, h, security) }
 pub fn CreateFileA<S: Sys>(s: &S, name: u64, access: u64, share: u64, security: u64, how: u64, flags: u64, _template: u64) -> Answer { let w = name_of(s, name, true)?; let h = create_file(s, w, access, share, how, flags)?; inheritable(s, h, security) }
@@ -77,8 +97,15 @@ pub fn finished<S: Sys>(s: &S, o: u64, overlapped: u64, status: u64, count: u64)
     if overlapped == 0 { return Ok(()); }
     layout::set_result(s, overlapped, status, count)?;
     let handle = layout::event(s, overlapped)?;
-    let set = crate::port::finished(s, o, overlapped, status, count, handle);
-    if handle & !1 != 0 && set { nt::set_event(s, handle & !1, 1, 0)?; }
+    crate::port::finished(s, o, overlapped, status, count, handle);
+    if handle & !1 != 0 { nt::set_event(s, handle & !1, 1, 0)?; }
+    Ok(())
+}
+/// An operation begins that ends later: its OVERLAPPED says so, and its event isn't set until then.
+pub fn begun<S: Sys>(s: &S, o: u64, overlapped: u64) -> Result<(), Fault> {
+    layout::set_result(s, overlapped, PENDING, 0)?;
+    let event = layout::event(s, overlapped)? & !1;
+    if event != 0 { nt::set_event(s, event, 0, 0)?; } else { crate::object::file_busy(o); }
     Ok(())
 }
 /// The same for an operation that was pending and ended later, which its port always hears of.
@@ -141,27 +168,52 @@ fn with_routine<S: Sys>(s: &S, overlapped: u64, routine: u64, read: bool, h: u64
 }
 pub fn ReadFileEx<S: Sys>(s: &S, h: u64, to: u64, size: u64, overlapped: u64, routine: u64) -> Answer { with_routine(s, overlapped, routine, true, h, to, size) }
 pub fn WriteFileEx<S: Sys>(s: &S, h: u64, from: u64, size: u64, overlapped: u64, routine: u64) -> Answer { with_routine(s, overlapped, routine, false, h, from, size) }
-pub fn GetOverlappedResult<S: Sys>(s: &S, _h: u64, overlapped: u64, got: u64, wait: u64) -> Answer {
+pub fn GetOverlappedResult<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, wait: u64) -> Answer { overlapped_result(s, h, overlapped, got, if wait & 0xFFFFFFFF != 0 { 0xFFFFFFFF } else { 0 }, false) }
+fn overlapped_result<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, alertable: bool) -> Answer {
     // A file's read is done when ReadFile returns; its write, see `later`, and what a pipe was asked may end later.
-    if !crate::named_pipe::wait_for(s, overlapped, wait != 0)? { return Ok(0); }
+    let r = wait_for(s, h, overlapped, time, alertable)?;
+    if r != 0 { return fail(s, r); }
     s.w32(got, layout::count(s, overlapped)?)?;
     let status = layout::status(s, overlapped)?;
     truth(s, status)
 }
-pub fn GetOverlappedResultEx<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, _alertable: u64) -> Answer { GetOverlappedResult(s, h, overlapped, got, if time == 0 { 0 } else { 1 }) }
+pub fn GetOverlappedResultEx<S: Sys>(s: &S, h: u64, overlapped: u64, got: u64, time: u64, alertable: u64) -> Answer { overlapped_result(s, h, overlapped, got, time, alertable & 0xFFFFFFFF != 0) }
+/// Waits until an operation has ended, for so many milliseconds: 0, or ERROR_IO_INCOMPLETE for one that goes on and isn't to be waited
+/// for, WAIT_TIMEOUT, or WAIT_IO_COMPLETION when the thread ran an APC.
+pub fn wait_for<S: Sys>(s: &S, h: u64, overlapped: u64, time: u64, alertable: bool) -> Result<u64, Fault> {
+    if layout::status(s, overlapped)? != PENDING { return Ok(0); }
+    let time = time & 0xFFFFFFFF;
+    if time == 0 { return Ok(996); }
+    let end = crate::sync::deadline(s, crate::sync::milliseconds(time));
+    loop {
+        // Its own event, or else the file, as Windows has it.
+        let event = layout::event(s, overlapped)? & !1;
+        let e = match object::get(s, event, object::EVENT) { Ok(e) => e, Err(_) => object::awaited(s, h).unwrap_or(0) };
+        let mut units = crate::sync::left(s, end);
+        if e != 0 && peek(e + object::TYPE) == object::EVENT {
+            let r = crate::sync::wait(s, crate::sync::one(s, e), 1, false, units, alertable)?;
+            if r == USER_APC { return Ok(192); }
+        }
+        if layout::status(s, overlapped)? != PENDING { return Ok(0); }
+        units = crate::sync::left(s, end);
+        if units == 0 { return Ok(258); }
+        // Another operation of the file set it, or the program: it looks again in a while.
+        if crate::sync::pause(s, least(units, 10000), alertable)? == USER_APC { return Ok(192); }
+    }
+}
 pub fn CancelIo<S: Sys>(s: &S, h: u64) -> Answer {
     match file_of(s, h) {
-        Ok(o) => { if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, 0, false); } else if is_pipe(o) { crate::named_pipe::cancel(s, o, 0, true); } else { crate::changes::cancel(s, o, 0, true); } Ok(1) }
+        Ok(o) => { if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, 0, false); } else if is_pipe(o) { crate::named_pipe::cancel(s, o, 0, true); } else { crate::changes::cancel(s, o, 0, true); crate::opens::cancel(s, o, 0, true); } Ok(1) }
         Err(e) => refuse(s, e),
     }
 }
 fn is_pipe(o: u64) -> bool { peek(o + file::DEVICE) == path::PIPE_DEVICE }
-/// CancelIoEx: a socket's, a pipe's or a folder's requests, all or one; those of files end soon by themselves, so none are cancelled.
+/// CancelIoEx: a socket's, a pipe's or a folder's requests and locks that are waited for, all or one; the writes of files end soon by themselves, so none are cancelled.
 pub fn CancelIoEx<S: Sys>(s: &S, h: u64, overlapped: u64) -> Answer { match cancel_one(s, h, overlapped) { Ok(true) => Ok(1), Ok(false) => fail(s, 1168), Err(e) => refuse(s, e) } }
 /// Whether there was one to cancel.
 pub fn cancel_one<S: Sys>(s: &S, h: u64, overlapped: u64) -> Result<bool, u64> {
     let o = file_of(s, h)?;
-    Ok(if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, overlapped, true) } else if is_pipe(o) { crate::named_pipe::cancel(s, o, overlapped, false) } else { crate::changes::cancel(s, o, overlapped, false) })
+    Ok(if crate::winsock::is_socket(o) { crate::winsock::cancel(s, o, overlapped, true) } else if is_pipe(o) { crate::named_pipe::cancel(s, o, overlapped, false) } else { crate::changes::cancel(s, o, overlapped, false) || crate::opens::cancel(s, o, overlapped, false) })
 }
 pub fn FlushFileBuffers<S: Sys>(s: &S, h: u64) -> Answer {
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
@@ -219,21 +271,39 @@ pub fn GetFileType<S: Sys>(s: &S, h: u64) -> Answer {
     if peek(o + file::DEVICE) != 0 { return Ok(if peek(o + file::DEVICE) == path::DISK_DEVICE { 1 } else { 2 }); }
     match s.stat_open(peek(o + file::FD)) { Ok(stat) => Ok(match stat.kind { FOLDER | PLAIN => 1, 2 | 6 => 2, 1 | 12 => 3, _ => 0 }), Err(e) => refuse(s, from_host(e)) }
 }
-/// One process of a container can't see what another locks yet; locks of its own never collide with one thread.
-pub fn LockFile<S: Sys>(s: &S, h: u64, _low: u64, _high: u64, _size: u64, _size_high: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn UnlockFile<S: Sys>(s: &S, h: u64, _low: u64, _high: u64, _size: u64, _size_high: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn LockFileEx<S: Sys>(s: &S, h: u64, _flags: u64, _zero: u64, _size: u64, _high: u64, _overlapped: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
-pub fn UnlockFileEx<S: Sys>(s: &S, h: u64, _zero: u64, _size: u64, _high: u64, _overlapped: u64) -> Answer { match file_of(s, h) { Ok(_) => Ok(1), Err(e) => refuse(s, e) } }
+fn whole(low: u64, high: u64) -> u64 { (low & 0xFFFFFFFF) | high << 32 }
+/// LockFile: an exclusive lock, now or not at all.
+pub fn LockFile<S: Sys>(s: &S, h: u64, low: u64, high: u64, size: u64, size_high: u64) -> Answer {
+    let r = crate::opens::lock(s, h, whole(low, high), whole(size, size_high), true, true, 0)?;
+    truth(s, r)
+}
+pub fn UnlockFile<S: Sys>(s: &S, h: u64, low: u64, high: u64, size: u64, size_high: u64) -> Answer { let r = crate::opens::unlock(s, h, whole(low, high), whole(size, size_high)); truth(s, r) }
+/// LockFileEx: LOCKFILE_FAIL_IMMEDIATELY is 1 and LOCKFILE_EXCLUSIVE_LOCK 2.
+pub fn LockFileEx<S: Sys>(s: &S, h: u64, flags: u64, zero: u64, size: u64, high: u64, overlapped: u64) -> Answer {
+    if zero & 0xFFFFFFFF != 0 || overlapped == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let at = layout::place(s, overlapped)?;
+    let r = crate::opens::lock(s, h, at, whole(size, high), flags & 2 != 0, flags & 1 != 0, overlapped)?;
+    if r == PENDING { return fail(s, 997); }
+    if r == SUCCESS { if let Ok(o) = file_of(s, h) { finished(s, o, overlapped, r, 0)?; } }
+    truth(s, r)
+}
+pub fn UnlockFileEx<S: Sys>(s: &S, h: u64, zero: u64, size: u64, high: u64, overlapped: u64) -> Answer {
+    if zero & 0xFFFFFFFF != 0 || overlapped == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let at = layout::place(s, overlapped)?;
+    let r = crate::opens::unlock(s, h, at, whole(size, high));
+    truth(s, r)
+}
 
 pub fn GetFileTime<S: Sys>(s: &S, h: u64, created: u64, accessed: u64, written: u64) -> Answer {
     match stat_of(s, h) { Ok((_, stat)) => { s.want64(created, stat.created)?; s.want64(accessed, stat.accessed)?; s.want64(written, stat.written)?; Ok(1) } Err(e) => refuse(s, e) }
 }
-pub fn SetFileTime<S: Sys>(s: &S, h: u64, _created: u64, accessed: u64, written: u64) -> Answer {
-    let (o, stat) = match stat_of(s, h) { Ok(x) => x, Err(e) => return refuse(s, e) };
+/// SetFileTime. Partial: a time of -1, which keeps later work with the handle from changing it, only leaves it as it is.
+pub fn SetFileTime<S: Sys>(s: &S, h: u64, created: u64, accessed: u64, written: u64) -> Answer {
+    let (o, _) = match stat_of(s, h) { Ok(x) => x, Err(e) => return refuse(s, e) };
     if peek(o + file::ACCESS) & 0x100 == 0 { return refuse(s, ACCESS_DENIED); }
-    let a = if accessed == 0 { stat.accessed } else { s.r64(accessed)? };
-    let w = if written == 0 { stat.written } else { s.r64(written)? };
-    match s.set_times(peek(o + file::FD), a, w) { Ok(_) => Ok(1), Err(e) => refuse(s, from_host(e)) }
+    let given = |at: u64| -> Result<Option<u64>, Fault> { if at == 0 { return Ok(None); } let v = s.r64(at)?; Ok(if v == 0 || negative(v) { None } else { Some(v) }) };
+    let (c, a, w) = (given(created)?, given(accessed)?, given(written)?);
+    settle(s, file::set_times(s, o, c, a, w))
 }
 
 pub fn found<S: Sys>(s: &S, name: Wide) -> Result<file::Found, u64> {
@@ -599,7 +669,7 @@ pub fn GetFileInformationByHandle<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
     poke(p + 4, stat.created);
     poke(p + 12, stat.accessed);
     poke(p + 20, stat.written);
-    poke32(p + 28, stat.volume);
+    poke32(p + 28, crate::disk::serial(s, peek(o + file::DRIVE)));
     let size = if stat.kind == FOLDER { 0 } else { stat.size };
     poke32(p + 32, size >> 32);
     poke32(p + 36, size);
@@ -609,9 +679,26 @@ pub fn GetFileInformationByHandle<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
     Ok(1)
 }
 pub fn GetFileInformationByHandleEx<S: Sys>(s: &S, h: u64, class: u64, to: u64, size: u64) -> Answer {
-    // The classes of NtQueryInformationFile that these are.
-    let inner = match class { 0 => 4, 1 => 5, 2 => 9, 9 => 35, 18 => 59, _ => { return fail(s, ERROR_BAD_PARAMETER); } };
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
+    let (class, size) = (class & 0xFFFFFFFF, size & 0xFFFFFFFF);
+    // FileIdBothDirectoryInfo, FileFullDirectoryInfo and FileIdExtdDirectoryInfo, and each with Restart: the next files of a folder.
+    let names = match class { 10 | 11 => 37, 14 | 15 => 2, 19 | 20 => 60, _ => 0 };
+    if names != 0 {
+        if peek(o + file::STATE) & file::IS_FOLDER == 0 || peek(o + file::DEVICE) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+        let Ok(place) = s.span(to, size, WRITE) else { return fail(s, 998); };
+        if class == 11 || class == 15 || class == 20 { file::restart(o); }
+        return match nt::list_names(s, o, place, size, names, false) { Ok(_) => Ok(1), Err(e) => refuse(s, e) };
+    }
+    // FileStorageInfo: sectors of 512 bytes that are 4096 on the disk, in line with it.
+    if class == 16 {
+        if peek(o + file::DEVICE) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+        if size < 28 { return fail(s, 24); }
+        let all = [512u64, 4096, 4096, 4096, 3, 0, 0];
+        for i in 0..7usize { s.w32(to + 4 * i as u64, all[i])?; }
+        return Ok(1);
+    }
+    // The classes of NtQueryInformationFile that these are.
+    let inner = match class { 0 => 4, 1 => 5, 2 => 9, 7 => 22, 8 => 28, 9 => 35, 17 => 17, 18 => 59, _ => { return fail(s, ERROR_BAD_PARAMETER); } };
     match nt::file_information(s, o, inner) {
         Ok((at, whole, fixed)) => {
             if size < fixed { return fail(s, 24); }
@@ -623,6 +710,12 @@ pub fn GetFileInformationByHandleEx<S: Sys>(s: &S, h: u64, class: u64, to: u64, 
     }
 }
 pub fn SetFileInformationByHandle<S: Sys>(s: &S, h: u64, class: u64, from: u64, size: u64) -> Answer {
+    // FileIoPriorityHintInfo: a hint, which is taken and changes nothing.
+    if class & 0xFFFFFFFF == 12 {
+        if let Err(e) = file_of(s, h) { return refuse(s, e); }
+        if size & 0xFFFFFFFF < 4 { return fail(s, 24); }
+        return if s.r32(from)? > 2 { fail(s, ERROR_BAD_PARAMETER) } else { Ok(1) };
+    }
     let inner = match class { 0 => 4, 3 => 10, 4 => 13, 5 => 19, 6 => 20, 21 => 64, 22 => 65, _ => { return fail(s, ERROR_BAD_PARAMETER); } };
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let at = s.span(from, size, READ)?;
@@ -633,10 +726,42 @@ pub fn GetFinalPathNameByHandleW<S: Sys>(s: &S, h: u64, to: u64, room: u64, flag
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
     if peek(o + file::DEVICE) != 0 || peek(o + file::FULL) == 0 { return fail(s, 1); }
     let full = Wide { at: peek(o + file::FULL), count: peek(o + file::FULL + 8) };
+    let flags = flags & 0xFFFFFFFF;
+    let volume = flags & 7;
+    if flags & !15 != 0 || (volume & (volume.wrapping_sub(1))) != 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    // FILE_NAME_OPENED is 8. Else the names are as the folders have them.
+    let full = if flags & 8 != 0 { full } else { match s.path_of(peek(o + file::FD)) { Ok(real) => respelled(s, full, real), Err(_) => full } };
     let mut b = Buffer::new(s);
-    // VOLUME_NAME_NONE is 4; the other names of volumes stay with Windows.
-    if flags & 4 != 0 { b.wide(full.from(2)); } else { b.ascii(b"\\\\?\\"); b.wide(full); }
+    // VOLUME_NAME_DOS, _GUID, _NT and _NONE.
+    match volume {
+        1 => { b.wide(crate::system::volume_name(s, text::upper(full.get(0)))); b.wide(full.from(3)); }
+        2 => b.wide(crate::k_volumes::device_path(s, full)),
+        4 => b.wide(full.from(2)),
+        _ => { b.ascii(b"\\\\?\\"); b.wide(full); }
+    }
     put_wide(s, to, room, b.done())
+}
+/// A path with the names of its files as `real`, the host's path in UTF-8, spells them, from the last on. Those that differ in more than
+/// case, as a folder that is somewhere else on the host, stay.
+fn respelled<S: Sys>(s: &S, w: Wide, real: u64) -> Wide {
+    let (r, _) = text::widen(s, text::UTF8, real, file::size(real));
+    let to = scratch(s, 2 * w.count + 2);
+    crate::own::copy(to, w.at, 2 * w.count);
+    let (mut i, mut j) = (w.count, r.count);
+    loop {
+        while i > 0 && (w.get(i - 1) == 92 || w.get(i - 1) == 47) { i -= 1; }
+        while j > 0 && r.get(j - 1) == 47 { j -= 1; }
+        if i == 0 || j == 0 { break; }
+        let (mut a, mut b) = (i, j);
+        while a > 0 && w.get(a - 1) != 92 && w.get(a - 1) != 47 && w.get(a - 1) != 58 { a -= 1; }
+        while b > 0 && r.get(b - 1) != 47 { b -= 1; }
+        if a == i { break; }
+        let (mine, its) = (w.first(i).from(a), r.first(j).from(b));
+        if mine.count == its.count && text::same(mine, its) { crate::own::copy(to + 2 * a, its.at, 2 * its.count); }
+        i = a;
+        j = b;
+    }
+    Wide { at: to, count: w.count }
 }
 
 fn full_path<S: Sys>(s: &S, name: Wide, room: u64, to: u64, part: u64, narrow: bool) -> Answer {
@@ -652,10 +777,30 @@ fn full_path<S: Sys>(s: &S, name: Wide, room: u64, to: u64, part: u64, narrow: b
 }
 pub fn GetFullPathNameW<S: Sys>(s: &S, name: u64, room: u64, to: u64, part: u64) -> Answer { let w = name_of(s, name, false)?; full_path(s, w, room, to, part, false) }
 pub fn GetFullPathNameA<S: Sys>(s: &S, name: u64, room: u64, to: u64, part: u64) -> Answer { let w = name_of(s, name, true)?; full_path(s, w, room, to, part, true) }
-/// There are no short names, so the long name is the one given, and a short one too.
+/// The path with its names as their folders have them.
+fn long_path<S: Sys>(s: &S, name: Wide, to: u64, room: u64, narrow: bool) -> Answer {
+    let f = match found(s, name) { Ok(f) => f, Err(e) => return refuse(s, e) };
+    // Each name of the host's path, from the first on, as `name_in_folder` spells the last of what it is asked for.
+    let mut real = Buffer::new(s);
+    let n = file::size(f.path);
+    let part = scratch(s, n + 1);
+    let mut i = 0u64;
+    while i <= n {
+        let c = peek8(f.path + i);
+        poke8(part + i, 0);
+        if (c == 47 || c == 0) && i != 0 {
+            if real.size != 0 { real.byte(47); }
+            match s.name_in_folder(f.root, part) { Some(at) => real.bytes(at, file::size(at)), None => real.byte(63) }
+        }
+        poke8(part + i, c);
+        i += 1;
+    }
+    put(s, to, room, respelled(s, name, real.ended()), narrow)
+}
+/// There are no short names, so a short name is the one given.
 fn same_path<S: Sys>(s: &S, name: Wide, to: u64, room: u64, narrow: bool) -> Answer { match found(s, name) { Ok(_) => put(s, to, room, name, narrow), Err(e) => refuse(s, e) } }
-pub fn GetLongPathNameW<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, false)?; same_path(s, w, to, room, false) }
-pub fn GetLongPathNameA<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, true)?; same_path(s, w, to, room, true) }
+pub fn GetLongPathNameW<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, false)?; long_path(s, w, to, room, false) }
+pub fn GetLongPathNameA<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, true)?; long_path(s, w, to, room, true) }
 pub fn GetShortPathNameW<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, false)?; same_path(s, w, to, room, false) }
 pub fn GetShortPathNameA<S: Sys>(s: &S, name: u64, to: u64, room: u64) -> Answer { let w = name_of(s, name, true)?; same_path(s, w, to, room, true) }
 pub fn current<S: Sys>(s: &S) -> Wide {
@@ -670,6 +815,13 @@ pub fn set_current<S: Sys>(s: &S, name: Wide) -> Answer {
     match found(s, name) { Ok(f) => if f.stat.kind != FOLDER { return refuse(s, NOT_A_DIRECTORY); }, Err(e) => return refuse(s, e) }
     process::set_folder(s, full);
     Ok(1)
+}
+/// Before the program runs: the folder is set if it is there. Nothing is told if not.
+pub fn start_in<S: Sys>(s: &S, name: Wide) -> bool {
+    if name.count < 3 || name.get(1) != 58 { return false; }
+    match found(s, name) { Ok(f) => if f.stat.kind != FOLDER { return false; }, Err(_) => return false }
+    process::set_folder(s, path::full(s, name));
+    true
 }
 pub fn SetCurrentDirectoryW<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, false)?; set_current(s, w) }
 pub fn SetCurrentDirectoryA<S: Sys>(s: &S, name: u64) -> Answer { let w = name_of(s, name, true)?; set_current(s, w) }
@@ -769,16 +921,20 @@ pub fn SetSearchPathMode<S: Sys>(s: &S, flags: u64) -> Answer { match flags & 0x
 
 // Drives.
 
-fn drive_root<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<u64, Fault> {
+fn drive_root<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<u64, Fault> { let letter = drive_letter(s, at, narrow)?; Ok(if letter == 0 { 0 } else { path::root(s, letter) }) }
+fn drive_letter<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<u64, Fault> {
     let mut letter = peek16(s.p(CURRENT_FOLDER));
     if at != 0 {
         let mut w = name_of(s, at, narrow)?;
+        // A volume by its own name.
+        let named = crate::system::volume_letter(s, w);
+        if named != 0 { return Ok(named); }
         // \\?\C:\ and \\.\C:\ too; a name without a drive is on the current one, and \\server\share on none.
         if w.count >= 6 && w.get(0) == 92 && (w.get(1) == 92 || w.get(1) == 63) && (w.get(2) == 63 || w.get(2) == 46) && w.get(3) == 92 { w = w.from(4); if w.get(1) != 58 { return Ok(0); } }
         if w.count >= 2 && w.get(1) == 58 { letter = text::upper(w.get(0)); }
         else if w.count == 0 || w.count >= 2 && w.get(0) == 92 && w.get(1) == 92 { return Ok(0); }
     }
-    Ok(path::root(s, letter))
+    Ok(letter)
 }
 pub fn GetDriveTypeW<S: Sys>(s: &S, at: u64) -> Answer { Ok(if drive_root(s, at, false)? == 0 { 1 } else { 3 }) }
 pub fn GetDriveTypeA<S: Sys>(s: &S, at: u64) -> Answer { Ok(if drive_root(s, at, true)? == 0 { 1 } else { 3 }) }
@@ -807,14 +963,12 @@ pub fn GetDiskFreeSpaceW<S: Sys>(s: &S, at: u64, sectors: u64, size: u64, free: 
     Ok(1)
 }
 pub fn GetVolumeInformationW<S: Sys>(s: &S, at: u64, label: u64, label_room: u64, serial: u64, longest: u64, flags: u64, system: u64, system_room: u64) -> Answer {
-    let root = drive_root(s, at, false)?;
-    if root == 0 { return refuse(s, OBJECT_PATH_NOT_FOUND); }
-    let number = match s.stat_open(root) { Ok(stat) => stat.volume, Err(e) => return refuse(s, from_host(e)) };
+    let letter = drive_letter(s, at, false)?;
+    if letter == 0 || path::root(s, letter) == 0 { return refuse(s, OBJECT_PATH_NOT_FOUND); }
     if label != 0 && label_room != 0 { s.w16(label, 0)?; }
-    s.want32(serial, number)?;
+    s.want32(serial, crate::disk::serial(s, letter))?;
     s.want32(longest, 255)?;
-    // FILE_CASE_PRESERVED_NAMES and FILE_UNICODE_ON_DISK.
-    s.want32(flags, 6)?;
+    s.want32(flags, crate::disk::VOLUME_FLAGS)?;
     if system != 0 { if system_room < 5 { return fail(s, 24); } s.give_wide(system, ascii(s, b"NTFS"))?; }
     Ok(1)
 }
@@ -973,9 +1127,11 @@ pub fn AreFileApisANSI<S: Sys>(_s: &S) -> Answer { Ok(1) }
 /// DeviceIoControl: the codes that `nt::control` answers. Partial: as it.
 pub fn DeviceIoControl<S: Sys>(s: &S, h: u64, code: u64, input: u64, input_size: u64, output: u64, output_size: u64, returned: u64, overlapped: u64) -> Answer {
     let (status, n) = crate::nt::control(s, h, code, input, input_size & 0xFFFFFFFF, output, output_size & 0xFFFFFFFF)?;
-    if overlapped != 0 { layout::set_result(s, overlapped, status, n)?; }
+    if overlapped != 0 {
+        match file_of(s, h) { Ok(o) => finished(s, o, overlapped, status, n)?, Err(_) => layout::set_result(s, overlapped, status, n)? }
+    }
     s.want32(returned, n)?;
-    if status & 0xC0000000 == 0xC0000000 { return refuse(s, status); }
+    if status & 0x80000000 != 0 { return refuse(s, status); }
     Ok(1)
 }
 
@@ -990,13 +1146,12 @@ pub fn GetDiskFreeSpaceA<S: Sys>(s: &S, at: u64, sectors: u64, size: u64, free: 
     Ok(1)
 }
 pub fn GetVolumeInformationA<S: Sys>(s: &S, at: u64, label: u64, label_room: u64, serial: u64, longest: u64, flags: u64, system: u64, system_room: u64) -> Answer {
-    let root = drive_root(s, at, true)?;
-    if root == 0 { return refuse(s, OBJECT_PATH_NOT_FOUND); }
-    let number = match s.stat_open(root) { Ok(stat) => stat.volume, Err(e) => return refuse(s, from_host(e)) };
+    let letter = drive_letter(s, at, true)?;
+    if letter == 0 || path::root(s, letter) == 0 { return refuse(s, OBJECT_PATH_NOT_FOUND); }
     if label != 0 && label_room != 0 { s.w8(label, 0)?; }
-    s.want32(serial, number)?;
+    s.want32(serial, crate::disk::serial(s, letter))?;
     s.want32(longest, 255)?;
-    s.want32(flags, 6)?;
+    s.want32(flags, crate::disk::VOLUME_FLAGS)?;
     if system != 0 {
         if system_room < 5 { return fail(s, 24); }
         s.w32(system, 0x5346544E)?;
@@ -1124,12 +1279,22 @@ pub fn CopyFileExA<S: Sys>(s: &S, from: u64, to: u64, progress: u64, data: u64, 
     let (a, b) = (name_of(s, from, true)?, name_of(s, to, true)?);
     copied_with(s, a, b, flags & 1 != 0, Progress { kind: if progress != 0 { 1 } else { 0 }, f: progress, data, cancel })
 }
-/// The replaced file goes to the backup, if one is named, and the replacement takes its place.
+/// The replaced file goes to the backup, if one is named, and the replacement takes its place, with the time of creation and the
+/// attributes of the one that was there. Without a file to replace nothing is done.
 fn replaced<S: Sys>(s: &S, old: Wide, new: Wide, backup: Wide) -> Answer {
+    let was = match found(s, old) { Ok(f) => f, Err(e) => return refuse(s, e) };
+    if was.stat.kind == FOLDER { return fail(s, ERROR_DENIED); }
+    let (bits, created) = (file::attributes(s, was.root, &was.stat), was.stat.created);
+    if let Err(e) = found(s, new) { return refuse(s, e); }
     if backup.count != 0 {
         if moved(s, old, backup, 1)? == 0 { set_last_error(s, 1176); return Ok(0); }
     }
     if moved(s, new, old, 1)? == 0 { set_last_error(s, if backup.count != 0 { 1177 } else { 1176 }); return Ok(0); }
+    // It is replaced by now: what can't be kept is no failure.
+    if let Ok(h) = opened(s, old, 0x100, 0) {
+        if let Ok(o) = file_of(s, h) { let _ = file::set_times(s, o, Some(created), None, None); let _ = file::set_attributes(s, o, bits); }
+        object::close(s, h);
+    }
     Ok(1)
 }
 pub fn ReplaceFileW<S: Sys>(s: &S, old: u64, new: u64, backup: u64, _flags: u64, _exclude: u64, _reserved: u64) -> Answer {

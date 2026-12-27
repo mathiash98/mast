@@ -123,6 +123,7 @@ static NSDictionary *info_for(const entry *e, NSString *name, NSString *containe
         @"MastShortcut": [NSString stringWithUTF8String:e->key],
     }];
     if (icon) d[@"CFBundleIconFile"] = @"icon";
+    if (e->start_in && *e->start_in) d[@"MastStartIn"] = [NSString stringWithUTF8String:e->start_in];
     // The extensions the registry opens with the program: Finder offers the app for those files, below their
     // usual apps, and the files reach the program as grants, see host/app.m.
     NSMutableArray *types = [NSMutableArray array];

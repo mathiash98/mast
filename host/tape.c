@@ -241,7 +241,7 @@ static u64 get_signed(void) { u64 v = get_number(); return v >> 1 ^ (0 - (v & 1)
     X(WAITPID) X(KILL) X(PIPE) X(SPAWN) X(CONFINE) X(OFFLINE) X(INTERFACES) X(APPS) X(CRASH) X(SECTRUST) X(CERTIFICATE) X(CFDATA) X(CFARRAY) X(CFSTRING) X(CFCHARACTERS) \
     X(DISPLAY) X(EXECUTABLE) X(MSYNC) X(TRY_LOCK) X(STEAL_LOCK) X(THREAD_INFO) X(SOCKETPAIR) X(RECV) X(SEND) X(SETSOCKOPT) X(SOCKET) X(BIND) X(LISTEN) X(ACCEPT) X(CONNECT) \
     X(SHUTDOWN) X(POLL) X(GETSOCKOPT) X(SENDMSG) X(RECVMSG) X(SOCKNAME) X(PEERNAME) X(KQUEUE) X(KEVENT) X(ADDRINFO) X(NAMEINFO) X(HOSTNAME) X(IFINDEX) X(IFNAME) \
-    X(SERVICE) X(PROTOCOL) X(RUSAGE) X(OWN_USAGE) X(UI) X(GDI) X(HOST_COUNTS) X(SECURE) X(LOCALE) X(CHANGES) X(SOCKETS) X(SHARE_WORD) X(VIEW) X(NAME_AT)
+    X(SERVICE) X(PROTOCOL) X(RUSAGE) X(OWN_USAGE) X(UI) X(GDI) X(HOST_COUNTS) X(SECURE) X(LOCALE) X(CHANGES) X(SOCKETS) X(SHARE_WORD) X(VIEW) X(NAME_AT) X(SET_BORN)
 enum { NOTHING,
 #define X(n) T_##n,
     CALLS(X)
@@ -1045,6 +1045,12 @@ PATH2(linkat, T_LINKAT, (u64 a, u64 from, u64 b, u64 to, u64 how), a, b, linkat(
 PATH2(fsetxattr, T_FSETXATTR, (u64 fd, u64 name, u64 from, u64 size, u64 at, u64 how), fd, size, fsetxattr((int)fd, P(name), P(from), size, (uint32_t)at, (int)how))
 PATH2(flock, T_FLOCK, (u64 fd, u64 how), fd, how, flock((int)fd, (int)how))
 PATH2(futimens, T_FUTIMENS, (u64 fd, u64 times), fd, 0, futimens((int)fd, P(times)))
+// When a file was made, which futimens can't say.
+static int set_born(int fd, struct timespec *t) {
+    struct attrlist l = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME };
+    return fsetattrlist(fd, &l, t, sizeof *t, 0);
+}
+PATH2(set_born, T_SET_BORN, (u64 fd, u64 time), fd, 0, set_born((int)fd, P(time)))
 PATH2(fchflags, T_FCHFLAGS, (u64 fd, u64 flags), fd, flags, fchflags((int)fd, (uint32_t)flags))
 PATH2(isatty, T_ISATTY, (u64 fd), fd, 0, isatty((int)fd))
 PATH2(access, T_ACCESS, (u64 path, u64 how), how, 0, access(P(path), (int)how))
@@ -1207,6 +1213,13 @@ u64 tape_waitpid(u64 id, u64 status, u64 how) {
     keep(status, 4);
     return r;
 }
+u64 tape_wait4(u64 id, u64 status, u64 how, u64 used) {
+    if (off()) return (u64)wait4((pid_t)id, P(status), (int)how, P(used));
+    u64 r = ANSWER32(T_WAITPID, id, how, wait4((pid_t)id, P(status), (int)how, P(used)));
+    keep(status, 4);
+    keep(used, sizeof(struct rusage));
+    return r;
+}
 u64 tape_pipe(u64 to) {
     if (off()) return (u64)pipe(P(to));
     u64 r = ANSWER32(T_PIPE, 0, 0, pipe(P(to)));
@@ -1268,15 +1281,16 @@ u64 tape_display_wide(u64 d) { return off() ? CGDisplayPixelsWide((CGDirectDispl
 u64 tape_display_high(u64 d) { return off() ? CGDisplayPixelsHigh((CGDirectDisplayID)d) : ANSWER(T_DISPLAY, 2, 0, CGDisplayPixelsHigh((CGDirectDisplayID)d)); }
 
 // CoreFoundation's objects are numbers in a replay: only what comes out of them is on the tape.
+extern OSStatus mast_trusted(u64 from, CFArrayRef *out);        // host/secure.c's, without those that are set to be never trusted
 u64 tape_anchors(u64 to) {
-    if (off()) return (u64)SecTrustCopyAnchorCertificates(P(to));
-    u64 r = ANSWER32(T_SECTRUST, 0, 0, SecTrustCopyAnchorCertificates(P(to)));
+    if (off()) return (u64)mast_trusted(0, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 0, 0, mast_trusted(0, P(to)));
     keep(to, 8);
     return r;
 }
 u64 tape_trusted(u64 of, u64 to) {
-    if (off()) return (u64)SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to));
-    u64 r = ANSWER32(T_SECTRUST, 1, of, SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)of, P(to)));
+    if (off()) return (u64)mast_trusted(1 + of, P(to));
+    u64 r = ANSWER32(T_SECTRUST, 1, of, mast_trusted(1 + of, P(to)));
     keep(to, 8);
     return r;
 }
@@ -1466,6 +1480,14 @@ u64 tape_sockets(u64 process, u64 udp, u64 rows, u64 most) {
     keep(rows, r * 56); // Row in host/sockets.c.
     return r;
 }
+extern u64 mast_network(u64 rows, u64 most, u64 domain, u64 room);
+u64 tape_network(u64 rows, u64 most, u64 domain, u64 room) {
+    if (off()) return mast_network(rows, most, domain, room);
+    u64 r = ANSWER(T_SOCKETS, 2, most, mast_network(rows, most, domain, room));
+    keep(rows, r * 40); // Fact in host/sockets.c.
+    keep(domain, room);
+    return r;
+}
 
 // Mast's own functions with many parts. Each says what it writes where it is; here are the sizes.
 
@@ -1493,7 +1515,7 @@ u64 tape_changes(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
 extern u64 mast_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f);
 u64 tape_secure(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     // AES-GCM and a key from a password only compute.
-    if (off() || what == 50 || what == 51) return mast_secure(what, a, b, c, d, e, f);
+    if (off() || (what >= 50 && what <= 54)) return mast_secure(what, a, b, c, d, e, f);
     u64 r = ANSWER(T_SECURE, what, 0, mast_secure(what, a, b, c, d, e, f));
     switch (what) {
     // TLS, see mast_tls: a step tells how much it took, a record what it had.

@@ -23,6 +23,8 @@ pub const FS: u64 = 0x90;
 pub const GS: u64 = 0x98;
 pub const MXCSR: u64 = 0xA0;
 pub const FAULT_AT: u64 = 0xB0;
+/// The processors that the thread bound itself to, for `rdtscp`, see cpu/src/state.rt.
+pub const BOUND: u64 = 0x1170;
 pub const FAULT_KIND: u64 = 0xB8;
 pub const PAGES: u64 = 0xC0;
 pub const OPCODES: u64 = 0xC8;
@@ -505,7 +507,14 @@ pub const PIPES_MADE: u64 = 0x888;
 /// `KUSER_SHARED_DATA` lies above the one that the guest sees.
 pub const PLACES_AT: u64 = 0x890;
 pub const SHARED_MOVED: u64 = 0x898;
-pub const PROCESS_SIZE: u64 = 0x8A0;
+/// The table of open files and locks that the session's processes share, and when this process started: see `opens`.
+pub const OPENS: u64 = 0x8A0;
+pub const OPENS_BORN: u64 = 0x8A8;
+/// What the serial numbers of the drives come from, see `disk`, once it was asked for.
+pub const DRIVE_NUMBERS: u64 = 0x8B0;
+/// What calls that wait for sockets are woken by when one is closed, see `winsock::wake_queue`.
+pub const SOCKET_WAKE: u64 = 0x8B8;
+pub const PROCESS_SIZE: u64 = 0x8C0;
 
 /// Memory of the host's: plain loads and stores, at any alignment.
 pub fn peek8(at: u64) -> u64 { unsafe { load(at as usize as *const u8) as u64 } }

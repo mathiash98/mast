@@ -32,6 +32,9 @@ if [ $# = 0 ]; then
     # A search for one name.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/names.c -o "$out/names-$c.exe"
     (cd "$out" && "$mast" run "names-$c.exe") || failed=$((failed + 1))
+    # Sharing modes and locks.
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/files.c -o "$out/files-$c.exe"
+    (cd "$out" && "$mast" run "files-$c.exe") || failed=$((failed + 1))
     # The processor's time that a process used, itself and another.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/spent.c -o "$out/spent-$c.exe"
     (cd "$out" && "$mast" run "spent-$c.exe") || failed=$((failed + 1))

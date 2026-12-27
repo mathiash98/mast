@@ -20,6 +20,7 @@ const CRYPT_E_NOT_FOUND: u64 = 0x80092004;
 const CRYPT_E_REVOKED: u64 = 0x80092010;
 const CRYPT_E_NO_REVOCATION_CHECK: u64 = 0x80092012;
 const TRUST_E_CERT_SIGNATURE: u64 = 0x80096004;
+const TRUST_E_EXPLICIT_DISTRUST: u64 = 0x800B0111;
 const CERT_E_EXPIRED: u64 = 0x800B0101;
 const CERT_E_UNTRUSTEDROOT: u64 = 0x800B0109;
 const CERT_E_CHAINING: u64 = 0x800B010A;
@@ -35,6 +36,7 @@ const UNTRUSTED_ROOT: u64 = 0x20;
 const REVOCATION_UNKNOWN: u64 = 0x40;
 const PARTIAL_CHAIN: u64 = 0x10000;
 const OFFLINE_REVOCATION: u64 = 0x1000000;
+const EXPLICIT_DISTRUST: u64 = 0x4000000;
 
 /// Adds a certificate to a list as `host/secure.c` takes it: its size, its DER, and room up to the next 8 bytes.
 pub fn add_der<S: Sys>(b: &mut Buffer<S>, at: u64, n: u64) {
@@ -51,6 +53,64 @@ fn add_store<S: Sys>(s: &S, b: &mut Buffer<S>, h: u64) -> u64 {
         while c != 0 && count < 200 { let (at, n) = der_of(c); add_der(b, at, n); count += 1; c = peek(c + B_NEXT); }
     }
     count
+}
+
+/// The issuer and the subject of a certificate's DER, each with its head.
+fn names(at: u64, n: u64) -> Option<((u64, u64), (u64, u64))> {
+    let (_, c, l, _) = tlv(at, at + n)?;
+    let (_, body, m, _) = tlv(c, c + l)?;
+    let end = body + m;
+    let (tag, _, _, mut p) = tlv(body, end)?;
+    // The version may be left out; then the number, the algorithm, the issuer, the dates and the subject.
+    if tag == 0xA0 { p = tlv(p, end)?.3; }
+    p = tlv(p, end)?.3;
+    let issuer = (p, tlv(p, end)?.3 - p);
+    p = tlv(p + issuer.1, end)?.3;
+    Some((issuer, (p, tlv(p, end)?.3 - p)))
+}
+fn alike(a: (u64, u64), b: (u64, u64)) -> bool { a.1 == b.1 && same(a.0, b.0, a.1) }
+/// Adds from the stores CA and MY what issued a certificate of the list, and so on upwards; how many the list has then. They
+/// only help to build the chain: that one is there is no reason to trust it.
+fn add_issuers<S: Sys>(s: &S, list: &mut Buffer<S>, count: u64) -> u64 {
+    let mut all = Buffer::new(s);
+    crate::certs_stores::ders(s, b"CA", &mut all);
+    crate::certs_stores::ders(s, b"MY", &mut all);
+    let (mut at, mut i, mut count) = (0u64, 0u64, count);
+    while all.size != 0 && i < count && count < 250 {
+        let n = peek(list.at + at);
+        let mut found = Buffer::new(s);
+        if let Some((by, of)) = names(list.at + at + 8, n) {
+            let mut k = 0u64;
+            while k < all.size && !alike(by, of) {
+                let (d, m) = (peek(all.at + k), peek(all.at + k + 8));
+                if let Some((_, its)) = names(d, m) { if alike(its, by) { found.u64(d); found.u64(m); poke(all.at + k + 8, 0); } }
+                k += 16;
+            }
+        }
+        let mut k = 0u64;
+        while k < found.size { add_der(list, peek(found.at + k), peek(found.at + k + 8)); count += 1; k += 16; }
+        at += 8 + ((n + 7) & !7);
+        i += 1;
+    }
+    count
+}
+/// Keeps an issuer that came along or was fetched in the user's store CA, where Windows keeps those that it fetched. Programs with a
+/// TLS of their own read the store, and can't check a server without it that forgets to send the certificate. As some of them trust all that
+/// is there, only one gets there that the Mac itself trusts now, by its own roots: `sure` if that was just found.
+fn learn<S: Sys>(s: &S, chain: u64, i: u64, sure: bool) {
+    let b = block_at(chain, i);
+    if own_issuer(b) || crate::certs_stores::has_issuer(s, b) { return; }
+    if !sure {
+        let mut list = Buffer::new(s);
+        let (mut k, n) = (i, length(chain));
+        while k < n { let (d, m) = der_of(block_at(chain, k)); add_der(&mut list, d, m); k += 1; }
+        let v = s.secure(secure::JUDGE, list.at, n - i, 0, 0, 0, 0);
+        if v == 0 { return; }
+        let error = s.secure(secure::JUDGED, v, 0, 0, 0, 0, 0);
+        s.secure(secure::UNJUDGE, v, 0, 0, 0, 0, 0);
+        if error != 0 { return; }
+    }
+    crate::certs_stores::keep_issuer(s, b);
 }
 
 // A chain's block in the guest's memory: a mark and its references, then CERT_CHAIN_CONTEXT of 72 bytes, the one place of
@@ -76,7 +136,7 @@ pub fn own_issuer(b: u64) -> bool {
     peek32(i + 48) == peek32(i + 80) && same(peek(i + 56), peek(i + 88), peek32(i + 48))
 }
 /// Whether a certificate is good for a use, by its dotted OID in memory. One that names no uses is good for all.
-fn usable(b: u64, oid: u64) -> bool {
+pub fn usable(b: u64, oid: u64) -> bool {
     let Some((v, n, _)) = extension(b, b"2.5.29.37") else { return true; };
     let Some((0x30, c, l, _)) = tlv(v, v + n) else { return false; };
     let mut at = c;
@@ -175,19 +235,28 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
     add_der(&mut list, der, size);
     let mut count = 1 + add_store(s, &mut list, more);
     if peek(block + B_STORE) != more { count += add_store(s, &mut list, peek(block + B_STORE)); }
+    count = add_issuers(s, &mut list, count);
     let mut roots = Buffer::new(s);
-    let only = engine > 0xFFFF && engine & 7 == 0 && peek(engine) == ENGINE_MAGIC && peek(engine + 8) != 0;
+    let own_engine = engine > 0xFFFF && engine & 7 == 0 && peek(engine) == ENGINE_MAGIC;
+    let only = own_engine && peek(engine + 8) != 0;
+    let mut flags = flags;
+    if own_engine {
+        flags |= peek(engine + 16);
+        let mut k = 0u64;
+        while k < peek(engine + 24) { count += add_store(s, &mut list, peek(engine + 32 + 8 * k)); k += 1; }
+    }
     let root_count = if only { add_store(s, &mut roots, peek(engine + 8)) } else { 0 };
     let now = if time == 0 { s.now() } else { time };
     let seconds = now / 10000000;
     let when = if time != 0 && seconds > 11644473600 { (seconds - 11644473600) << 32 } else { 0 };
-    // CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL 4
-    let how = if flags & 4 == 0 { secure::ASK_NETWORK } else { 0 } | if only { secure::THESE_ROOTS } else { 0 } | when;
+    // CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL 4 and CERT_CHAIN_DISABLE_AIA 0x2000
+    let how = if flags & 4 == 0 { secure::ASK_NETWORK } else { 0 } | if flags & 0x2000 != 0 { secure::NO_ISSUERS } else { 0 } | if only { secure::THESE_ROOTS } else { 0 } | when;
     // The lists are kept while the lock is let go.
     let mut v = s.secure(secure::JUDGE, list.at, count, 0, how, roots.at, root_count);
     if v == 0 { return Ok(None); }
     let mut error = s.secure(secure::JUDGED, v, 0, 0, 0, 0, 0);
     let mut n = lengths(s, v);
+    let sure = error == 0 && !only && when == 0;
     // Windows trusts Microsoft's own roots, which the Mac doesn't know: one of those is told to it as the only one, and so is
     // the certificate of the engines' NGX cores.
     if error != 0 && n != 0 && !only {
@@ -209,6 +278,9 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
     fill(b, 0, whole);
     let g = if s.narrow() { keep(whole) } else { guest_keep(s, whole) };
     if g == 0 { s.secure(secure::UNJUDGE, v, 0, 0, 0, 0, 0); return Ok(None); }
+    // Those that the store Disallowed has aren't trusted, whatever else speaks for them.
+    let mut refused = Buffer::new(s);
+    crate::certs_stores::ders(s, b"Disallowed", &mut refused);
     let (mut all, mut i, mut last) = (0u64, 0u64, block);
     while i < n {
         let mut c = block;
@@ -239,6 +311,8 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
             }
         }
         if error == 0xFFFEF6EC && i == 0 { bad |= IS_REVOKED; }
+        let ((d, m), mut k) = (der_of(c), 0u64);
+        while k < refused.size { if peek(refused.at + k + 8) == m && same(peek(refused.at + k), d, m) { bad |= EXPLICIT_DISTRUST; } k += 16; }
         let e = b + first + 56 * i;
         let there = g + first + 56 * i;
         poke(b + K_PLACES + 8 * i, there);
@@ -250,11 +324,12 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
         all |= bad;
         i += 1;
     }
+    // What the Mac found that isn't an element's: errSecInvalidSignature, or else a root that isn't trusted, also of a chain that
+    // has ended besides. Without a root at the end the chain is a part of one.
+    let wrong = error != 0 && (all & (NOT_TIME_VALID | IS_REVOKED) == 0 || s.secure(secure::UNTRUSTED, v, 0, 0, 0, 0, 0) & 1 != 0);
     s.secure(secure::UNJUDGE, v, 0, 0, 0, 0, 0);
-    // What the Mac found that isn't an element's: errSecInvalidSignature, or else a root that isn't trusted. Without a root
-    // at the end the chain is a part of one.
     let e = b + first + 56 * (n - 1);
-    if error != 0 && all & (NOT_TIME_VALID | IS_REVOKED) == 0 {
+    if wrong {
         if error == 0xFFFEF798 { all |= NOT_SIGNATURE_VALID; poke32(b + first + 16, peek32(b + first + 16) | NOT_SIGNATURE_VALID); }
         else if own_issuer(last) { all |= UNTRUSTED_ROOT; poke32(e + 16, peek32(e + 16) | UNTRUSTED_ROOT); }
         else { all |= PARTIAL_CHAIN; }
@@ -268,8 +343,10 @@ pub fn build<S: Sys>(s: &S, engine: u64, block: u64, time: u64, more: u64, usage
     let p = b + K_SIMPLE;
     poke32(p, 40); poke32(p + 4, all); poke32(p + 8, 0x100); poke32(p + 12, n);
     poke(p + 16, g + K_PLACES);
-    if s.narrow() { copy(g, b, whole); return twin(s, g); }
-    s.give(g, b, whole)?;
+    if s.narrow() { copy(g, b, whole); } else { s.give(g, b, whole)?; }
+    let mut i = 1u64;
+    while i < n && all & EXPLICIT_DISTRUST == 0 { learn(s, g, i, sure); i += 1; }
+    if s.narrow() { return twin(s, g); }
     Ok(Some(g + K_CONTEXT))
 }
 /// Gives a 32-bit program its CERT_CHAIN_CONTEXT of a chain.
@@ -338,13 +415,24 @@ pub fn CertFreeCertificateChain<S: Sys>(s: &S, chain: u64) -> Answer {
     Ok(0)
 }
 /// CertCreateCertificateChainEngine: CERT_CHAIN_ENGINE_CONFIG's hExclusiveRoot, at 64 or 40, is kept: only those roots count then.
-/// Partial: the restricted stores and the more stores aren't.
+/// So are the additional stores, that help to build a chain as CA does, and of the flags those that keep it off the network. Partial:
+/// the restricted stores aren't.
 pub fn CertCreateCertificateChainEngine<S: Sys>(s: &S, config: u64, out: u64) -> Answer {
     let size = s.r32(config)?;
     let roots = if size >= if s.small(config) { 44 } else { 72 } { crate::layout::handle(s, s.part(config, 64, 40))? } else { 0 };
     s.span(out, s.word(out), WRITE)?;
-    let e = keep(16);
+    let known = size >= if s.small(config) { 28 } else { 52 };
+    let (count, stores) = if known { (least(s.r32(s.part(config, 32, 16))?, 64), s.rp(s.part(config, 40, 20))?) } else { (0, 0) };
+    let e = keep(32 + 8 * count);
     poke(e, ENGINE_MAGIC);
+    // CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL 4 and CERT_CHAIN_DISABLE_AIA 0x2000
+    if known { poke(e + 16, s.r32(s.part(config, 48, 24))? & 0x2004); }
+    let mut i = 0u64;
+    while i < count {
+        let h = crate::layout::handle(s, stores + s.word(stores) * i)?;
+        if store_of(s, h).is_some() { poke(e + 32 + 8 * peek(e + 24), crate::crypt32::CertDuplicateStore(s, h)?); poke(e + 24, peek(e + 24) + 1); }
+        i += 1;
+    }
     poke(e + 8, if roots != 0 { crate::crypt32::CertDuplicateStore(s, roots)? } else { 0 });
     set_handle(s, out, e)?;
     Ok(1)
@@ -354,6 +442,8 @@ pub fn CertFreeCertificateChainEngine<S: Sys>(s: &S, engine: u64) -> Answer {
     if engine > 0xFFFF && engine & 7 == 0 && peek(engine) == ENGINE_MAGIC {
         poke(engine, 0);
         if peek(engine + 8) != 0 { crate::crypt32::CertCloseStore(s, peek(engine + 8), 0)?; }
+        let mut i = 0u64;
+        while i < peek(engine + 24) { crate::crypt32::CertCloseStore(s, peek(engine + 32 + 8 * i), 0)?; i += 1; }
         give_back(engine);
     }
     Ok(0)
@@ -396,16 +486,21 @@ fn numbers(host: Wide) -> Option<u64> {
 pub fn is_for<S: Sys>(s: &S, b: u64, host: Wide) -> bool {
     let host = if host.count != 0 && host.get(host.count - 1) == 46 { Wide { at: host.at, count: host.count - 1 } } else { host };
     let address = numbers(host);
+    // An IPv6 address, which may stand in brackets.
+    let six = scratch(s, 16);
+    let plain = if host.count > 2 && host.get(0) == 91 && host.get(host.count - 1) == 93 { host.from(1).first(host.count - 2) } else { host };
+    let is_six = crate::net_rest::v6(plain, six) == Some(plain.count);
     if let Some((v, n, _)) = extension(b, b"2.5.29.17") {
         let Some((_, c, l, _)) = tlv(v, v + n) else { return false; };
         let (mut at, mut names) = (c, false);
         while at < c + l {
             let Some((tag, w, m, next)) = tlv(at, c + l) else { return false; };
-            if tag == 0x82 { names = true; if address.is_none() && fits(w, m, host) { return true; } }
+            if tag == 0x82 { names = true; if address.is_none() && !is_six && fits(w, m, host) { return true; } }
             if tag == 0x87 && m == 4 { if let Some(a) = address { if peek32(w) == a { return true; } } }
+            if tag == 0x87 && m == 16 && is_six && same(w, six, 16) { return true; }
             at = next;
         }
-        if names || address.is_some() { return false; }
+        if names || address.is_some() || is_six { return false; }
     }
     let info = b + INFO;
     match attribute(s, peek(info + 88), peek32(info + 80), b"2.5.4.3") {
@@ -416,6 +511,7 @@ pub fn is_for<S: Sys>(s: &S, b: u64, host: Wide) -> bool {
 
 /// The error of a trust status as the policies give it, after what the flags of CERT_CHAIN_POLICY_ let pass.
 fn first_error(bad: u64, flags: u64) -> u64 {
+    if bad & EXPLICIT_DISTRUST != 0 { return TRUST_E_EXPLICIT_DISTRUST; }
     if bad & NOT_SIGNATURE_VALID != 0 { return TRUST_E_CERT_SIGNATURE; }
     if bad & IS_REVOKED != 0 { return CRYPT_E_REVOKED; }
     if bad & UNTRUSTED_ROOT != 0 && flags & 0x10 == 0 { return CERT_E_UNTRUSTEDROOT; }

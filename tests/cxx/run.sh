@@ -7,13 +7,14 @@
 # (rtti.cpp), and Windows' exceptions as C++ ones (seh.cpp). Each is built by Clang for x86_64-pc-windows-msvc,
 # then linked by mingw-w64's ld to import libraries of each runtime, which dlltool makes from the names the object
 # needs.
-# `host/build.sh` comes first. The exit code is the number of runtimes that failed.
+# `host/build.sh` comes first. MAST_FRAMEWORK names another framework than build's. The exit code is the number of runtimes that failed.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=tests/cxx out=build/tests/cxx
 rm -rf "$out" && mkdir -p "$out/program" "$out/containers" "$out/lib"
 clang=$(command -v /opt/homebrew/opt/llvm/bin/clang++ || command -v clang++)
 mingw_lib=$(dirname "$(x86_64-w64-mingw32-gcc -print-libgcc-file-name)")/../../../../x86_64-w64-mingw32/lib
+mast=${MAST_FRAMEWORK:-$PWD/build/mast.framework}/Helpers/mast
 nm=$(command -v /opt/homebrew/opt/llvm/bin/llvm-nm || command -v llvm-nm)
 library() { # name, then the functions
     local dll=$1; shift
@@ -50,7 +51,7 @@ for test in eh rtti seh; do
         x86_64-w64-mingw32-ld -o "$out/program/$test-$runtime.exe" -e entry --subsystem console "$out/$test-$runtime.o" \
             "${libs[@]}" -L"$mingw_lib" -lkernel32
         echo "== $test, $runtime"
-        MAST_CONTAINERS="$PWD/$out/containers" MAST_LOGS=none build/mast.framework/Helpers/mast run "$out/program/$test-$runtime.exe" \
+        MAST_CONTAINERS="$PWD/$out/containers" MAST_LOGS=none "$mast" run "$out/program/$test-$runtime.exe" \
             || failed=$((failed + 1))
     done
 done
@@ -103,7 +104,7 @@ if [ -f "$redist/2015-2022/files/msvcp140.dll_amd64" ] && [ -f "$redist/2013/fil
                  cp "$redist/2013/files/F_CENTRAL_msvcr120_x64" "$dir/msvcr120.dll" ;;
         esac
         echo "== msvcp, $setup"
-        MAST_CONTAINERS="$PWD/$out/containers" MAST_LOGS=none build/mast.framework/Helpers/mast run "$dir/msvcp.exe" || failed=$((failed + 1))
+        MAST_CONTAINERS="$PWD/$out/containers" MAST_LOGS=none "$mast" run "$dir/msvcp.exe" || failed=$((failed + 1))
     done
 else
     echo "msvcp: skipped, without Microsoft's redistributables in $redist"

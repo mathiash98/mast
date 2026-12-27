@@ -62,9 +62,9 @@ SendMessageTimeoutW i64(handle,u32,u64,i64,u32,u32,ptr) partial
 SendMessageTimeoutA i64(handle,u32,u64,i64,u32,u32,ptr) partial
 SendNotifyMessageW bool(handle,u32,u64,i64) implemented
 SendNotifyMessageA bool(handle,u32,u64,i64) implemented
-InSendMessage bool() partial
-InSendMessageEx u32(ptr) partial
-ReplyMessage bool(i64) partial
+InSendMessage bool() implemented
+InSendMessageEx u32(ptr) implemented
+ReplyMessage bool(i64) implemented
 PostMessageW bool(handle,u32,u64,i64) implemented
 PostMessageA bool(handle,u32,u64,i64) implemented
 CallWindowProcW i64(ptr,handle,u32,u64,i64) implemented

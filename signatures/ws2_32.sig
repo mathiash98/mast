@@ -85,6 +85,7 @@ module winsock mswsock
 AcceptEx bool(u64,u64,ptr,u32,u32,u32,ptr,ptr) implemented
 GetAcceptExSockaddrs void(ptr,u32,u32,u32,ptr,ptr,ptr,ptr) implemented
 ConnectEx bool(u64,ptr,i32,ptr,u32,ptr,ptr) implemented
+WSARecvMsg i32(u64,ptr,ptr,ptr,ptr) partial
 DisconnectEx bool(u64,ptr,u32,u32) implemented
 TransmitFile bool(u64,handle,u32,u32,ptr,ptr,u32) implemented
 
@@ -98,7 +99,7 @@ WSAAsyncGetProtoByName handle(handle,u32,str,ptr,i32) @105 partial winsock
 WSAAsyncGetProtoByNumber handle(handle,u32,i32,ptr,i32) @104 partial winsock
 WSACancelAsyncRequest i32(handle) @108 implemented winsock
 WSASendDisconnect i32(u64,ptr) implemented
-WSASendMsg i32(u64,ptr,u32,ptr,ptr,ptr) partial
+WSASendMsg i32(u64,ptr,u32,ptr,ptr,ptr) implemented
 WSALookupServiceBeginW i32(ptr,u32,ptr) partial
 WSALookupServiceNextW i32(handle,u32,ptr,ptr) partial
 WSALookupServiceEnd i32(handle) implemented
@@ -108,6 +109,7 @@ WSAEnumNameSpaceProvidersA i32(ptr,ptr) implemented
 WSAEnumProtocolsW i32(ptr,ptr,ptr) implemented
 WSAEnumProtocolsA i32(ptr,ptr,ptr) implemented
 MastAsyncSelect u32(ptr) implemented
+MastAddrInfoEx u32(ptr) implemented
 
 module net_more ws2spi
 WSCEnumProtocols i32(ptr,ptr,ptr,ptr) implemented

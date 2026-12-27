@@ -32,6 +32,8 @@ pub fn clock_page(state: u64, page: u64) -> u64 { 0 }
 
 /// How many processors the program sees.
 pub fn processors() -> u64 { 1 }
+/// The one that this thread runs on now, less than that. 0 with a tape.
+pub fn processor() -> u64 { 0 }
 /// How far above the guest's addresses the host has the memory of 32-bit code: a multiple of 4 GB, or 0.
 pub fn low_memory() -> u64 { 0 }
 /// How many bits the addresses have that the host gives to 64-bit code. What is above is still right, but slow.

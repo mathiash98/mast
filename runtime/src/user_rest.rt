@@ -74,9 +74,9 @@ pub fn GetWindowContextHelpId<S: Sys>(s: &S, h: u64) -> Answer {
 fn with_callback<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64, function: u64, data: u64, narrow: bool) -> Answer {
     // To all windows, HWND_BROADCAST: each answers for itself.
     if h & 0xFFFFFFFF == 0xFFFF {
-        let l = crate::foreign::below(s, window::desktop(s));
+        let l = window::all_handles(s);
         let mut i = 0u64;
-        while peek(l + 8 * i) != 0 { let one = window::handle(peek(l + 8 * i)); i += 1; if any(s, one) != 0 { with_callback(s, one, message, wp, lp, function, data, narrow)?; } }
+        while peek(l + 8 * i) != 0 { let one = peek(l + 8 * i); i += 1; if any(s, one) != 0 { with_callback(s, one, message, wp, lp, function, data, narrow)?; } }
         give_back(l);
         return Ok(1);
     }
@@ -95,10 +95,10 @@ fn broadcast<S: Sys>(s: &S, flags: u64, whom: u64, message: u64, wp: u64, lp: u6
     // BSM_ALLCOMPONENTS 0 and BSM_APPLICATIONS 8.
     if to != 0 && to & 8 == 0 { return Ok(1); }
     s.want32(whom, 8)?;
-    let l = crate::foreign::below(s, window::desktop(s));
+    let l = window::all_handles(s);
     let (mut i, mut r) = (0u64, 1u64);
     while peek(l + 8 * i) != 0 {
-        let h = window::handle(peek(l + 8 * i));
+        let h = peek(l + 8 * i);
         i += 1;
         let w = any(s, h);
         if w == 0 || (flags & 2 != 0 && own(s, w)) { continue; }

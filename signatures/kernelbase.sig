@@ -22,9 +22,9 @@ GetProcessDEPPolicy bool(handle,ptr,ptr) implemented
 GetSystemDEPPolicy i32() implemented
 FormatMessageW u32(u32,ptr,u32,u32,ptr,u32,ptr) partial
 FormatMessageA u32(u32,ptr,u32,u32,ptr,u32,ptr) partial
-SetThreadAffinityMask u64(handle,u64) partial
+SetThreadAffinityMask u64(handle,u64) implemented
 GetProcessAffinityMask bool(handle,ptr,ptr) implemented
-SetProcessAffinityMask bool(handle,u64) partial
+SetProcessAffinityMask bool(handle,u64) implemented
 GetComputerNameA bool(ptr,ptr) implemented
 GetComputerNameW bool(ptr,ptr) implemented
 LocalAlloc ptr(u32,u64) implemented
@@ -53,8 +53,8 @@ GetExitCodeProcess bool(handle,ptr) implemented
 GetExitCodeThread bool(handle,ptr) implemented
 GetStartupInfoW void(ptr) implemented
 GetStartupInfoA void(ptr) partial winbase
-GetCurrentProcessorNumber u32() partial
-GetCurrentProcessorNumberEx void(ptr) partial
+GetCurrentProcessorNumber u32() implemented
+GetCurrentProcessorNumberEx void(ptr) implemented
 GetPriorityClass u32(handle) implemented
 SetPriorityClass bool(handle,u32) partial
 GetThreadPriority i32(handle) implemented
@@ -224,10 +224,10 @@ GetFileSize u32(handle,ptr) implemented
 SetEndOfFile bool(handle) implemented
 SetFileValidData bool(handle,i64) implemented
 GetFileType u32(handle) implemented
-LockFile bool(handle,u32,u32,u32,u32) partial
-UnlockFile bool(handle,u32,u32,u32,u32) partial
-LockFileEx bool(handle,u32,u32,u32,u32,ptr) partial
-UnlockFileEx bool(handle,u32,u32,u32,ptr) partial
+LockFile bool(handle,u32,u32,u32,u32) implemented
+UnlockFile bool(handle,u32,u32,u32,u32) implemented
+LockFileEx bool(handle,u32,u32,u32,u32,ptr) implemented
+UnlockFileEx bool(handle,u32,u32,u32,ptr) implemented
 GetFileTime bool(handle,ptr,ptr,ptr) implemented
 SetFileTime bool(handle,ptr,ptr,ptr) partial
 GetFileAttributesW u32(wstr) implemented
@@ -297,6 +297,7 @@ MoveFileExA bool(str,str,u32) partial
 MoveFileW bool(wstr,wstr) implemented
 MoveFileA bool(str,str) implemented
 GetFileInformationByHandleEx bool(handle,u32,ptr,u32) partial
+ReOpenFile handle(handle,u32,u32,u32) partial winbase
 GetCurrentDirectoryW u32(u32,ptr) implemented
 GetCurrentDirectoryA u32(u32,ptr) implemented
 SetCurrentDirectoryW bool(wstr) implemented
@@ -465,6 +466,10 @@ LoadStringA i32(handle,u32,ptr,i32) implemented
 
 # What kernelbase leads on to ntdll.
 HeapAlloc = ntdll.RtlAllocateHeap
+SetThreadToken = advapi32.SetThreadToken
+CreateProcessAsUserA = advapi32.CreateProcessAsUserA
+EnumDynamicTimeZoneInformation = advapi32.EnumDynamicTimeZoneInformation
+GetDynamicTimeZoneInformationEffectiveYears = advapi32.GetDynamicTimeZoneInformationEffectiveYears
 HeapFree = ntdll.RtlFreeHeap
 HeapReAlloc = ntdll.RtlReAllocateHeap
 HeapSize = ntdll.RtlSizeHeap
@@ -741,7 +746,7 @@ K32GetModuleInformation bool(handle,handle,ptr,u32) implemented
 module system libloaderapi
 AddDllDirectory ptr(wstr) implemented
 RemoveDllDirectory bool(ptr) implemented
-SetDefaultDllDirectories bool(u32) partial
+SetDefaultDllDirectories bool(u32) implemented
 FreeLibraryAndExitThread void(handle,u32) implemented
 FindResourceA ptr(handle,str,str) implemented winbase
 module system winbase
@@ -751,7 +756,6 @@ GetDllDirectoryW u32(u32,ptr) implemented
 NeedCurrentDirectoryForExePathW bool(wstr) implemented processenv
 NeedCurrentDirectoryForExePathA bool(str) implemented processenv
 module system fileapi
-ReOpenFile handle(handle,u32,u32,u32) partial winbase
 FindFirstVolumeW handle(ptr,u32) implemented
 FindNextVolumeW bool(handle,ptr,u32) implemented
 FindVolumeClose bool(handle) implemented
@@ -1139,7 +1143,7 @@ PathCchRenameExtension u32(ptr,u64,wstr) implemented
 
 module k_misc winbase
 GetEnvironmentStrings ptr() implemented processenv
-RtlInstallFunctionTableCallback u8(u64,u64,u32,ptr,ptr,wstr) partial https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlinstallfunctiontablecallback
+RtlInstallFunctionTableCallback u8(u64,u64,u32,ptr,ptr,wstr) implemented https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtlinstallfunctiontablecallback
 
 module k_misc winbase
 RegNotifyChangeKeyValue = advapi32.RegNotifyChangeKeyValue
@@ -1589,7 +1593,7 @@ InterlockedPushListSListEx ptr(ptr,ptr,ptr,u32) partial interlockedapi
 LoadModule u32(str,ptr) partial winbase
 GetNumaNodeProcessorMask2 bool(u16,ptr,u16,ptr) implemented systemtopologyapi
 GetProcessDefaultCpuSetMasks bool(handle,ptr,u16,ptr) implemented processthreadsapi
-SetProcessDefaultCpuSetMasks bool(handle,ptr,u16) stub 0 50 processthreadsapi
+SetProcessDefaultCpuSetMasks bool(handle,ptr,u16) implemented processthreadsapi
 GetThreadSelectedCpuSetMasks bool(handle,ptr,u16,ptr) implemented processthreadsapi
 # Partial: a thread runs where the Mac wants it.
 SetThreadSelectedCpuSetMasks bool(handle,ptr,u16) partial processthreadsapi

@@ -740,6 +740,7 @@ impl<'a> Pre<'a> {
         put(end, T_KIND, END);
         let mut i = 0u64;
         let v = self.sum(&x, &mut i, 0, p)?;
+        if g(x.record(i), T_KIND) != END { return Err(self.log.error(p, 1519, &[said(b"invalid or unsupported integer constant expression")])); }
         Ok(v != 0)
     }
     fn sum(&mut self, l: &List, i: &mut u64, level: u64, p: Place) -> Got<u64> {
@@ -759,6 +760,11 @@ impl<'a> Pre<'a> {
             else if s == 45 { v = minus(self.sum(l, i, 11, p)?); }
             else if s == 43 { v = self.sum(l, i, 11, p)?; }
             else if s == 126 { v = !self.sum(l, i, 11, p)?; }
+            else if s == 39 && g(l.record(*i), T_KIND) != END && g(l.record(*i + 1), T_KIND) == SIGN && g(l.record(*i + 1), T_VALUE) == 39 && self.letter(l.record(*i)).is_some() {
+                // A character: 'a'.
+                v = self.letter(l.record(*i)).unwrap_or(0);
+                *i += 2;
+            }
             else { return Err(self.log.error(p, 1519, &[said(b"invalid or unsupported integer constant expression")])); }
         } else { return Err(self.log.error(p, 1519, &[said(b"invalid or unsupported integer constant expression")])); }
         loop {
@@ -772,7 +778,22 @@ impl<'a> Pre<'a> {
             if (s == 47 || s == 37) && w == 0 { return Err(self.log.error(p, 1519, &[said(b"divide by zero in preprocessor expression")])); }
             v = whole(s, v, w);
         }
+        // Weaker than all of them, and the right one first: `a ? b : c ? d : e`.
+        if level == 0 && g(l.record(*i), T_KIND) == SIGN && g(l.record(*i), T_VALUE) == 63 {
+            *i += 1;
+            let yes = self.sum(l, i, 0, p)?;
+            if g(l.record(*i), T_KIND) != SIGN || g(l.record(*i), T_VALUE) != 58 { return Err(self.log.error(p, 1519, &[said(b"invalid or unsupported integer constant expression")])); }
+            *i += 1;
+            let no = self.sum(l, i, 0, p)?;
+            v = if v != 0 { yes } else { no };
+        }
         Ok(v)
+    }
+    /// The one letter, digit or sign that a token is.
+    fn letter(&self, t: u64) -> Option<u64> {
+        if g(t, T_KIND) == SIGN { return if g(t, T_VALUE) < 256 { Some(g(t, T_VALUE)) } else { None }; }
+        let text = token_text(t);
+        if text.size == 1 { Some(text.get(0)) } else { None }
     }
 }
 

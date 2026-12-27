@@ -440,6 +440,7 @@ pub fn create<S: Sys>(s: &S, start: &Start) -> Result<Started, u64> {
     poke(t + CODE, crate::nt::STILL_ACTIVE);
     poke(t + PROCESS_OF, p);
     poke(t + object::BORN, s.now());
+    poke(p + object::BORN, s.now());
     if start.token != 0 { poke(p + TOKEN_OF, start.token); poke(start.token + COUNT, peek(start.token + COUNT) + 1); }
     // Its record is there as CreateProcess returns, before the process itself gets to it.
     crate::peers::created(s, p, id, number, record);
@@ -539,6 +540,7 @@ fn unlink<S: Sys>(s: &S, p: u64) {
 pub fn watch(record: u64) -> u64 {
     if peek(record + 32) == crate::named_pipe::PIPE_WORK { return crate::named_pipe::work(record); }
     if peek(record + 32) == crate::later::FILE_WORK { return crate::later::work(record); }
+    if peek(record + 32) == crate::opens::LOCK_WORK { return crate::opens::work(record); }
     if peek(record + 32) == crate::foreign::BOX_WORK { return crate::foreign::work(record); }
     if peek(record + 32) == crate::door::DOOR { return crate::door::work(record); }
     if peek(record + 32) == crate::changes::FOLDER_WATCHER { return crate::changes::work(record); }
@@ -557,7 +559,8 @@ pub fn watch(record: u64) -> u64 {
         match s.read(report, b + got, 4 - got, None) { Ok(0) => break, Ok(n) => got += n, Err(4) => {} Err(_) => break }
     }
     s.close(report);
-    let w = s.wait_for_exit(id);
+    let used = scratch(&s, 16);
+    let w = s.wait_for_exit(id, used);
     s.take_lock();
     let code = if peek(p + KILLED) != 0 { peek(p + KILLED) - 1 }
         else if got == 4 { peek32(b) }
@@ -566,6 +569,8 @@ pub fn watch(record: u64) -> u64 {
         // Another signal ended it: a fault of mast-host itself.
         else if w & 0x7F != 0 { ACCESS_VIOLATION }
         else { (w >> 8) & 0xFF };
+    poke(p + object::USER_TIME, peek(used));
+    poke(p + object::SYSTEM_TIME, peek(used + 8));
     ended(&s, p, code);
     s.let_lock_go();
     s.drop_scratch();

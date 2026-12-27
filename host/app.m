@@ -12,15 +12,22 @@
 //   grants of the container, and the program gets them as the paths it sees. The stub stays in the background,
 //   so that the Dock shows the program itself; macOS's privacy prompts name the app, which started it.
 //
-// Both ask once, for an app of ~/Applications/Mast that is now in the Trash, whether to delete its container too.
+// A game that lacks a DLL of Visual C++, DirectX, OpenAL or PhysX, and has the installer in a folder beside it, gets it after one question,
+// see host/addons.m. If a program still can't start, an alert says what is missing: it never just doesn't open. Programs that this one's
+// program starts tell so too, by the file that MAST_CANNOT_START names. What a launcher installed is left to the launcher.
+//
+// Both ask once, for an app of ~/Applications/Mast that is now in the Trash, whether its container goes there too.
 //
 // MAST_APP_LOG, for tests, names a file that gets a line for each program started, each that ended and each
 // failure, and turns the alerts off; MAST_TRASH_ANSWER answers the question about the Trash, and MAST_OPEN_ANSWER the one about a
-// downloaded program.
+// downloaded program. MAST_ADDON_ANSWER, `install`, `open` or `cancel`, answers whether a game gets what it lacks, and is `open` without it.
 
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/sysctl.h>
 #include <sys/xattr.h>
 #include <mast.h>
@@ -31,7 +38,6 @@ static struct {
     void (*release)(mast_process *);
     const char *(*strerror)(mast_status);
     mast_status (*container_open)(const char *, mast_container **);
-    mast_status (*container_delete)(mast_container *);
     void (*container_free)(mast_container *);
     mast_status (*container_grant)(mast_container *, const char *, mast_access, char *, size_t);
     const char *(*container_path)(mast_container *);
@@ -40,6 +46,10 @@ static struct {
     mast_status (*app_add)(const char *, mast_container *);
     int (*is_addon)(const char *);
     mast_status (*apps_update)(void);
+    mast_status (*lacks)(const char *, mast_container *, uint32_t, mast_lack ***, size_t *);
+    void (*lacks_free)(mast_lack **, size_t);
+    int (*lacks_answer)(const char *, mast_container *, const char *);
+    mast_status (*lack_install)(const char *, mast_container *, const mast_lack *, uint32_t, int *, int *);
 } mast;
 
 static void note(const char *what, const char *path, int code) {
@@ -69,7 +79,6 @@ static BOOL load_framework(void) {
     mast.release = dlsym(h, "mast_release");
     mast.strerror = dlsym(h, "mast_strerror");
     mast.container_open = dlsym(h, "mast_container_open");
-    mast.container_delete = dlsym(h, "mast_container_delete");
     mast.container_free = dlsym(h, "mast_container_free");
     mast.container_grant = dlsym(h, "mast_container_grant");
     mast.container_path = dlsym(h, "mast_container_path");
@@ -78,7 +87,13 @@ static BOOL load_framework(void) {
     mast.is_addon = dlsym(h, "mast_is_addon");
     mast.app_add = dlsym(h, "mast_app_add");
     mast.apps_update = dlsym(h, "mast_apps_update");
-    return mast.launch && mast.wait_async && mast.release && mast.strerror && mast.container_open && mast.container_delete
+    // An app made by this version may load an older framework, which has none of these.
+    mast.lacks = dlsym(h, "mast_lacks");
+    mast.lacks_free = dlsym(h, "mast_lacks_free");
+    mast.lacks_answer = dlsym(h, "mast_lacks_answer");
+    mast.lack_install = dlsym(h, "mast_lack_install");
+    if (!mast.lacks_free || !mast.lacks_answer || !mast.lack_install) mast.lacks = NULL;
+    return mast.launch && mast.wait_async && mast.release && mast.strerror && mast.container_open
         && mast.container_free && mast.container_grant && mast.container_path && mast.container_for && mast.signer && mast.is_addon && mast.app_add && mast.apps_update;
 }
 
@@ -107,7 +122,17 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
 @interface MastAppDelegate : NSObject <NSApplicationDelegate> {
     NSUInteger running;
     BOOL opened_something;
+    NSString *trouble;              // the file of MAST_CANNOT_START
+    dispatch_source_t watcher;
+    unsigned long long heard;       // how much of it was read
+    NSMutableDictionary<NSString *, NSString *> *reasons; // the last line about each program, by its path
+    NSMutableSet<NSString *> *started, *told;
+    NSString *container_id;         // the container of what was started last, where the programs that it starts are too
+    NSPanel *progress;
+    BOOL installing;                // an add-on for every program runs, and these wait for its end
+    NSMutableArray<NSString *> *waiting;
 }
+- (void)start:(NSString *)path arguments:(NSArray *)arguments container:(mast_container *)container;
 @end
 
 @implementation MastAppDelegate
@@ -125,6 +150,232 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
 
 - (void)quitIfIdle { if (running == 0) [NSApp terminate:nil]; }
 
+
+// What a game lacks, and why it doesn't start.
+
+// Status codes that Windows ends a program with whose DLLs aren't there, or lack a function.
+enum { NO_DLL = (int)0xC0000135, NO_FUNCTION = (int)0xC0000139 };
+
+- (void)listen {
+    reasons = [[NSMutableDictionary alloc] init], started = [[NSMutableSet alloc] init], told = [[NSMutableSet alloc] init], waiting = [[NSMutableArray alloc] init];
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/mast-start.XXXXXX", [NSTemporaryDirectory() fileSystemRepresentation]);
+    int f = mkstemp(path);
+    if (f < 0) return;
+    trouble = [[NSString alloc] initWithUTF8String:path];
+    setenv("MAST_CANNOT_START", path, 1);
+    watcher = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)f, DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(watcher, ^{ [self hearReasons:YES]; });
+    dispatch_source_set_cancel_handler(watcher, ^{ close(f); });
+    dispatch_resume(watcher);
+}
+- (void)applicationWillTerminate:(NSNotification *)n { if (trouble) unlink([trouble fileSystemRepresentation]); }
+
+// The new lines: `nodll DLL MACHINE FILE` or `nofunction DLL!NAME FILE`, a tab, and the program's path. One that this app started is told
+// of as it ends; one that another program started, at once.
+- (void)hearReasons:(BOOL)others {
+    NSFileHandle *f = trouble ? [NSFileHandle fileHandleForReadingAtPath:trouble] : nil;
+    if (!f || ![f seekToOffset:heard error:nil]) return;
+    NSData *data = [f readDataToEndOfFile];
+    NSUInteger whole = data.length;
+    while (whole && ((const char *)data.bytes)[whole - 1] != '\n') whole--;
+    heard += whole;
+    NSString *text = [[[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(0, whole)] encoding:NSUTF8StringEncoding] autorelease];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSRange tab = [line rangeOfString:@"\t"];
+        if (tab.location == NSNotFound) continue;
+        NSString *path = [line substringFromIndex:tab.location + 1];
+        reasons[path] = [line substringToIndex:tab.location];
+        if ([started containsObject:path] || !others || [told containsObject:line]) continue;
+        [told addObject:line];
+        mast_container *c = NULL;
+        if (container_id) mast.container_open([container_id UTF8String], &c);
+        [self explain:path arguments:nil container:c];
+        mast.container_free(c);
+    }
+}
+
+// Whether a launcher has the program, which then sees to what it needs.
+- (BOOL)isOfLauncher:(NSString *)path container:(mast_container *)container {
+    if ([path containsString:@"/steamapps/"]) return YES;
+    char real[PATH_MAX];
+    if (container && realpath(mast.container_path(container), real) && [path hasPrefix:[[[NSString stringWithUTF8String:real] stringByDeletingLastPathComponent] stringByAppendingString:@"/"]]) return YES;
+    NSString *folder = [path stringByDeletingLastPathComponent];
+    for (int i = 0; i < 4 && folder.length > 1; i++, folder = [folder stringByDeletingLastPathComponent])
+        if ([[NSFileManager defaultManager] fileExistsAtPath:[folder stringByAppendingPathComponent:@".egstore"]]) return YES;
+    return NO;
+}
+
+- (NSInteger)ask:(NSString *)title text:(NSString *)text buttons:(NSArray<NSString *> *)buttons {
+    NSAlert *alert = [[NSAlert alloc] init];
+    [alert setMessageText:title];
+    [alert setInformativeText:text];
+    for (NSString *b in buttons) { NSButton *made = [alert addButtonWithTitle:b]; if ([b isEqual:@"Cancel"] || [b isEqual:@"Close"]) [made setKeyEquivalent:@"\e"]; }
+    [NSApp activateIgnoringOtherApps:YES];
+    NSInteger r = [alert runModal] - NSAlertFirstButtonReturn;
+    [alert release];
+    return r;
+}
+- (void)showProgress:(NSString *)text {
+    if (quiet()) return;
+    if (!progress) {
+        progress = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 380, 84) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        [progress setTitle:@"Mast"];
+        [progress setReleasedWhenClosed:NO];
+        [progress setHidesOnDeactivate:NO];
+        NSTextField *label = [NSTextField labelWithString:@""];
+        [label setFrame:NSMakeRect(20, 48, 340, 18)];
+        [label setLineBreakMode:NSLineBreakByTruncatingMiddle];
+        [label setTag:1];
+        NSProgressIndicator *bar = [[[NSProgressIndicator alloc] initWithFrame:NSMakeRect(20, 18, 340, 20)] autorelease];
+        [bar setIndeterminate:YES];
+        [bar startAnimation:nil];
+        [[progress contentView] addSubview:label];
+        [[progress contentView] addSubview:bar];
+        [progress center];
+    }
+    [(NSTextField *)[[progress contentView] viewWithTag:1] setStringValue:text];
+    [NSApp activateIgnoringOtherApps:YES];
+    [progress makeKeyAndOrderFront:nil];
+}
+
+// Runs the installers of these lacks, one after another, away from the main thread, and then says how many DLLs aren't there still. It
+// takes the list.
+- (void)install:(mast_lack **)list count:(size_t)count which:(NSIndexSet *)which for:(NSString *)path container:(mast_container *)container then:(void (^)(NSUInteger))then {
+    NSString *program = [path copy];
+    void (^after)(NSUInteger) = [then copy];
+    NSIndexSet *these = [which copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        __block NSUInteger left = 0;
+        [these enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) {
+            const mast_lack *l = list[i];
+            dispatch_sync(dispatch_get_main_queue(), ^{ [self showProgress:[NSString stringWithFormat:@"Installing %s…", l->package]]; });
+            int code = 0, there = 0;
+            // Once it has failed without its windows, it shows them: they say more than its number.
+            mast_status status = mast.lack_install([program fileSystemRepresentation], container, l, l->state == MAST_INSTALL_ENDED ? MAST_INSTALL_SHOWN : 0, &code, &there);
+            if (!there && l->needed) left++;
+            note(there ? "addon" : "noaddon", l->installer, status == MAST_OK ? code : -(int)status);
+        }];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self->progress orderOut:nil];
+            mast.lacks_free(list, count);
+            after(left);
+            [after release]; [program release]; [these release];
+        });
+    });
+}
+
+static NSString *joined(NSArray<NSString *> *words) {
+    if (words.count < 2) return [words firstObject] ?: @"";
+    return [NSString stringWithFormat:@"%@ and %@", [[words subarrayWithRange:NSMakeRange(0, words.count - 1)] componentsJoinedByString:@", "], [words lastObject]];
+}
+
+// Before a game starts: what it lacks and its folder has an installer for. `go` starts it, and `no` doesn't. The person is asked once for each
+// version of the program. It costs next to nothing where no installer is.
+- (void)prepare:(NSString *)path container:(mast_container *)container go:(void (^)(void))go no:(void (^)(void))no {
+    mast_lack **list = NULL;
+    size_t count = 0;
+    if (!mast.lacks || !container || [self isOfLauncher:path container:container] || mast.lacks_answer([path fileSystemRepresentation], container, NULL)
+        || mast.lacks([path fileSystemRepresentation], container, MAST_LACKS_INSTALLABLE, &list, &count) != MAST_OK || !count) { go(); return; }
+    NSMutableIndexSet *which = [NSMutableIndexSet indexSet];
+    NSMutableArray *names = [NSMutableArray array], *doubtful = [NSMutableArray array];
+    BOOL needed = NO;
+    for (size_t i = 0; i < count; i++) {
+        note(list[i]->verified ? "lacks" : "doubts", list[i]->dll, list[i]->needed);
+        needed = needed || list[i]->needed;
+        if (list[i]->verified) { [which addIndex:i]; [names addObject:[NSString stringWithUTF8String:list[i]->package]]; } else [doubtful addObject:@(i)];
+    }
+    const char *given = getenv("MAST_ADDON_ANSWER");
+    NSString *title = [path lastPathComponent];
+    NSInteger answer = quiet() ? (given && !strcmp(given, "install") ? 0 : given && !strcmp(given, "cancel") ? 2 : 1) : 0;
+    if (!quiet() && names.count) answer = [self ask:[NSString stringWithFormat:@"“%@” %@ %@", title, needed ? @"needs" : @"may need", joined(names)]
+        text:[NSString stringWithFormat:@"%@ in the game's folder, signed by %@. Mast can install %@ now, for all your Windows programs. By installing you accept the licence of whoever made %@.", names.count > 1 ? @"The installers are" : @"The installer is",
+            names.count > 1 ? @"their makers" : @"its maker", names.count > 1 ? @"them" : @"it", names.count > 1 ? @"them" : @"it"] buttons:@[@"Install and Open", @"Open Anyway", @"Cancel"]];
+    if (answer == 1) [which removeAllIndexes];
+    // Nobody can say who made these, so each is a question of its own, and none works for other programs.
+    for (NSNumber *n in doubtful) {
+        if (answer == 2) break;
+        const mast_lack *l = list[[n unsignedIntegerValue]];
+        NSInteger r = quiet() ? answer : [self ask:[NSString stringWithFormat:@"Install “%@” for “%@”?", [[NSString stringWithUTF8String:l->installer] lastPathComponent], title]
+            text:[NSString stringWithFormat:@"The game %@ %s, and this installer is in its folder. Mast can't verify who made it, as happens with old installers. Install it only if you trust where the game comes from. It works for this game alone, and shows its own windows.", l->needed ? @"needs" : @"may ask for", l->package]
+            buttons:@[@"Open Without It", @"Install", @"Cancel"]];
+        if (!quiet()) r = r == 0 ? 1 : r == 1 ? 0 : 2;
+        if (r == 0) [which addIndex:[n unsignedIntegerValue]];
+        if (r == 2) answer = 2;
+    }
+    if (answer == 2) { note("cancelled", [path fileSystemRepresentation], 0); mast.lacks_free(list, count); no(); return; }
+    if (!which.count) { mast.lacks_answer([path fileSystemRepresentation], container, "open"); mast.lacks_free(list, count); go(); return; }
+    NSString *program = [path copy];
+    void (^start)(void) = [go copy];
+    [self install:list count:count which:which for:path container:container then:^(NSUInteger left) {
+        // Written down only now: if the Mac is switched off meanwhile, the next start asks again.
+        mast.lacks_answer([program fileSystemRepresentation], container, "install");
+        start();
+        [start release]; [program release];
+    }];
+}
+
+// Says why a program didn't start, and what helps. `arguments` are those that it was started with, or nil if another program started it.
+- (void)explain:(NSString *)path arguments:(NSArray *)arguments container:(mast_container *)container {
+    NSArray *words = [reasons[path] componentsSeparatedByString:@" "];
+    NSString *what = words.count > 1 ? words[1] : @"";
+    BOOL dll = ![[words firstObject] isEqual:@"nofunction"];
+    note(dll ? "missing" : "nofunction", [[NSString stringWithFormat:@"%@ %@", what, path] UTF8String], 0);
+    if (quiet()) return;
+    NSString *title = [NSString stringWithFormat:@"“%@” can't start", [path lastPathComponent]];
+    if (!dll) {
+        NSArray *parts = [what componentsSeparatedByString:@"!"];
+        [self ask:title text:[NSString stringWithFormat:@"It needs the function %@ of %@, which isn't there. If the DLL is part of the game, its files may be damaged or of another version. If it is one of Windows', Mast doesn't have the function yet.", [parts lastObject], [parts firstObject]] buttons:@[@"Close"]];
+        return;
+    }
+    mast_lack **list = NULL;
+    size_t count = 0;
+    if (mast.lacks) mast.lacks([path fileSystemRepresentation], container, 0, &list, &count);
+    NSMutableString *text = [NSMutableString string];
+    NSMutableIndexSet *which = [NSMutableIndexSet indexSet];
+    BOOL launcher = [self isOfLauncher:path container:container], visual = NO;
+    for (size_t i = 0; i < count; i++) {
+        const mast_lack *l = list[i];
+        if (!l->needed) continue;
+        NSString *file = l->installer ? [[NSString stringWithUTF8String:l->installer] lastPathComponent] : nil;
+        [text appendFormat:l->package ? @"%s is missing. It comes with %s.\n" : @"%s is missing. It isn't part of Windows, and may belong to the game: its files may not be complete.\n", l->dll, l->package];
+        if (l->package && strstr(l->package, "Visual C++")) visual = YES;
+        if (!file || launcher || !container) continue;
+        [which addIndex:i];
+        if (l->state == MAST_INSTALL_ENDED) [text appendFormat:@"Its installer “%@” ran already and ended with code %d, but the DLL still isn't there.\n", file, l->exit_code];
+        else if (l->state == MAST_INSTALL_BEGAN) [text appendFormat:@"Its installer “%@” began once and wasn't finished.\n", file];
+        else [text appendFormat:@"Its installer “%@” is in the game's folder%@.\n", file, l->verified ? @", signed by its maker" : @"; Mast can't verify who made it, so install it only if you trust where the game comes from"];
+    }
+    if (!text.length) [text appendFormat:@"%@ is missing.\n", what.length ? what : @"A DLL that it needs"];
+    if (launcher) [text appendString:@"\nA launcher installed this game, and usually this too: let it verify the game's files, then start the game again."];
+    NSMutableArray *buttons = [NSMutableArray array];
+    if (which.count) [buttons addObject:arguments ? @"Install and Open" : @"Install"]; else if (visual) [buttons addObject:@"Microsoft's Downloads…"];
+    [buttons addObject:@"Close"];
+    if (visual && !which.count && !launcher) [text appendString:@"\nMicrosoft gives it out for free. Open its installer once, and every Windows program has it."];
+    NSInteger r = [self ask:title text:[text stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] buttons:buttons];
+    if (r == 0 && which.count) {
+        running++;
+        NSString *program = [path copy];
+        NSArray *given = [arguments copy];
+        char *id = strdup([[[NSString stringWithUTF8String:mast.container_path(container)] lastPathComponent] UTF8String]);
+        mast_container *kept = NULL;
+        mast.container_open(id, &kept);
+        free(id);
+        [self install:list count:count which:which for:path container:kept then:^(NSUInteger left) {
+            // Its own end says what still lacks. What another program started is that one's to start again.
+            if (given) [self start:program arguments:given container:kept];
+            else [self ask:left ? @"It isn't there yet" : @"It is installed" text:left ? @"The installer ended, but what the program needs still isn't there." : [NSString stringWithFormat:@"Start “%@” again.", [program lastPathComponent]] buttons:@[@"Close"]];
+            mast.container_free(kept);
+            [program release]; [given release];
+            self->running--;
+            [self quitIfIdle];
+        }];
+        return;
+    }
+    if (r == 0 && visual) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"]];
+    if (list) mast.lacks_free(list, count);
+}
+
 #ifndef MAST_APP_STUB
 // What is where add-ons for every program put theirs, but for the folder where DirectX's setup has its own parts from its start on.
 - (NSSet *)addedFiles:(mast_container *)container {
@@ -138,9 +389,15 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
 }
 #endif
 
-// Starts a program with arguments, in a container if one is given.
+// Starts a program with arguments, in this container, or in its own.
 - (void)start:(NSString *)path arguments:(NSArray *)arguments container:(mast_container *)container {
     opened_something = YES;
+    char real[PATH_MAX];
+    NSString *whole = [NSString stringWithUTF8String:realpath([path fileSystemRepresentation], real) ? real : [path fileSystemRepresentation]];
+    [started addObject:whole];
+    [reasons removeObjectForKey:whole];
+    [container_id release];
+    container_id = container ? [[[NSString stringWithUTF8String:mast.container_path(container)] lastPathComponent] copy] : nil;
     const char **argv = calloc(arguments.count + 1, sizeof *argv);
     for (NSUInteger i = 0; i < arguments.count; i++) argv[i] = [arguments[i] UTF8String];
     mast_options o = {sizeof o, .container = container};
@@ -165,13 +422,13 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
     note("started", [path fileSystemRepresentation], 0);
 #ifndef MAST_APP_STUB
     // What it is for every program has no app. Its app is made beside it else, which the program needn't wait for.
-    if (container) note("shared", [path fileSystemRepresentation], 0);
-    NSSet *before = container ? [[self addedFiles:container] copy] : nil;
+    BOOL everybody = [container_id isEqual:@"shared"];
+    if (everybody) { installing = YES; note("shared", [path fileSystemRepresentation], 0); }
+    NSSet *before = everybody ? [[self addedFiles:container] copy] : nil;
     mast_container *shared = NULL;
-    if (container) mast.container_open("shared", &shared);
-    if (!container) running++;
+    if (everybody) mast.container_open("shared", &shared); else running++;
     NSString *program = [path copy];
-    if (!container) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (!everybody) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         mast_container *own = NULL;
         mast_status made = mast.container_for([program fileSystemRepresentation], &own);
         if (made == MAST_OK) { made = mast.app_add([program fileSystemRepresentation], own); mast.container_free(own); }
@@ -184,7 +441,8 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
     });
 #endif
     for (NSString *a in arguments) note("argument", [a UTF8String], 0);
-    NSString *kept = [path copy];
+    NSString *kept = [path copy], *full = [whole copy], *in_place = [container_id copy];
+    NSArray *given = [arguments copy];
     mast.wait_async(process, dispatch_get_main_queue(), ^(int code) {
         note("ended", [kept fileSystemRepresentation], code);
 #ifndef MAST_APP_STUB
@@ -193,10 +451,29 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
             BOOL more = (code == 0 || code == 3010 || code == 1641) && ![[self addedFiles:shared] isSubsetOfSet:before];
             mast.container_free(shared);
             if (more) [self tellInstalled:kept];
+            self->installing = NO;
+            while (self->waiting.count && !self->installing) {
+                NSString *next = [[[self->waiting firstObject] retain] autorelease];
+                [self->waiting removeObjectAtIndex:0];
+                mast_container *all = NULL;
+                if (mast.container_open("shared", &all) != MAST_OK) continue;
+                [self start:next arguments:@[] container:all];
+                mast.container_free(all);
+            }
         }
         [before release];
 #endif
-        [kept release];
+        if (code == NO_DLL || code == NO_FUNCTION) {
+            [self hearReasons:NO];
+            // A program may end with such a code of its own accord. The loader says why.
+            if (self->reasons[full]) {
+                mast_container *c = NULL;
+                if (in_place) mast.container_open([in_place UTF8String], &c);
+                [self explain:full arguments:given container:c];
+                mast.container_free(c);
+            }
+        }
+        [kept release]; [full release]; [in_place release]; [given release];
         mast.release(process);
         self->running--;
         [self quitIfIdle];
@@ -225,8 +502,18 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
         if (mast.container_grant(container, [[u path] fileSystemRepresentation], MAST_ACCESS_READ_WRITE, seen, sizeof seen) == MAST_OK)
             [arguments addObject:[NSString stringWithUTF8String:seen]];
     }
-    [self start:program arguments:arguments container:container];
-    mast.container_free(container);
+    // "Start in" of the shortcut that the app was made for, a Windows path. Only the program that this one starts reads it.
+    NSString *start_in = info[@"MastStartIn"];
+    if (start_in.length) setenv("MAST_START_IN", [start_in UTF8String], 1);
+    if (![info[@"MastKind"] isEqual:@"own"]) { [self start:program arguments:arguments container:container]; mast.container_free(container); return; }
+    opened_something = YES;
+    running++;
+    [self prepare:program container:container go:^{
+        [self start:program arguments:arguments container:container];
+        mast.container_free(container);
+        self->running--;
+        [self quitIfIdle];
+    } no:^{ mast.container_free(container); self->running--; [self quitIfIdle]; }];
 }
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { [self startWithDocuments:urls]; }
 - (void)chooseOrStart { if (!opened_something) [self startWithDocuments:@[]]; }
@@ -312,13 +599,28 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
     int addon = mast.is_addon([path fileSystemRepresentation]);
     if (addon == 2) addon = [self mayShare:path];
     if (addon < 0) { [self quitIfIdle]; return; }
-    mast_container *shared = NULL;
-    if (addon == 1 && mast.container_open("shared", &shared) != MAST_OK) shared = NULL;
-    [self start:path arguments:@[] container:shared];
-    if (shared) mast.container_free(shared);
+    mast_container *container = NULL;
+    if ((addon == 1 ? mast.container_open("shared", &container) : mast.container_for([path fileSystemRepresentation], &container)) != MAST_OK) container = NULL;
+    if (addon == 1) {
+        // One after another: they write the same folders and registry, and Windows runs one installer at a time too.
+        if (installing) [waiting addObject:path]; else [self start:path arguments:@[] container:container];
+        mast.container_free(container);
+        return;
+    }
+    running++;
+    [self prepare:path container:container go:^{
+        [self start:path arguments:@[] container:container];
+        mast.container_free(container);
+        self->running--;
+        [self quitIfIdle];
+    } no:^{ mast.container_free(container); self->running--; [self quitIfIdle]; }];
 }
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+    // One that is refused, or can't start, doesn't end the app before the others had their turn.
+    running++;
     for (NSURL *u in urls) if ([u isFileURL]) [self open:[u path]];
+    running--;
+    if (opened_something) [self quitIfIdle];
 }
 - (void)choose {
     [NSApp activateIgnoringOtherApps:YES];
@@ -331,6 +633,27 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
 - (void)chooseOrStart { if (!opened_something) [self choose]; }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible { [self choose]; return NO; }
 #endif
+
+// Adds a line to a container's list of apps, as host/bundles.m does under the same lock: a program that ends there may write it now.
+static void add_to_list(NSString *place, NSString *line) {
+    int lock = open([[place stringByAppendingPathComponent:@".mast.bundles.lock"] fileSystemRepresentation], O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock >= 0) flock(lock, LOCK_EX);
+    int f = open([[place stringByAppendingPathComponent:@".mast.bundles"] fileSystemRepresentation], O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    const char *text = [[line stringByAppendingString:@"\n"] UTF8String];
+    if (f >= 0) { if (write(f, text, strlen(text)) < 0) note("noask", [place fileSystemRepresentation], errno); close(f); }
+    if (lock >= 0) close(lock);
+}
+
+// A container into the Trash, from where it can be put back, unless a program runs in it. Each has its registry's file locked.
+static BOOL into_trash(NSString *place, NSString *trash) {
+    int f = open([[place stringByAppendingPathComponent:@".mast.registry"] fileSystemRepresentation], O_RDONLY | O_CLOEXEC);
+    if (f >= 0 && flock(f, LOCK_EX | LOCK_NB) != 0) { close(f); return NO; }
+    NSFileManager *files = [NSFileManager defaultManager];
+    BOOL gone = getenv("MAST_TRASH") ? [files moveItemAtPath:place toPath:[trash stringByAppendingPathComponent:[place lastPathComponent]] error:nil]
+        : [files trashItemAtURL:[NSURL fileURLWithPath:place] resultingItemURL:nil error:nil];
+    if (f >= 0) close(f);
+    return gone;
+}
 
 // Apps of ~/Applications/Mast in the Trash: asked once each whether their container goes too, unless another of
 // the container's apps is still in place.
@@ -347,37 +670,33 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
         if (!id || !info[@"MastProgram"] || [info[@"MastKind"] isEqual:@"game"]) continue;
         mast_container *c = NULL;
         if (mast.container_open([id UTF8String], &c) != MAST_OK) continue;
-        NSString *manifest = [[NSString stringWithUTF8String:mast.container_path(c)] stringByAppendingPathComponent:@".mast.bundles"];
+        NSString *place = [NSString stringWithUTF8String:mast.container_path(c)], *manifest = [place stringByAppendingPathComponent:@".mast.bundles"];
         NSString *list = [NSString stringWithContentsOfFile:manifest encoding:NSUTF8StringEncoding error:nil] ?: @"";
         NSString *mark = [NSString stringWithFormat:@"asked\t%@", info[@"CFBundleIdentifier"]];
         if ([list containsString:mark]) { mast.container_free(c); continue; }
         BOOL others = NO;
         for (NSString *line in [list componentsSeparatedByString:@"\n"])
             if ([line hasPrefix:@"app\t"] && [files fileExistsAtPath:[line componentsSeparatedByString:@"\t"][1]]) others = YES;
-        [[NSString stringWithFormat:@"%@%@\n", list, mark] writeToFile:manifest atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        // Not written down yet: once the other apps are in the Trash too, it is time to ask.
         if (others) { note("kept", [id UTF8String], 1); mast.container_free(c); continue; }
-        NSInteger answer = NSAlertSecondButtonReturn;
+        // Return and Escape keep it: saved games may be nowhere else.
         const char *given = getenv("MAST_TRASH_ANSWER");
-        if (given) answer = !strcmp(given, "delete") ? NSAlertFirstButtonReturn : NSAlertSecondButtonReturn;
-        else {
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setMessageText:[NSString stringWithFormat:@"Delete the files of “%@” too?", info[@"CFBundleName"]]];
-            [alert setInformativeText:@"Its app is in the Trash. Its Windows files and settings, and documents saved inside them, are still on this Mac. Deleting them can't be undone."];
-            [alert addButtonWithTitle:@"Delete"];
-            [alert addButtonWithTitle:@"Keep"];
-            [NSApp activateIgnoringOtherApps:YES];
-            answer = [alert runModal];
-            [alert release];
-        }
-        if (answer == NSAlertFirstButtonReturn) note(mast.container_delete(c) == MAST_OK ? "deleted" : "kept", [id UTF8String], 0);
-        else note("kept", [id UTF8String], 0);
+        BOOL remove = NO;
+        if (given) remove = !strcmp(given, "trash");
+        else if (!quiet()) remove = [self ask:[NSString stringWithFormat:@"Move the saved games and files of “%@” to the Trash too?", info[@"CFBundleName"]]
+            text:@"Its app is in the Trash. What it saved and installed is still in its container on this Mac, also what other programs left in there. If you may play it again, keep them. You can put them back until you empty the Trash."
+            buttons:@[@"Keep", @"Move to Trash"]] == 1;
+        if (!remove) { add_to_list(place, mark); note("kept", [id UTF8String], 0); }
+        // One that is in use is asked about again the next time.
+        else if (into_trash(place, trash)) note("trashed", [id UTF8String], 0);
+        else { note("kept", [id UTF8String], 2); if (!quiet()) [self ask:@"The files are still there" text:@"A program in the container is running, or the Mac didn't let Mast move it. Quit the program, then open Mast again." buttons:@[@"Close"]]; }
         mast.container_free(c);
     }
 }
 
 // Before macOS hands over the documents that the app was opened with, which comes ahead of applicationDidFinishLaunching.
 - (void)applicationWillFinishLaunching:(NSNotification *)n {
-    if (load_framework()) return;
+    if (load_framework()) { [self listen]; return; }
     [self complain:@"Mast isn't installed." about:[[NSBundle mainBundle] bundlePath] because:@"mast.framework can't be found."];
     exit(1);
 }
@@ -392,7 +711,13 @@ static NSArray *arguments_of(NSString *command, NSString *link) {
         return;
     }
 #else
-    if (given && *given) { [self open:[NSString stringWithUTF8String:given]]; return; }
+    if (given && *given) {
+        // More than one, as a selection in the Finder, with a line for each.
+        NSMutableArray *urls = [NSMutableArray array];
+        for (NSString *path in [[NSString stringWithUTF8String:given] componentsSeparatedByString:@"\n"]) [urls addObject:[NSURL fileURLWithPath:path]];
+        [self application:NSApp openURLs:urls];
+        return;
+    }
 #endif
     dispatch_async(dispatch_get_main_queue(), ^{ [self chooseOrStart]; });
 }

@@ -608,9 +608,19 @@ pub fn window<S: Vm>(s: &S, size: u64) -> Option<u64> {
     Some(at)
 }
 
-/// The pages of a view, once the file is behind them.
-pub fn view_pages<S: Vm>(s: &S, at: u64, size: u64, protect: u64) -> bool {
-    match bits(protect) { Some(value) => commit(s, at, round_up(size, 4096), value), None => false }
+// How a view's pages are the file's: a copy of its own, the file's to read and write, or the file's to read.
+pub const VIEW_OWN: u64 = 0;
+pub const VIEW_WRITES: u64 = 1;
+pub const VIEW_READS: u64 = 2;
+/// The pages of a view, once the file is behind them, `how` it is.
+pub fn view_pages<S: Vm>(s: &S, at: u64, size: u64, protect: u64, how: u64) -> bool {
+    let Some(value) = bits(protect) else { return false; };
+    let size = round_up(size, 4096);
+    if how != VIEW_READS { return commit(s, at, size, value); }
+    // The Mac lets nobody write there, the runtime neither.
+    s.set_p(COMMITTED, s.p(COMMITTED) + size);
+    set_pages(s, at, size, value);
+    true
 }
 
 /// The view that has this address: its base and size.

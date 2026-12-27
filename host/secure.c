@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include "issuers.h"
 #include "microsoft-roots.h"
 #include "tls.h"
 
@@ -32,6 +33,46 @@
 
 // `old`: a root that the Mac takes for no root, after `below` of its chain, see `join`.
 typedef struct { SecTrustRef trust; uint64_t error; SecCertificateRef old; CFIndex below; } verdict;
+
+// What a certificate's trust settings of the user 0 or the administrator 1 say: -1 that it isn't to be trusted, be it for one use, 1 that it
+// is a root, 0 nothing. An empty list, or an entry without a result, means a trusted root.
+static int setting(SecCertificateRef c, SecTrustSettingsDomain of) {
+    CFArrayRef all = NULL;
+    if (SecTrustSettingsCopyTrustSettings(c, of, &all)) return 0;
+    CFIndex n = all ? CFArrayGetCount(all) : 0;
+    int r = n == 0;
+    for (CFIndex i = 0; i < n && r >= 0; i++) {
+        CFNumberRef number = CFDictionaryGetValue(CFArrayGetValueAtIndex(all, i), kSecTrustSettingsResult);
+        SInt32 result = kSecTrustSettingsResultTrustRoot;
+        if (number) CFNumberGetValue(number, kCFNumberSInt32Type, &result);
+        if (result == kSecTrustSettingsResultDeny) r = -1;
+        else if (result == kSecTrustSettingsResultTrustRoot || result == kSecTrustSettingsResultTrustAsRoot) r = 1;
+    }
+    if (all) CFRelease(all);
+    return r;
+}
+// The certificates that the Mac trusts as roots: its own 0, and those of the settings of the user 1 and the administrator 2. Those that
+// somebody set to "Never Trust" are in none, though the Mac's functions list them: a program with a TLS of its own trusts what it gets.
+OSStatus mast_trusted(uint64_t from, CFArrayRef *out) {
+    CFArrayRef all = NULL;
+    OSStatus e = from == 0 ? SecTrustCopyAnchorCertificates(&all) : SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)(from - 1), &all);
+    *out = NULL;
+    if (e || !all) return e;
+    // Most people have set nothing, and asking for each certificate takes long.
+    CFArrayRef set[2] = { NULL, NULL };
+    for (int k = 0; k < 2; k++) if (SecTrustSettingsCopyCertificates((SecTrustSettingsDomain)k, &set[k])) set[k] = NULL;
+    CFMutableArrayRef good = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+        SecCertificateRef c = (SecCertificateRef)CFArrayGetValueAtIndex(all, i);
+        int says[2] = { 0, 0 };
+        for (int k = 0; k < 2; k++) if (set[k] && CFArrayContainsValue(set[k], CFRangeMake(0, CFArrayGetCount(set[k])), c)) says[k] = setting(c, (SecTrustSettingsDomain)k);
+        if (says[0] >= 0 && says[1] >= 0 && (from == 0 || says[0] + says[1] > 0)) CFArrayAppendValue(good, c);
+    }
+    for (int k = 0; k < 2; k++) if (set[k]) CFRelease(set[k]);
+    CFRelease(all);
+    *out = good;
+    return 0;
+}
 
 // Certificates one after the other in memory: 8 bytes with the size, then the DER, up to the next multiple of 8.
 static CFMutableArrayRef certificates(const uint8_t *at, uint64_t count) {
@@ -48,10 +89,9 @@ static CFMutableArrayRef certificates(const uint8_t *at, uint64_t count) {
     }
     return list;
 }
-static void complete(SecTrustRef *trust, CFMutableArrayRef list, SecPolicyRef policy);
 static void join(verdict *v, int trusted);
 // Judges the first of the certificates with the help of the others. `how`: 1 for a TLS server, 2 for a signer of code,
-// 0 for any use; 16 if it may ask the network; 32 if only the given roots count; from bit 32 on the time in seconds since 1970, or 0 for now.
+// 0 for any use; 16 if it may ask the network; 32 if only the given roots count; 64 if it may not fetch issuers; from bit 32 on the time in seconds since 1970, or 0 for now.
 // For host/signer.c: puts the certificates that a chain leaves out into it, from where they say they are.
 void mast_complete(SecTrustRef *trust, CFMutableArrayRef list, SecPolicyRef policy) { complete(trust, list, policy); }
 // Microsoft's own roots, for host/signer.c.
@@ -85,7 +125,7 @@ static verdict *judge(const uint8_t *at, uint64_t count, const char *host, uint6
     verdict *v = calloc(1, sizeof *v);
     OSStatus r = SecTrustCreateWithCertificates(list, policy, &v->trust);
     if (r) { CFRelease(list); CFRelease(policy); free(v); return NULL; }
-    if (how & 16) complete(&v->trust, list, policy);
+    if ((how & 80) == 16) complete(&v->trust, list, policy);
     CFRelease(list);
     CFRelease(policy);
     int oldest = 0;
@@ -127,26 +167,26 @@ static uint64_t certificate(const verdict *v, uint64_t i, void *to, uint64_t roo
     return size;
 }
 
+// Whether something else is wrong with a chain than its dates and what was revoked. The Mac's error names one thing alone, and a
+// program that lets an old certificate pass must hear that nobody trusts its root either.
+static uint64_t untrusted(SecTrustRef trust) {
+    CFDictionaryRef result = SecTrustCopyResult(trust);
+    CFTypeRef all = result ? CFDictionaryGetValue(result, CFSTR("TrustResultDetails")) : NULL;
+    uint64_t r = !all || CFGetTypeID(all) != CFArrayGetTypeID();
+    for (CFIndex i = 0; !r && i < CFArrayGetCount(all); i++) {
+        CFDictionaryRef one = CFArrayGetValueAtIndex(all, i);
+        CFIndex n = CFGetTypeID(one) == CFDictionaryGetTypeID() ? CFDictionaryGetCount(one) : 0;
+        static const CFStringRef known[] = { CFSTR("StatusCodes"), CFSTR("TemporalValidity"), CFSTR("Revocation"), CFSTR("RevocationResponseRequired") };
+        for (size_t k = 0; k < sizeof known / sizeof *known && n; k++) n -= CFDictionaryContainsKey(one, known[k]);
+        r = n != 0;
+    }
+    if (result) CFRelease(result);
+    return r;
+}
+
 // Revocation. The Mac asks with OCSP and has a list of its own, but many authorities have only the lists of RFC 5280
 // now, whose places the certificates name. Those are fetched here by plain HTTP, as they are signed themselves.
 
-typedef struct { uint32_t tag; const uint8_t *at, *end, *start; } der;   // `end` is also where the next one begins
-static int next(const uint8_t *p, const uint8_t *end, der *d) {
-    if (end - p < 2) return 0;
-    d->start = p;
-    d->tag = *p++;
-    size_t n = *p++;
-    if (n & 0x80) {
-        int k = n & 0x7F;
-        if (k == 0 || k > 4 || end - p < k) return 0;
-        for (n = 0; k; k--) n = n << 8 | *p++;
-    }
-    if ((size_t)(end - p) < n) return 0;
-    d->at = p;
-    d->end = p + n;
-    return 1;
-}
-static int is(der d, const char *oid, size_t n);
 // Microsoft Root Authority of 1997 has no basic constraints, and no identifier of its key, so that the Mac makes no chain with it.
 // Whether a certificate is signed by it, sha1WithRSAEncryption or by its older number 1.3.14.3.2.29, is looked at here. If it is the one to trust, what it signed stands
 // for it with the Mac, which judges all below.
@@ -220,28 +260,6 @@ static void join(verdict *v, int trusted) {
     if (root) CFRelease(root);
     if (chain) CFRelease(chain);
 }
-static int is(der d, const char *oid, size_t n) { return d.tag == 6 && (size_t)(d.end - d.at) == n && !memcmp(d.at, oid, n); }
-// The parts of a certificate that this needs: its number, and its extensions.
-static int parts(const uint8_t *p, const uint8_t *end, der *number, der *extensions) {
-    der d, e;
-    if (!next(p, end, &d) || !next(d.at, d.end, &d) || !next(d.at, d.end, number)) return 0;
-    if (number->tag == 0xA0 && !next(number->end, d.end, number)) return 0;
-    extensions->tag = 0;
-    for (p = number->end; next(p, d.end, &e); p = e.end) if (e.tag == 0xA3) return next(e.at, e.end, extensions);
-    return 1;
-}
-// The value of an extension of a list of them.
-static int extension(der list, const char *oid, size_t n, der *value) {
-    der e, name;
-    if (!list.tag) return 0;
-    for (const uint8_t *p = list.at; next(p, list.end, &e); p = e.end) {
-        if (!next(e.at, e.end, &name) || !is(name, oid, n)) continue;
-        if (!next(name.end, e.end, value)) return 0;
-        if (value->tag == 1 && !next(value->end, e.end, value)) return 0;
-        return next(value->at, value->end, value);
-    }
-    return 0;
-}
 // The first http address of the list's places: DistributionPoint, its name, fullName, a URI.
 static int place(der points, char *to, size_t room) {
     der point, name, full, uri;
@@ -253,64 +271,6 @@ static int place(der points, char *to, size_t room) {
         }
     }
     return 0;
-}
-static int64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
-static int ready(int fd, short what, int64_t until) {
-    struct pollfd p = { fd, what, 0 };
-    int64_t left = until - now();
-    int r;
-    while ((r = left > 0 ? poll(&p, 1, (int)left) : 0) < 0 && errno == EINTR) left = until - now();
-    return r > 0;
-}
-// The body that an address gives, at most 32 MB within 10 seconds, or NULL. No other address is followed.
-static uint8_t *fetch(const char *address, size_t *size) {
-    char host[256], ask[2048];
-    const char *path = strchr(address + 7, '/'), *port = "80";
-    size_t n = path ? (size_t)(path - address - 7) : strlen(address + 7);
-    if (!n || n >= sizeof host) return NULL;
-    memcpy(host, address + 7, n);
-    host[n] = 0;
-    int m = snprintf(ask, sizeof ask, "GET %s HTTP/1.0\r\nHost: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n", path ? path : "/", host);
-    if (m <= 0 || m >= (int)sizeof ask) return NULL;
-    char *colon = strchr(host, ':');
-    if (colon) { *colon = 0; port = colon + 1; }
-    struct addrinfo want = { .ai_socktype = SOCK_STREAM, .ai_flags = AI_ADDRCONFIG }, *list;
-    if (getaddrinfo(host, port, &want, &list)) return NULL;
-    int64_t until = now() + 10000;
-    int fd = -1;
-    for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next) {
-        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-        if (fd < 0) continue;
-        int yes = 1, bad = 0;
-        socklen_t k = sizeof bad;
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes);
-        fcntl(fd, F_SETFL, O_NONBLOCK);
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
-        if (connect(fd, a->ai_addr, a->ai_addrlen) && (errno != EINPROGRESS || !ready(fd, POLLOUT, a->ai_next ? now() + 3000 : until)
-            || getsockopt(fd, SOL_SOCKET, SO_ERROR, &bad, &k) || bad)) { close(fd); fd = -1; }
-    }
-    freeaddrinfo(list);
-    if (fd < 0) return NULL;
-    uint8_t *b = NULL;
-    size_t have = 0, room = 0;
-    int good = ready(fd, POLLOUT, until) && write(fd, ask, (size_t)m) == m;
-    while (good) {
-        if (have == room) {
-            uint8_t *more = room >= 32u << 20 ? NULL : realloc(b, room = room ? 2 * room : 65536);
-            if (!more) { good = 0; break; }
-            b = more;
-        }
-        ssize_t r = read(fd, b + have, room - have);
-        if (r == 0) break;
-        if (r > 0) have += (size_t)r;
-        else if (errno != EINTR && (errno != EAGAIN || !ready(fd, POLLIN, until))) good = 0;
-    }
-    close(fd);
-    uint8_t *body = good && have > 16 && !memcmp(b, "HTTP/1.", 7) && !memcmp(b + 8, " 200", 4) ? memmem(b, have, "\r\n\r\n", 4) : NULL;
-    if (!body) { free(b); return NULL; }
-    *size = have - (size_t)(body + 4 - b);
-    memmove(b, body + 4, *size);
-    return b;
 }
 static SecKeyAlgorithm message(der oid) {
     static const struct { const char *oid; size_t n; const SecKeyAlgorithm *how; } known[] = {
@@ -372,20 +332,6 @@ static uint64_t listed(const uint8_t *p, size_t size, const char *address, SecKe
         if (next(e.at, e.end, &d) && (size_t)(d.end - d.at) == n && !memcmp(d.at, number.at, n)) return 1;
     return 0;
 }
-// What was fetched, lists and certificates.
-static struct { char *address; uint8_t *body; size_t size; } kept[16];
-static unsigned turn;
-static pthread_mutex_t lists = PTHREAD_MUTEX_INITIALIZER;
-static void keep(const char *address, uint8_t *body, size_t size) {
-    pthread_mutex_lock(&lists);
-    unsigned i = turn++ % 16;
-    free(kept[i].address);
-    free(kept[i].body);
-    kept[i].address = strdup(address);
-    kept[i].body = body;
-    kept[i].size = size;
-    pthread_mutex_unlock(&lists);
-}
 // Whether a certificate was revoked by its issuer: 0 no, 1 yes, 2 that can't be found out.
 static uint64_t revoked(SecCertificateRef c, SecCertificateRef by) {
     char address[1024];
@@ -411,59 +357,6 @@ static uint64_t revoked(SecCertificateRef c, SecCertificateRef by) {
     if (issuer) CFRelease(issuer);
     CFRelease(d);
     return r;
-}
-// The certificate of the one that issued another, from the place that authorityInfoAccess names, or NULL.
-static SecCertificateRef issuer_of(SecCertificateRef c) {
-    char address[1024];
-    der number, extensions, places, one, name, uri;
-    CFDataRef d = SecCertificateCopyData(c), found = NULL;
-    const uint8_t *p = CFDataGetBytePtr(d);
-    *address = 0;
-    if (parts(p, p + CFDataGetLength(d), &number, &extensions) && extension(extensions, "\x2B\x06\x01\x05\x05\x07\x01\x01", 8, &places))
-        for (p = places.at; !*address && next(p, places.end, &one); p = one.end) {
-            if (!next(one.at, one.end, &name) || !is(name, "\x2B\x06\x01\x05\x05\x07\x30\x02", 8) || !next(name.end, one.end, &uri)) continue;
-            size_t n = (size_t)(uri.end - uri.at);
-            if (uri.tag == 0x86 && n > 7 && n < sizeof address && !memcmp(uri.at, "http://", 7)) { memcpy(address, uri.at, n); address[n] = 0; }
-        }
-    CFRelease(d);
-    if (!*address) return NULL;
-    pthread_mutex_lock(&lists);
-    for (int i = 0; i < 16 && !found; i++) if (kept[i].address && !strcmp(kept[i].address, address)) found = CFDataCreate(NULL, kept[i].body, (CFIndex)kept[i].size);
-    pthread_mutex_unlock(&lists);
-    if (!found) {
-        size_t size;
-        uint8_t *body = fetch(address, &size);
-        if (!body) return NULL;
-        found = CFDataCreate(NULL, body, (CFIndex)size);
-        keep(address, body, size);
-    }
-    SecCertificateRef r = SecCertificateCreateWithData(NULL, found);
-    CFRelease(found);
-    return r;
-}
-// Fetches the issuers that a chain lacks at its end, which the Mac doesn't, and gives it a new trust with them. What they
-// are worth is judged as if they had come along.
-static void complete(SecTrustRef *trust, CFMutableArrayRef list, SecPolicyRef policy) {
-    for (int i = 0; i < 4; i++) {
-        CFErrorRef why = NULL;
-        bool good = SecTrustEvaluateWithError(*trust, &why);
-        if (why) CFRelease(why);
-        CFArrayRef chain = good ? NULL : SecTrustCopyCertificateChain(*trust);
-        if (!chain) return;
-        SecCertificateRef last = (SecCertificateRef)CFArrayGetValueAtIndex(chain, CFArrayGetCount(chain) - 1), above = NULL;
-        CFDataRef by = SecCertificateCopyNormalizedIssuerSequence(last), of = SecCertificateCopyNormalizedSubjectSequence(last);
-        if (by && of && !CFEqual(by, of)) above = issuer_of(last);
-        if (by) CFRelease(by);
-        if (of) CFRelease(of);
-        CFRelease(chain);
-        if (!above) return;
-        CFArrayAppendValue(list, above);
-        CFRelease(above);
-        SecTrustRef t = NULL;
-        if (SecTrustCreateWithCertificates(list, policy, &t)) return;
-        CFRelease(*trust);
-        *trust = t;
-    }
 }
 // Asks for the certificate `i` of a chain: the authority's list first, then the Mac. 3 if no one is above it.
 static uint64_t asked(SecTrustRef trust, uint64_t i) {
@@ -648,6 +541,51 @@ static uint64_t gcm(const gcm_call *c) {
 
 typedef struct { uint64_t password, password_size, salt, salt_size, hash, rounds, to, size; } derive_call;
 
+/// A digest whose data comes in pieces. The state is the caller's, of 384 bytes, which has room for each kind of the Mac's, and a
+/// copy of it goes on by itself. The kinds are the runtime's: MD5, SHA1, SHA256, SHA384 and SHA512 from 1.
+_Static_assert(sizeof(CCHmacContext) <= 384 && sizeof(CC_SHA512_CTX) <= 384, "HASH_STATE in secure.rt");
+static void hash_begin(uint64_t kind, uint64_t keyed, void *state, const void *key, size_t size) {
+    static const CCHmacAlgorithm keys[] = { 0, kCCHmacAlgMD5, kCCHmacAlgSHA1, kCCHmacAlgSHA256, kCCHmacAlgSHA384, kCCHmacAlgSHA512 };
+    if (kind < 1 || kind > 5) return;
+    if (keyed) { CCHmacInit(state, keys[kind], key ? key : "", size); return; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    switch (kind) {
+    case 1: CC_MD5_Init(state); break;
+    case 2: CC_SHA1_Init(state); break;
+    case 3: CC_SHA256_Init(state); break;
+    case 4: CC_SHA384_Init(state); break;
+    case 5: CC_SHA512_Init(state); break;
+    }
+}
+static void hash_more(uint64_t kind, uint64_t keyed, void *state, const void *data, uint64_t size) {
+    if (keyed) { CCHmacUpdate(state, data, size); return; }
+    while (size) {
+        CC_LONG n = size > 1u << 30 ? 1u << 30 : (CC_LONG)size;
+        switch (kind) {
+        case 1: CC_MD5_Update(state, data, n); break;
+        case 2: CC_SHA1_Update(state, data, n); break;
+        case 3: CC_SHA256_Update(state, data, n); break;
+        case 4: CC_SHA384_Update(state, data, n); break;
+        case 5: CC_SHA512_Update(state, data, n); break;
+        }
+        data = (const char *)data + n;
+        size -= n;
+    }
+}
+static void hash_end(uint64_t kind, uint64_t keyed, void *state, void *to) {
+    if (kind < 1 || kind > 5) return;
+    if (keyed) { CCHmacFinal(state, to); return; }
+    switch (kind) {
+    case 1: CC_MD5_Final(to, state); break;
+    case 2: CC_SHA1_Final(to, state); break;
+    case 3: CC_SHA256_Final(to, state); break;
+    case 4: CC_SHA384_Final(to, state); break;
+    case 5: CC_SHA512_Final(to, state); break;
+    }
+#pragma clang diagnostic pop
+}
+
 uint64_t mast_secure(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     if (what < 13) return mast_tls(what, a, b, c, d, e, f);
     verdict *v = P(a);
@@ -658,6 +596,7 @@ uint64_t mast_secure(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t
     case 22: return certificate(v, b, P(c), d);
     case 23: CFRelease(v->trust); if (v->old) CFRelease(v->old); free(v); return 0;
     case 24: return asked(v->trust, b);
+    case 25: return untrusted(v->trust);
     // A key from its bytes: 0 RSA, 2 a curve, and 1 for a private one; and the number of its bits.
     case 30: {
         CFDictionaryRef facts = key_facts(a, d);
@@ -717,6 +656,9 @@ uint64_t mast_secure(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t
         CFRelease(held);
         return N(k);
     }
+    case 52: hash_begin(a, b, P(c), P(d), e); return 0;
+    case 53: hash_more(a, b, P(c), P(d), e); return 0;
+    case 54: hash_end(a, b, P(c), P(d)); return 0;
     // A file with a secret is for its owner alone: whether it is now.
     case 60: return fchmod((int)a, 0600) == 0;
     case 50: return gcm(P(a));

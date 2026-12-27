@@ -635,6 +635,19 @@ static void certificates() {
     SAYS(secure("other", CA | CN), "hello, world");
     SAYS(secure("expired", CA), "error 12175 " + std::to_string(WINHTTP_CALLBACK_STATUS_FLAG_CERT_DATE_INVALID));
     SAYS(secure("expired", CA | DATE), "hello, world");
+    // Who lets the name or the date pass still wants an authority that is known, also if the server sends its own certificate alone.
+    SAYS(secure("other", CN), "error 12175 " + std::to_string(WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA));
+    SAYS(secure("expired", DATE), "error 12175 " + std::to_string(WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA));
+    // An issuer that the server doesn't send is fetched from where its certificate says, once, and not if the program doesn't mind.
+    SAYS(secure("lone", CA), "hello, world");
+    SAYS(get("/counted?middle"), "200 0");
+    SAYS(secure("lone", 0), "error 12175 " + std::to_string(WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA));
+    SAYS(secure("lone", 0), "error 12175 " + std::to_string(WINHTTP_CALLBACK_STATUS_FLAG_INVALID_CA));
+    SAYS(get("/counted?middle"), "200 1");
+    // Nobody trusts it, so it isn't kept.
+    HCERTSTORE store = CertOpenSystemStoreW(0, L"CA");
+    CHECK(store && !CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, L"Mast Test Middle", nullptr));
+    CertCloseStore(store, 0);
     // Between https and http the policy decides.
     for (DWORD policy : { (DWORD)WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, (DWORD)WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS }) {
         Request r("good", L"GET", "/to?302," + url("http", "/plain"));

@@ -3,7 +3,9 @@
 //
 // tests/narrow/crt.c: the C runtime as 32-bit and 64-bit programs see it: tables of pointers, structures, whole numbers of 64
 // bits, times, real results and streams. tests/narrow/crt.sh builds it for each runtime, and it always prints crt.txt.
+#include <conio.h>
 #include <ctype.h>
+#include <direct.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <float.h>
@@ -183,6 +185,16 @@ static void printing(void) {
     CHECK(i == 12 && h == -3 && q == 9876543210ll && f == 1.5f && g == 2.25 && x == 255 && strcmp(b, "word") == 0 && strcmp(c, "abc") == 0 && n == 39);
     void *p = 0;
     CHECK(sscanf("0000BEEF", "%p", &p) == 1 && p == (void *)0xBEEF);
+#ifdef _UCRT
+    // swprintf of the C standard ends the text where the room ends.
+    wchar_t few[8] = L"xxxxxxx";
+    CHECK(swprintf(few, 4, L"%d", 123456) < 0 && !wcscmp(few, L"123") && few[4] == 'x');
+#endif
+    // To the console, if there is one.
+    int went = _cprintf("%s", "");
+    CHECK(went == 0 || went == -1);
+    int (__cdecl *volatile from_keys)(const char *, ...) = _cscanf;
+    CHECK(from_keys != 0);
     done("printing");
 }
 
@@ -387,6 +399,21 @@ static void macros(void) {
     done("macros");
 }
 
+static volatile LONG signalled;
+static void on_interrupt(int n) { InterlockedExchange(&signalled, n); }
+static int waited(int n) { for (int i = 0; i < 500 && signalled != n; i++) Sleep(10); return signalled == n; }
+static void interrupts(void) {
+    // Control-C calls signal's function in another thread, once, and the program goes on.
+    CHECK(signal(SIGINT, on_interrupt) == SIG_DFL && GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) && waited(SIGINT));
+    CHECK(signal(SIGINT, SIG_IGN) == SIG_DFL && signal(SIGBREAK, on_interrupt) == SIG_DFL);
+    signalled = 0;
+    CHECK(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0));
+    Sleep(100);
+    CHECK(signalled == 0 && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0) && waited(SIGBREAK));
+    signal(SIGINT, SIG_DFL);
+    done("interrupts");
+}
+
 static void times(void) {
     time_t now = time(0), other;
     CHECK(now > 1700000000 && time(&other) - now < 5 && other >= now);
@@ -395,6 +422,13 @@ static void times(void) {
     CHECK(t->tm_year == 101 && t->tm_mon == 8 && t->tm_mday == 9 && t->tm_hour == 1 && t->tm_min == 46 && t->tm_sec == 40 && t->tm_wday == 0 && t->tm_yday == 251);
     char b[80];
     CHECK(strftime(b, 80, "%Y-%m-%d %H:%M:%S %a %b", t) == 27 && !strcmp(b, "2001-09-09 01:46:40 Sun Sep"));
+    // A struct tm with a time alone, whose day is 0.
+    struct tm alone = {.tm_hour = 1, .tm_min = 2};
+    CHECK(strftime(b, 80, "%H:%M:%S", &alone) == 8 && !strcmp(b, "01:02:00"));
+    // The long forms of the date.
+    CHECK(strftime(b, 80, "%#x", t) == 26 && !strcmp(b, "Sunday, September 09, 2001"));
+    CHECK(strftime(b, 80, "%#c", t) == 36 && !strcmp(b, "Sunday, September 09, 2001, 01:46:40"));
+    CHECK(strftime(b, 80, "%x", t) == 8 && !strcmp(b, "09/09/01"));
     wchar_t w[80];
     CHECK(wcsftime(w, 80, L"%j", t) == 3 && !wcscmp(w, L"252"));
     CHECK(!strcmp(asctime(t), "Sun Sep 09 01:46:40 2001\n") || !strcmp(asctime(t), "Sun Sep  9 01:46:40 2001\n"));
@@ -414,6 +448,29 @@ static void times(void) {
     _tzset();
     CHECK(_timezone > -50000 && _timezone < 50000 && _tzname[0][0] && _tzname[1][0]);
     CHECK(clock() >= 0);
+    // TZ says the zone from the next _tzset on: UTC, one of the page's with summer time in the United States' weeks, and none again.
+    long was = _timezone;
+    struct tm fields = {.tm_year = 126, .tm_mon = 6, .tm_mday = 1, .tm_hour = 12};
+    _putenv("TZ=UTC"); _tzset();
+    CHECK(mktime(&fields) == 1782907200 && fields.tm_isdst == 0 && _timezone == 0 && _daylight == 0 && !strcmp(_tzname[0], "UTC"));
+    CHECK(strftime(b, 80, "%Z", &fields) == 3 && !strcmp(b, "UTC"));
+    _putenv("TZ=PST8PDT"); _tzset();
+    CHECK(_timezone == 28800 && _daylight == 1 && !strcmp(_tzname[0], "PST") && !strcmp(_tzname[1], "PDT"));
+    // Two o'clock of 8 March and of 1 November 2026, and the second before.
+    static const struct { long long at; int hour, summer; } turns[] = {{1772963999, 1, 0}, {1772964000, 3, 1}, {1782907200, 5, 1}, {1793523599, 1, 1}, {1793523600, 1, 0}};
+    for (int i = 0; i < 5; i++) {
+        __time64_t turn = turns[i].at;
+        t = _localtime64(&turn);
+        CHECK(t->tm_hour == turns[i].hour && t->tm_isdst == turns[i].summer);
+        struct tm again = *t;
+        CHECK(_mktime64(&again) == turn);
+    }
+    _putenv("TZ=GST-1GDT"); _tzset();
+    CHECK(_timezone == -3600 && _daylight == 1);
+    _putenv("TZ=Europe/Berlin"); _tzset();
+    CHECK(_timezone == was);
+    _putenv("TZ="); _tzset();
+    CHECK(_timezone == was);
     done("times");
 }
 
@@ -462,6 +519,7 @@ static void real(void) {
 static unsigned __stdcall thread(void *p) { errno = 5; *(int *)p += 1; Sleep(1); _endthreadex(errno == 5 ? 123 : 1); return 0; }
 static HANDLE event;
 static void __cdecl simple(void *p) { *(int *)p += 1; SetEvent(event); }
+static unsigned __stdcall random(void *to) { ((int *)to)[0] = rand(); srand(7); ((int *)to)[1] = rand(); return 0; }
 static void threads(void) {
     int n = 0;
     unsigned id = 0;
@@ -473,8 +531,112 @@ static void threads(void) {
     CloseHandle(h);
     event = CreateEventW(0, 0, 0, 0);
     CHECK(_beginthread(simple, 0, &n) != (uintptr_t)-1 && WaitForSingleObject(event, 10000) == 0 && n == 2);
+    // Each thread has a row of rand's of its own.
+    int first[2] = {0}, a[2];
+    srand(5); a[0] = rand(); a[1] = rand();
+    srand(5); CHECK(rand() == a[0]);
+    h = (HANDLE)_beginthreadex(0, 0, random, first, 0, 0);
+    CHECK(h && WaitForSingleObject(h, 10000) == 0 && first[0] == 41 && first[1] == 61 && rand() == a[1]);
+    CloseHandle(h);
     CHECK(_getpid() == (int)GetCurrentProcessId());
     done("threads");
+}
+
+// What a thread does between _lock_file and _unlock_file, or _lock and _unlock, no other gets into.
+static FILE *together;
+static void (__cdecl *lock_file)(FILE *), (__cdecl *unlock_file)(FILE *), (__cdecl *lock)(int), (__cdecl *unlock)(int);
+static volatile LONG inside, wrong_inside;
+static unsigned __stdcall locks_file(void *unused) {
+    for (int i = 0; i < 300; i++) {
+        lock_file(together); lock_file(together);
+        fputs("[", together); if (i % 50 == 0) Sleep(1); fputs("x", together);
+        unlock_file(together);
+        fputs("]\n", together);
+        unlock_file(together);
+        if (lock) { lock(20); if (++inside != 1) wrong_inside++; if (i % 100 == 0) Sleep(1); inside--; unlock(20); }
+    }
+    return 0;
+}
+static void locks(void) {
+    HMODULE m = GetModuleHandleA(strcmp(RUNTIME, "ucrt.dll") ? RUNTIME : "ucrtbase.dll");
+    lock_file = (void *)GetProcAddress(m, "_lock_file"), unlock_file = (void *)GetProcAddress(m, "_unlock_file");
+    lock = (void *)GetProcAddress(m, "_lock"), unlock = (void *)GetProcAddress(m, "_unlock");
+    CHECK(lock_file && unlock_file && (together = fopen("locks.txt", "w")));
+    HANDLE t[4];
+    for (int i = 0; i < 4; i++) t[i] = (HANDLE)_beginthreadex(0, 0, locks_file, 0, 0, 0);
+    CHECK(WaitForMultipleObjects(4, t, TRUE, 60000) == 0);
+    for (int i = 0; i < 4; i++) CloseHandle(t[i]);
+    // One that is closed while it is locked, by the thread that has it.
+    lock_file(together); fclose(together);
+    char line[16];
+    int lines = 0, broken = 0;
+    CHECK((together = fopen("locks.txt", "r")) != 0);
+    while (fgets(line, sizeof line, together)) { lines++; broken += strcmp(line, "[x]\n") != 0; }
+    fclose(together); remove("locks.txt");
+    CHECK(lines == 1200 && !broken && !wrong_inside);
+    done("locks");
+}
+
+// A program that puts an allocator of its own into the runtime's malloc and free, as mimalloc does, gets from it all that it will free.
+static char pool[1 << 16];
+static size_t used;
+static int strangers;
+static void *own_malloc(size_t n) { void *p = pool + used; used += (n + 31) & ~(size_t)15; return p; }
+static void own_free(void *p) { if (p && ((char *)p < pool || (char *)p >= pool + sizeof pool)) strangers++; }
+static BYTE code[2][16];
+static void patch(HMODULE m, const char *name, void *to, int i) {
+    BYTE *p = (BYTE *)(void *)GetProcAddress(m, name), jump[16] = {0xFF, 0x25};        // jmp [the address behind it]
+    DWORD old;
+#ifdef _WIN64
+    int behind = 0;
+#else
+    int behind = (int)(p + 6);
+#endif
+    memcpy(jump + 2, &behind, 4);
+    memcpy(jump + 6, &to, sizeof to);
+    VirtualProtect(p, 16, PAGE_EXECUTE_READWRITE, &old);
+    if (to) { memcpy(code[i], p, 16); memcpy(p, jump, 16); } else memcpy(p, code[i], 16);
+    VirtualProtect(p, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 16);
+}
+static int own(const void *p) { return (const char *)p >= pool && (const char *)p < pool + sizeof pool; }
+typedef int (__cdecl *Exit)(void);
+typedef Exit (__cdecl *AddExit)(Exit, Exit **, Exit **);
+static void allocator(void) {
+    HMODULE m = GetModuleHandleA(strcmp(RUNTIME, "ucrt.dll") ? RUNTIME : "ucrtbase.dll");
+    patch(m, "malloc", own_malloc, 0);
+    patch(m, "free", own_free, 1);
+    void *p = malloc(10);
+    CHECK(own(p));
+    char *a = _strdup("hello"), *b = _fullpath(0, "x.txt", 0), *c = _getcwd(0, 0), *d = _getdcwd(0, 0, 10), *e = _tempnam("C:\\", "x");
+    CHECK(own(a) && !strcmp(a, "hello") && own(b) && strstr(b, "\\x.txt") && own(c) && own(d) && !strcmp(c, d) && own(e));
+    wchar_t *f = _wcsdup(L"wide"), *g = _wfullpath(0, L"x.txt", 0), *h = _wgetcwd(0, 0), *i = _wgetdcwd(0, 0, 10);
+    CHECK(own(f) && !wcscmp(f, L"wide") && own(g) && wcsstr(g, L"\\x.txt") && own(h) && own(i) && !wcscmp(h, i));
+#ifdef SECURE
+    char *v = 0;
+    wchar_t *w = 0;
+    size_t n = 0;
+    CHECK(_dupenv_s(&v, &n, "PATH") == 0 && own(v) && strlen(v) + 1 == n);
+    CHECK(_wdupenv_s(&w, &n, L"PATH") == 0 && own(w) && wcslen(w) + 1 == n);
+#endif
+    const char *texts[] = {"_Getdays", "_Getmonths", "_Gettnames"};
+    for (int k = 0; k < 3; k++) { void *(__cdecl *get)(void) = (void *)GetProcAddress(m, texts[k]); CHECK(!get || own(get())); }
+    // A DLL's own table of functions for its end, which it made with malloc.
+    AddExit add = (void *)GetProcAddress(m, "__dllonexit");
+    if (add) {
+        Exit *begin = 0, *end = 0;
+        CHECK(add((Exit)1, &begin, &end) == (Exit)1 && own(begin) && end == begin + 1);
+        begin = end = malloc(32 * sizeof *begin);
+        for (size_t k = 1; k <= 40; k++) add((Exit)k, &begin, &end);
+        CHECK(own(begin) && end == begin + 40 && begin[0] == (Exit)1 && begin[39] == (Exit)40);
+    }
+    CHECK(strangers == 0);
+    patch(m, "malloc", 0, 0);
+    patch(m, "free", 0, 1);
+    a = _strdup("again");
+    CHECK(!own(a) && !strcmp(a, "again"));
+    free(a);
+    done("allocator");
 }
 
 int main(int argc, char **argv) {
@@ -492,10 +654,13 @@ int main(int argc, char **argv) {
     places();
     real();
     threads();
+    locks();
     // The same program again, by the runtime's functions with a list of arguments.
     CHECK(_spawnl(_P_WAIT, argv[0], "crt", "42", (char *)0) == 42);
     const char *again[] = {"crt", "43", 0};
     CHECK(_spawnv(_P_WAIT, argv[0], again) == 43);
     done("processes");
+    allocator();
+    interrupts();
     return 7;
 }
