@@ -45,7 +45,8 @@ Many games need something of Microsoft's or others that Windows doesn't have by 
 - **It worked if the DLL is there**, whatever the installer said. One that failed isn't run again by itself.
 - **A game of Steam's, Epic's or another launcher's** is left to the launcher, which installs these itself.
 
-**If a program can't start because a DLL is missing, an alert names it**, says what brings it, and offers the installer if there is one. In Terminal, `mast run`
+**If a program can't start because a DLL is missing, an alert names it**, says what brings it, and offers the installer if there is one. If the folder has none for a Visual C++, a button downloads the right file from Microsoft: open it with Mast,
+and start the game again. In Terminal, `mast run`
 says the same and asks nothing.
 
 ## Games of launchers

@@ -287,10 +287,18 @@ static NSString *joined(NSArray<NSString *> *words) {
     }
     const char *given = getenv("MAST_ADDON_ANSWER");
     NSString *title = [path lastPathComponent];
+    // What it needs too, and has no installer for: better said now than after the others ran.
+    NSMutableArray *without = [NSMutableArray array];
+    mast_lack **all = NULL;
+    size_t more = 0;
+    if (mast.lacks([path fileSystemRepresentation], container, 0, &all, &more) == MAST_OK)
+        for (size_t i = 0; i < more; i++) if (all[i]->needed && all[i]->package && !all[i]->installer) { note("without", all[i]->dll, 0); [without addObject:[NSString stringWithUTF8String:all[i]->package]]; }
+    mast.lacks_free(all, more);
+    NSString *also = without.count ? [NSString stringWithFormat:@"\n\nIt needs %@ too, and the folder has no installer for that. Mast helps you get it if the game doesn't start.", joined(without)] : @"";
     NSInteger answer = quiet() ? (given && !strcmp(given, "install") ? 0 : given && !strcmp(given, "cancel") ? 2 : 1) : 0;
     if (!quiet() && names.count) answer = [self ask:[NSString stringWithFormat:@"“%@” %@ %@", title, needed ? @"needs" : @"may need", joined(names)]
-        text:[NSString stringWithFormat:@"%@ in the game's folder, signed by %@. Mast can install %@ now, for all your Windows programs. By installing you accept the licence of whoever made %@.", names.count > 1 ? @"The installers are" : @"The installer is",
-            names.count > 1 ? @"their makers" : @"its maker", names.count > 1 ? @"them" : @"it", names.count > 1 ? @"them" : @"it"] buttons:@[@"Install and Open", @"Open Anyway", @"Cancel"]];
+        text:[NSString stringWithFormat:@"%@ in the game's folder, signed by %@. Mast can install %@ now, for all your Windows programs. By installing you accept the licence of whoever made %@.%@", names.count > 1 ? @"The installers are" : @"The installer is",
+            names.count > 1 ? @"their makers" : @"its maker", names.count > 1 ? @"them" : @"it", names.count > 1 ? @"them" : @"it", also] buttons:@[@"Install and Open", @"Open Anyway", @"Cancel"]];
     if (answer == 1) [which removeAllIndexes];
     // Nobody can say who made these, so each is a question of its own, and none works for other programs.
     for (NSNumber *n in doubtful) {
@@ -315,6 +323,23 @@ static NSString *joined(NSArray<NSString *> *words) {
     }];
 }
 
+// Microsoft's own file for a package of Visual C++, by "Microsoft Visual C++ Redistributable latest supported downloads" on
+// learn.microsoft.com, or nil: that page has none for 2005.
+static NSString *download_of(const char *package) {
+    static const char *const files[][2] = {
+        {"Microsoft Visual C++ 2008 (x86)", "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe"},
+        {"Microsoft Visual C++ 2008 (x64)", "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x64.exe"},
+        {"Microsoft Visual C++ 2010 (x86)", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe"},
+        {"Microsoft Visual C++ 2010 (x64)", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe"},
+        {"Microsoft Visual C++ 2012 (x86)", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe"},
+        {"Microsoft Visual C++ 2012 (x64)", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe"},
+        {"Microsoft Visual C++ 2013 (x86)", "https://aka.ms/highdpimfc2013x86enu"}, {"Microsoft Visual C++ 2013 (x64)", "https://aka.ms/highdpimfc2013x64enu"},
+        {"Microsoft Visual C++ 2015-2022 (x86)", "https://aka.ms/vc14/vc_redist.x86.exe"}, {"Microsoft Visual C++ 2015-2022 (x64)", "https://aka.ms/vc14/vc_redist.x64.exe"},
+        {"Microsoft Visual C++ 2015-2022 (arm64)", "https://aka.ms/vc14/vc_redist.arm64.exe"}};
+    for (size_t i = 0; package && i < sizeof files / sizeof *files; i++) if (!strcmp(files[i][0], package)) return [NSString stringWithUTF8String:files[i][1]];
+    return nil;
+}
+
 // Says why a program didn't start, and what helps. `arguments` are those that it was started with, or nil if another program started it.
 - (void)explain:(NSString *)path arguments:(NSArray *)arguments container:(mast_container *)container {
     NSArray *words = [reasons[path] componentsSeparatedByString:@" "];
@@ -334,12 +359,15 @@ static NSString *joined(NSArray<NSString *> *words) {
     NSMutableString *text = [NSMutableString string];
     NSMutableIndexSet *which = [NSMutableIndexSet indexSet];
     BOOL launcher = [self isOfLauncher:path container:container], visual = NO;
+    // What Microsoft has a file of its own for, if that is one alone.
+    NSString *file_of = nil;
+    int wanted = 0;
     for (size_t i = 0; i < count; i++) {
         const mast_lack *l = list[i];
         if (!l->needed) continue;
         NSString *file = l->installer ? [[NSString stringWithUTF8String:l->installer] lastPathComponent] : nil;
         [text appendFormat:l->package ? @"%s is missing. It comes with %s.\n" : @"%s is missing. It isn't part of Windows, and may belong to the game: its files may not be complete.\n", l->dll, l->package];
-        if (l->package && strstr(l->package, "Visual C++")) visual = YES;
+        if (l->package && strstr(l->package, "Visual C++")) visual = YES, wanted++, file_of = download_of(l->package);
         if (!file || launcher || !container) continue;
         [which addIndex:i];
         if (l->state == MAST_INSTALL_ENDED) [text appendFormat:@"Its installer “%@” ran already and ended with code %d, but the DLL still isn't there.\n", file, l->exit_code];
@@ -349,9 +377,11 @@ static NSString *joined(NSArray<NSString *> *words) {
     if (!text.length) [text appendFormat:@"%@ is missing.\n", what.length ? what : @"A DLL that it needs"];
     if (launcher) [text appendString:@"\nA launcher installed this game, and usually this too: let it verify the game's files, then start the game again."];
     NSMutableArray *buttons = [NSMutableArray array];
-    if (which.count) [buttons addObject:arguments ? @"Install and Open" : @"Install"]; else if (visual) [buttons addObject:@"Microsoft's Downloads…"];
+    if (which.count) [buttons addObject:arguments ? @"Install and Open" : @"Install"]; else if (visual) [buttons addObject:wanted == 1 && file_of ? @"Download from Microsoft" : @"Microsoft's Downloads…"];
     [buttons addObject:@"Close"];
-    if (visual && !which.count && !launcher) [text appendString:@"\nMicrosoft gives it out for free. Open its installer once, and every Windows program has it."];
+    if (visual && !which.count && !launcher) [text appendString:wanted == 1 && file_of
+        ? @"\nThe game's folder has no installer for it, but Microsoft gives it out for free. Download it in your browser, open the file with Mast, and start this again. Every Windows program has it then."
+        : @"\nMicrosoft gives it out for free. Open its installer once, and every Windows program has it."];
     NSInteger r = [self ask:title text:[text stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] buttons:buttons];
     if (r == 0 && which.count) {
         running++;
@@ -372,7 +402,7 @@ static NSString *joined(NSArray<NSString *> *words) {
         }];
         return;
     }
-    if (r == 0 && visual) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"]];
+    if (r == 0 && visual) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:wanted == 1 && file_of ? file_of : @"https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"]];
     if (list) mast.lacks_free(list, count);
 }
 

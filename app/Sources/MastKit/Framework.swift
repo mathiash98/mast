@@ -71,6 +71,16 @@ public struct Framework: Sendable, Equatable {
         return words.count == 2 && words[0] == "mast" ? String(words[1]) : nil
     }
 
+    /// The container that a program gets when it is opened by itself. It asks the command, so it isn't for the main thread.
+    public func container(of program: URL) -> String? {
+        guard let result = try? Command.run(command.path, ["inspect", program.path]), result.code == 0 else { return nil }
+        for line in String(decoding: result.output, as: UTF8.self).split(separator: "\n") {
+            let words = line.split(whereSeparator: \.isWhitespace)
+            if words.count > 1, words[0] == "container" { return String(words[1]) }
+        }
+        return nil
+    }
+
     /// How a program is started with a choice. The variables are the command's own, which all that it starts gets; `--env` would
     /// give them to the Windows program, where the engines don't look.
     public func process(for program: URL, settings: Preferences, places: Places, container: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> Process {

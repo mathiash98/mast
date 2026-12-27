@@ -78,6 +78,10 @@ x86_64-w64-mingw32-windres "$out/oal.rc" "$out/oal.o" && part -mwindows -DINSTAL
 runs() { [ "$(cat "$redist/runs.txt" 2> /dev/null | wc -l | tr -d ' ')" = "$2" ] || fail "$1: the installer ran $(cat "$redist/runs.txt" 2> /dev/null | wc -l) times, not $2"; }
 heard() { grep -q "$2" "$MAST_APP_LOG" || fail "$1: no $2 in: $(cat "$MAST_APP_LOG")"; }
 opens "$own"; heard "a game without OpenAL" "^missing 0 OpenAL32.dll .*/game.exe$"; heard "a game without OpenAL" "^doubts 1 openal32.dll$"; runs "nobody said yes" 0
+# What it needs too and has no installer for is said with the first question.
+printf 'LIBRARY MSVCP90.dll\nEXPORTS\n_Nothing\n' > "$out/older.def"; x86_64-w64-mingw32-dlltool -d "$out/older.def" -l "$out/older.a"
+part -mwindows -DGAME -DOLDER tests/launching/addon.c "$out/openal.a" "$out/older.a" -o "${own%/*}/older.exe"
+opens "${own%/*}/older.exe"; heard "a game without Visual C++ 2008" "^doubts 1 openal32.dll$"; heard "a game without Visual C++ 2008" "^without 0 msvcp90.dll$"
 # Asked once for each version of the program.
 opens "$own"; ! grep -q "^doubts" "$MAST_APP_LOG" || fail "asked again: $(cat "$MAST_APP_LOG")"
 touch -t 202601010101 "$own"

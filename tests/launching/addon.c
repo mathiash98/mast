@@ -20,6 +20,11 @@ int WINAPI WinMain(HINSTANCE me, HINSTANCE x, LPSTR line, int show) {
     return 0;
 }
 #else
+#ifdef OLDER
+// Of Visual C++ 2008's library alone.
+__declspec(dllimport) void _Nothing(void);
+void *volatile used = (void *)_Nothing;
+#endif
 int WINAPI WinMain(HINSTANCE me, HINSTANCE x, LPSTR line, int show) { return alGetError(); }
 #endif
 #elif defined INSTALLER

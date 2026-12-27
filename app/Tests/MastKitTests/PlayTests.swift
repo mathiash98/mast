@@ -107,6 +107,19 @@ struct Hive {
         #expect(process.arguments == ["run", "--container", "launchers", steam.program.path, "-applaunch", "440"])
     }
 
+    @Test func asksForAProgramsContainer() throws {
+        let stand = try Stand(), command = try stand.file("mast.framework/Helpers/mast", """
+            #!/bin/sh
+            [ "$1 $2" = "inspect /a b/game.exe" ] || exit 1
+            printf 'file       /a b/game.exe\\ncontainer  0123abcd  a container of its own\\n'
+
+            """)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command.path)
+        let framework = try #require(Framework(stand.root.appending(path: "mast.framework")))
+        #expect(framework.container(of: URL(filePath: "/a b/game.exe")) == "0123abcd")
+        #expect(framework.container(of: URL(filePath: "/gone.exe")) == nil)
+    }
+
     @Test func startsOtherGamesWithTheirOptions() throws {
         let stand = try Stand()
         try stand.file("Game/small.exe", "MZ")

@@ -3193,8 +3193,10 @@ pub fn present_now_and_then<S: Sys>(s: &S) {
 
 /// Whether AppKit has changed any of this thread's top-level windows and the program hasn't heard of it.
 pub fn any_pending<S: Sys>(s: &S) -> bool {
-    if s.p(SCREEN) == 0 { return false; }
-    let mut t = peek(peek(s.p(SCREEN) + S_DESKTOP) + W_CHILD);
+    // GetSystemMetrics alone makes the screen, and the first window its desktop.
+    let desktop = if s.p(SCREEN) == 0 { 0 } else { peek(s.p(SCREEN) + S_DESKTOP) };
+    if desktop == 0 { return false; }
+    let mut t = peek(desktop + W_CHILD);
     while t != 0 { if peek(t + W_FLAGS) & F_PENDING != 0 && peek(t + W_THREAD) == s.thread() { return true; } t = peek(t + W_NEXT); }
     false
 }

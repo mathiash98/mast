@@ -128,7 +128,15 @@ extension Model {
     /// An installer that has to find what is in a container already.
     func install(into container: String, name: String) { runProgram(in: downloads, container: container, name: name) }
     /// The container of a game that a launcher in Mast has.
-    func container(of game: Game) -> String? { (game.isSteams ? .steam : game.store).flatMap(launcher)?.container }
+    /// The container that a game runs in: its launcher's, or its own if the person added it. Nil if nothing would start it.
+    func container(of game: Game) async -> String? {
+        if let id = (game.isSteams ? .steam : game.store).flatMap(launcher)?.container { return id }
+        guard !game.isSteams, let framework else { return nil }
+        let choice = choice(game), launchers = launchers
+        return (try? await Command.aside {
+            Start(game, choice: choice, launchers: launchers).flatMap { $0.container ?? framework.container(of: $0.program) }
+        }) ?? nil
+    }
 
     func steamHas(_ library: String) -> Bool { known.contains(library) }
     /// The game's library, if Mast's Steam is there and doesn't know it yet.

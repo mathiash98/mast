@@ -12,6 +12,7 @@ struct GamePage: View {
     let game: Game
     /// The programs in its folder, once they are looked for.
     @Held private var files: GameFiles?
+    @Held private var container: String?
 
     enum Group: String, CaseIterable {
         case graphics, mullion, screen, system, start, this, dlls, variables, caches
@@ -41,7 +42,7 @@ struct GamePage: View {
             Part(title: L("graphics.engine"), text: L("graphics.this.text")) { engines(choice) }
             VStack(spacing: 10) { ForEach(Group.allCases.filter { !Group.experts.contains($0) }, id: \.self) { box($0, choice) } }
             Part(title: L("group.experts")) {
-                if let container = model.container(of: game) {
+                if let container {
                     Table {
                         Row(title: L("inside.title"), text: L("inside.text")) {
                             Button(L("choose")) { model.install(into: container, name: game.name) }.buttonStyle(SkeletonButton()).disabled(model.framework == nil)
@@ -52,6 +53,7 @@ struct GamePage: View {
             }
         }
         .task { await model.countCaches(of: game) }
+        .task(id: choice) { container = await model.container(of: game) }
         .task {
             let folder = game.folder
             files = try? await Command.aside { GameFiles(in: folder) }

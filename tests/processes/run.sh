@@ -58,6 +58,9 @@ if [ $# = 0 ]; then
     # The processor's time that a process used, itself and another.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/spent.c -o "$out/spent-$c.exe"
     (cd "$out" && "$mast" run "spent-$c.exe") || failed=$((failed + 1))
+    # Messages before there is any window.
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/first.c -o "$out/first-$c.exe"
+    (cd "$out" && "$mast" run "first-$c.exe") || failed=$((failed + 1))
     # Databases, of which there are none.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/odbc.c -o "$out/odbc-$c.exe" -lodbc32
     (cd "$out" && "$mast" run "odbc-$c.exe") || failed=$((failed + 1))
