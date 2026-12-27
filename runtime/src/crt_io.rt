@@ -746,7 +746,7 @@ pub fn _fputchar<S: Sys>(s: &S, v: u64) -> Answer { putchar(s, v) }
 /// The option that the count of what doesn't fit is told.
 pub const COUNTED: u64 = 2;
 /// Mast's own option, for the functions of msvcrt.dll and of Visual C++ 2005 to 2013: numbers as those write them, see
-/// `format::OLD_NUMBERS`. Only 32-bit programs get them so for now.
+/// `format::OLD_NUMBERS`.
 pub const OLD: u64 = 0x100;
 /// The same for their wide functions, whose %s is wide.
 pub const OLD_WIDE: u64 = OLD | 4;
@@ -756,7 +756,7 @@ fn formatted<S: Sys>(s: &S, options: u64, f: u64, list: u64, unit: u64) -> Resul
     if f == 0 { invalid(s, EINVAL, 0)?; return Ok(None); }
     let w = if unit == 2 { s.wide(f)? } else { bytes_wide(s, f)? };
     let flags = if unit == 1 { format::NARROW_STRINGS } else if options & 4 != 0 { 0 } else { format::STANDARD };
-    let flags = if options & OLD == 0 || !s.narrow() { flags } else { flags | format::OLD_NUMBERS | if c(s, crt::OUTPUT_FORMAT) & 1 != 0 { format::SHORT_EXPONENTS } else { 0 } };
+    let flags = if options & OLD == 0 { flags } else { flags | format::OLD_NUMBERS | if c(s, crt::OUTPUT_FORMAT) & 1 != 0 { format::SHORT_EXPONENTS } else { 0 } };
     let r = format::print(s, w, list, flags, page(s))?;
     if r == None { invalid(s, EINVAL, 0)?; }
     Ok(r)

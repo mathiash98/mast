@@ -205,8 +205,7 @@ static void old(void) {
     CHECK(_sscanf_l("4 5000000000", "%d %I64d", 0, &j, &q) == 2 && j == 4 && q == 5000000000ll && _swscanf_s_l(L"ab 6", L"%s %d", 0, w, 60, &i) == 2 && i == 6);
     wchar_t t[] = L"p,q;r";
     CHECK(!wcscmp(wcstok(t, L",;"), L"p") && !wcscmp(wcstok(0, L",;"), L"q") && !wcscmp(wcstok(0, L",;"), L"r") && !wcstok(0, L",;"));
-#ifndef _WIN64
-    // Their numbers have exponents of three digits, and words of their own for what isn't one. Mast has that for 32-bit programs alone.
+    // Their numbers have exponents of three digits, and words of their own for what isn't one.
     volatile double none = 0.0;
     char *e[] = {"1.500000e+010", "2.5e-007", "1e+100", "1.#INF00", "-1.#J", "1.#INF", "-1.#IND"};
     sprintf(b, "%e", 1.5e10); CHECK(!strcmp(b, e[0]) && _scprintf("%e", 1.5e10) == 13);
@@ -216,7 +215,6 @@ static void old(void) {
     sprintf(b, "%.2f", -1 / none); CHECK(!strcmp(b, e[4]));
     sprintf(b, "%g", 1 / none); CHECK(!strcmp(b, e[5]));
     sprintf(b, "%g", none / none); CHECK(!strcmp(b, e[6]));
-#endif
 #else
     printf("printed 2 wide last\n");
 #endif
