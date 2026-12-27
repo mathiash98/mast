@@ -644,6 +644,7 @@ impl Threads for Mac {
     fn folder_begin(&self, kind: u64) -> u64 { host::mast_folder_begin(kind) }
     fn folder_block(&self, folder: u64, data: u64, packed: u64, plain: u64) -> u64 { host::mast_folder_block(folder, data, packed, plain) }
     fn folder_end(&self, folder: u64) { host::mast_folder_end(folder); }
+    fn pack(&self, from: u64, size: u64, to: u64, room: u64) -> u64 { host::mast_pack(from, size, to, room) }
     fn give_way(&self) {
         host::mast_runtime_unlock();
         host::sched_yield();

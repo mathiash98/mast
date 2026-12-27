@@ -13,6 +13,11 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `FatalAppExitA` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-fatalappexita) | – | Waits | Waits |
 | `FatalAppExitW` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-fatalappexitw) | – | Waits | Waits |
 | `FatalExit` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_process.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-fatalexit) | – | Waits | Waits |
+| `FCIAddFile` | cabinet.dll | partial | `runtime/src/fci.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fciaddfile) | – | Waits | Waits |
+| `FCICreate` | cabinet.dll | implemented | `runtime/src/fci.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fcicreate) | – | Waits | Waits |
+| `FCIDestroy` | cabinet.dll | implemented | `runtime/src/fci.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fcidestroy) | – | Waits | Waits |
+| `FCIFlushCabinet` | cabinet.dll | implemented | `runtime/src/fci.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fciflushcabinet) | – | Waits | Waits |
+| `FCIFlushFolder` | cabinet.dll | implemented | `runtime/src/fci.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fci/nf-fci-fciflushfolder) | – | Waits | Waits |
 | `fclose` | ucrtbase.dll, msvcrt.dll, msvcr100.dll, msvcr110.dll, msvcr120.dll, msvcr80.dll, msvcr90.dll | implemented | `runtime/src/crt_io.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fclose-fcloseall) | 1 fields | Waits | Waits |
 | `FDICopy` | cabinet.dll | partial | `runtime/src/cabinet.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fdi/nf-fdi-fdicopy) | – | Waits | Waits |
 | `FDICreate` | cabinet.dll | implemented | `runtime/src/cabinet.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/fdi/nf-fdi-fdicreate) | – | Waits | Waits |

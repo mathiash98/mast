@@ -354,6 +354,8 @@ pub trait Threads: Place {
     fn folder_begin(&self, kind: u64) -> u64;
     fn folder_block(&self, folder: u64, data: u64, packed: u64, plain: u64) -> u64;
     fn folder_end(&self, folder: u64);
+    /// Packs bytes as RFC 1951 has them: how many there are at `to`, or 0 if they need more than `room`.
+    fn pack(&self, from: u64, size: u64, to: u64, room: u64) -> u64;
     /// The records of a new thread of this process, with its scratch memory, or 0.
     fn new_thread(&self) -> u64;
     /// Starts the thread of those records on the host, which runs `threads::run`. It tells whether it could.

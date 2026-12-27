@@ -1,0 +1,563 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! cabinet.dll: the functions FCI, by which programs make cabinets, as crash reporters do to send files. The files are read, and the
+//! cabinets written, by the program's own functions; the cabinets are as [MS-CAB] has them, and their blocks stored or packed as [MS-MCI]
+//! says, see `cab` for the way back. What waits for its cabinet is in the runtime's memory, so the program is never asked for a file for
+//! that. A cabinet that would get larger than the program allows goes on in the next one, always from one block of 32 KB to the next.
+//!
+//! Partial: who asks for LZX gets MSZIP, which every reader knows as well, and nobody can have Quantum.
+
+use crate::cabinet::{guest_bytes, is_none};
+use crate::effects::*;
+use crate::k_process::kept;
+use crate::own::{copy, fill, give_back, keep, size_of_text};
+use crate::shellapi::{guest_alloc, guest_free};
+use crate::state::*;
+
+/// Where the process keeps the contexts, a list.
+const CONTEXTS: u64 = 2280;
+
+// A context: the next one, its handle, which is memory from the program's own function, what the program's functions get, its ERF, and
+// those functions.
+const X_NEXT: u64 = 0;
+const X_HANDLE: u64 = 8;
+const X_USER: u64 = 16;
+const X_ERROR: u64 = 24;
+const X_CALLS: u64 = 32;
+/// The program's CCAB, a copy in the program's memory for the cabinet that is being made.
+const X_CABINET: u64 = 112;
+/// Where the program's functions say what went wrong, and through what files are read.
+const X_WRONG: u64 = 120;
+const X_THROUGH: u64 = 128;
+/// Whether something failed, after which nothing goes on, and whether a call is at work.
+const X_FAILED: u64 = 136;
+const X_BUSY: u64 = 144;
+/// The folders that wait, a list, of which only the last can be open.
+const X_FOLDERS: u64 = 152;
+/// How many cabinets there are already, and the names of the last one and its disk.
+const X_MADE: u64 = 160;
+const X_BEFORE: u64 = 168;
+/// What of the open folder isn't in a block yet.
+const X_HAVE: u64 = 176;
+const X_PLAIN: u64 = 184;
+const X_SIZE: u64 = X_PLAIN + BLOCK;
+
+const PLACED: u64 = 0;
+const ALLOC: u64 = 1;
+const FREE: u64 = 2;
+const OPEN: u64 = 3;
+const READ_IT: u64 = 4;
+const WRITE_IT: u64 = 5;
+const CLOSE: u64 = 6;
+
+/// A folder: the next one, its kind, whether it is closed, its bytes, how many of them are in cabinets already, its blocks and files that
+/// wait, and how many of each go into the cabinet that is being written.
+const F_NEXT: u64 = 0;
+const F_KIND: u64 = 8;
+const F_CLOSED: u64 = 16;
+const F_BYTES: u64 = 24;
+const F_GONE: u64 = 32;
+const F_BLOCKS: u64 = 40;
+const F_FILES: u64 = 48;
+const F_TAKE: u64 = 56;
+const F_TAKE_FILES: u64 = 64;
+/// Where its part of the folder ends then.
+const F_END: u64 = 72;
+const F_SIZE: u64 = 80;
+/// A block: the next one, its size packed and not, and its bytes.
+const B_PACKED: u64 = 8;
+const B_PLAIN: u64 = 16;
+const B_DATA: u64 = 24;
+/// A file: the next one, its size, its place in the folder, the date, time and attributes as an entry has them, and its name with a zero.
+const E_BYTES: u64 = 8;
+const E_PLACE: u64 = 16;
+const E_ABOUT: u64 = 24;
+const E_LENGTH: u64 = 32;
+const E_NAME: u64 = 40;
+
+const BLOCK: u64 = 0x8000;
+/// The most that a folder may have.
+const MOST_IN_FOLDER: u64 = 0x7FFF8000;
+/// The parts of CCAB.
+const C_MOST: u64 = 0;
+const C_FOLDER_MOST: u64 = 4;
+const C_NUMBER: u64 = 20;
+const C_SET: u64 = 32;
+const C_DISK: u64 = 34;
+const C_NAME: u64 = 290;
+const C_PATH: u64 = 546;
+const C_ALL: u64 = 804;
+
+// FCIERROR.
+const OPEN_SOURCE: u64 = 1;
+const READ_SOURCE: u64 = 2;
+const NO_MEMORY: u64 = 3;
+const BAD_KIND: u64 = 5;
+const CABINET_FILE: u64 = 6;
+const ABORTED: u64 = 7;
+const LIMIT: u64 = 9;
+
+/// The end of a list whose links are at the start of what is in it.
+fn last(list: u64) -> u64 { let mut at = list; while peek(at) != 0 { at = peek(at); } at }
+fn put_last(list: u64, one: u64) { poke(one, 0); poke(last(list), one); }
+fn length(list: u64) -> u64 { let (mut at, mut n) = (peek(list), 0u64); while at != 0 { n += 1; at = peek(at); } n }
+
+fn context<S: Sys>(s: &S, h: u64) -> u64 {
+    let mut x = peek(kept(s, CONTEXTS));
+    while x != 0 && peek(x + X_HANDLE) != h { x = peek(x + X_NEXT); }
+    if h == 0 { 0 } else { x }
+}
+fn call_of(x: u64, i: u64) -> u64 { peek(x + X_CALLS + 8 * i) }
+/// Notes what failed, with what the program's own function said.
+fn fails<S: Sys>(s: &S, x: u64, code: u64) -> Answer {
+    let e = peek(x + X_ERROR);
+    let why = s.r32(peek(x + X_WRONG))?;
+    poke(x + X_FAILED, 1);
+    if e != 0 { s.w32(e, code)?; s.w32(e + 4, why)?; s.w32(e + 8, 1)?; }
+    Ok(code)
+}
+
+pub fn FCICreate<S: Sys>(s: &S, error: u64, placed: u64, alloc: u64, free: u64, open: u64, read: u64, write: u64, close: u64, _seek: u64, _delete: u64, _temporary: u64, cabinet: u64, user: u64) -> Answer {
+    if error != 0 { for i in 0..3u64 { s.w32(error + 4 * i, 0)?; } }
+    if alloc == 0 || cabinet == 0 { return Ok(0); }
+    let from = s.span(cabinet, C_ALL, READ)?;
+    let h = s.call(alloc, &[16])?;
+    let h = if s.narrow() { h & 0xFFFFFFFF } else { h };
+    let (g, wrong, through) = (guest_alloc(s, C_ALL), guest_alloc(s, 16), guest_alloc(s, BLOCK));
+    if h == 0 || g == 0 || wrong == 0 || through == 0 {
+        if error != 0 { s.w32(error, NO_MEMORY)?; s.w32(error + 8, 1)?; }
+        return Ok(0);
+    }
+    copy(s.span(g, C_ALL, WRITE)?, from, C_ALL);
+    s.w32(wrong, 0)?;
+    let x = keep(X_SIZE);
+    poke(x + X_HANDLE, h);
+    poke(x + X_USER, user);
+    poke(x + X_ERROR, error);
+    let all = [placed, alloc, free, open, read, write, close];
+    for i in 0..7u64 { poke(x + X_CALLS + 8 * i, all[i as usize]); }
+    poke(x + X_CABINET, g);
+    poke(x + X_WRONG, wrong);
+    poke(x + X_THROUGH, through);
+    poke(x + X_NEXT, peek(kept(s, CONTEXTS)));
+    poke(kept(s, CONTEXTS), x);
+    Ok(h)
+}
+/// Ends a context. What wasn't written into a cabinet yet is gone.
+pub fn FCIDestroy<S: Sys>(s: &S, h: u64) -> Answer {
+    let x = context(s, h);
+    if x == 0 || peek(x + X_BUSY) != 0 { return Ok(0); }
+    let mut at = kept(s, CONTEXTS);
+    while peek(at) != x { at = peek(at); }
+    poke(at, peek(x + X_NEXT));
+    while peek(x + X_FOLDERS) != 0 { drop_folder(x); }
+    if peek(x + X_BEFORE) != 0 { give_back(peek(x + X_BEFORE)); }
+    for g in [X_CABINET, X_WRONG, X_THROUGH].iter() { guest_free(s, peek(x + *g)); }
+    let free = call_of(x, FREE);
+    give_back(x);
+    if free != 0 { s.call(free, &[h])?; }
+    Ok(1)
+}
+fn drop_first(list: u64) { let one = peek(list); poke(list, peek(one)); give_back(one); }
+fn drop_folder(x: u64) {
+    let f = peek(x + X_FOLDERS);
+    while peek(f + F_BLOCKS) != 0 { drop_first(f + F_BLOCKS); }
+    while peek(f + F_FILES) != 0 { drop_first(f + F_FILES); }
+    drop_first(x + X_FOLDERS);
+}
+
+/// The open folder, or 0.
+fn open_folder(x: u64) -> u64 { let f = last(x + X_FOLDERS); if f == x + X_FOLDERS || peek(f + F_CLOSED) != 0 { 0 } else { f } }
+/// Tells the program how far it is: false if it wants no more.
+fn status<S: Sys>(s: &S, x: u64, f: u64, kind: u64, a: u64, b: u64) -> Result<bool, Fault> {
+    if f == 0 { return Ok(true); }
+    Ok(s.call(f, &[kind, a, b, peek(x + X_USER)])? & 0xFFFFFFFF != 0xFFFFFFFF)
+}
+/// Makes a block of what the open folder has beside its blocks: 0, or what is wrong.
+fn end_block<S: Sys>(s: &S, x: u64, f: u64, told: u64) -> Answer {
+    let n = peek(x + X_HAVE);
+    if n == 0 { return Ok(0); }
+    let b = keep(B_DATA + n + 16);
+    let mut size = n;
+    if peek(f + F_KIND) == 0 { copy(b + B_DATA, x + X_PLAIN, n); } else {
+        // "CK", and the data as RFC 1951 has them; as they are if that is no shorter.
+        poke16(b + B_DATA, 0x4B43);
+        size = s.pack(x + X_PLAIN, n, b + B_DATA + 2, n);
+        if size == 0 {
+            poke8(b + B_DATA + 2, 1);
+            poke16(b + B_DATA + 3, n);
+            poke16(b + B_DATA + 5, n ^ 0xFFFF);
+            copy(b + B_DATA + 7, x + X_PLAIN, n);
+            size = n + 5;
+        }
+        size += 2;
+    }
+    poke(b + B_PACKED, size);
+    poke(b + B_PLAIN, n);
+    put_last(f + F_BLOCKS, b);
+    poke(x + X_HAVE, 0);
+    if !status(s, x, told, 0, size, n)? { return fails(s, x, ABORTED); }
+    Ok(0)
+}
+fn close_folder<S: Sys>(s: &S, x: u64, told: u64) -> Answer {
+    let f = open_folder(x);
+    if f == 0 { return Ok(0); }
+    let e = end_block(s, x, f, told)?;
+    poke(f + F_CLOSED, 1);
+    Ok(e)
+}
+
+/// How many bytes the program has kept free in the header, each folder and each block.
+fn free_room<S: Sys>(s: &S, x: u64) -> Result<(u64, u64, u64), Fault> {
+    let g = peek(x + X_CABINET);
+    Ok((least(s.r32(g + 8)?, 60000), least(s.r32(g + 12)?, 255), least(s.r32(g + 16)?, 255)))
+}
+/// The names of a cabinet and its disk in a CCAB, each with a zero, as headers have them: the bytes, kept, and how many.
+fn names<S: Sys>(s: &S, g: u64) -> Result<(u64, u64), Fault> {
+    let from = s.span(g, C_ALL, READ)?;
+    let to = keep(520);
+    let mut n = 0u64;
+    for place in [C_NAME, C_DISK].iter() {
+        let mut i = 0u64;
+        while i < 255 && peek8(from + *place + i) != 0 { poke8(to + n, peek8(from + *place + i)); n += 1; i += 1; }
+        n += 1;
+    }
+    Ok((to, n))
+}
+fn names_length(at: u64) -> u64 { if at == 0 { return 0; } let n = size_of_text(at) + 1; n + size_of_text(at + n) + 1 }
+/// What a cabinet's start needs, without the names of the next one.
+fn start_size<S: Sys>(s: &S, x: u64) -> Answer {
+    let (a, b, c) = free_room(s, x)?;
+    Ok(36 + if a + b + c != 0 { 4 + a } else { 0 } + names_length(peek(x + X_BEFORE)))
+}
+/// How large a cabinet with everything that waits would be, but for the names of a next one.
+fn all_size<S: Sys>(s: &S, x: u64) -> Answer {
+    let (_, folder, block) = free_room(s, x)?;
+    let mut n = start_size(s, x)?;
+    let mut f = peek(x + X_FOLDERS);
+    while f != 0 {
+        n += 8 + folder;
+        let mut e = peek(f + F_FILES);
+        while e != 0 { n += 16 + peek(e + E_LENGTH); e = peek(e); }
+        let mut b = peek(f + F_BLOCKS);
+        while b != 0 { n += 8 + block + peek(b + B_PACKED); b = peek(b); }
+        f = peek(f);
+    }
+    let have = peek(x + X_HAVE);
+    Ok(n + if have != 0 { 15 + block + have } else { 0 })
+}
+fn most_size<S: Sys>(s: &S, x: u64) -> Answer { let n = s.r32(peek(x + X_CABINET) + C_MOST)?; Ok(if n == 0 || n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }) }
+
+/// Says in each folder how much of it goes into a cabinet of this size, whose start has some already: how large it is, and how many folders.
+/// A file is told where any of its bytes are, and one without any with the bytes before it.
+fn choose<S: Sys>(s: &S, x: u64, start: u64, most: u64) -> Result<(u64, u64, bool), Fault> {
+    let (_, folder, block) = free_room(s, x)?;
+    let (mut size, mut folders, mut files, mut any) = (start, 0u64, 0u64, false);
+    let mut f = peek(x + X_FOLDERS);
+    while f != 0 && folders < 0xFFFF {
+        let (mut end, mut taken, mut named) = (peek(f + F_GONE), 0u64, 0u64);
+        let (mut b, mut e) = (peek(f + F_BLOCKS), peek(f + F_FILES));
+        let mut head = 8 + folder;
+        loop {
+            let after = end + if b != 0 { peek(b + B_PLAIN) } else { 0 };
+            // The last round is for files without bytes at the end of a closed folder.
+            if b == 0 && (e == 0 || peek(f + F_CLOSED) == 0) { break; }
+            let mut more = head + if b != 0 { 8 + block + peek(b + B_PACKED) } else { 0 };
+            let (mut next, mut count) = (e, 0u64);
+            while next != 0 && (peek(next + E_PLACE) < after || b == 0) { more += 16 + peek(next + E_LENGTH); count += 1; next = peek(next); }
+            if size + more > most || files + count > 0xFFFF || taken == 0xFFFF { break; }
+            size += more;
+            files += count;
+            named += count;
+            head = 0;
+            e = next;
+            end = after;
+            any = true;
+            if b == 0 { break; }
+            taken += 1;
+            b = peek(b);
+        }
+        poke(f + F_TAKE, taken);
+        poke(f + F_TAKE_FILES, named);
+        poke(f + F_END, end);
+        if head == 0 { folders += 1; }
+        // Only the last folder of a cabinet goes on in the next one.
+        if head != 0 || b != 0 || e != 0 || peek(f + F_CLOSED) == 0 { break; }
+        f = peek(f);
+    }
+    Ok((size, folders, any))
+}
+/// The checksum of [MS-CAB]: the words together by exclusive or, and what is left at the end with its first byte highest.
+fn checksum(at: u64, size: u64, seed: u64) -> u64 {
+    let (mut r, mut i) = (seed, 0u64);
+    while i + 4 <= size { r ^= peek32(at + i); i += 4; }
+    let mut tail = 0u64;
+    while i < size { tail = tail << 8 | peek8(at + i); i += 1; }
+    r ^ tail
+}
+/// Writes one cabinet of what waits, and has the program say what the next one is if there is to be one. 0, or what is wrong.
+fn write_cabinet<S: Sys>(s: &S, x: u64, ask: bool, next: u64, told: u64) -> Answer {
+    let (all, most) = (all_size(s, x)?, most_size(s, x)?);
+    let (g, user) = (peek(x + X_CABINET), peek(x + X_USER));
+    let (head_free, folder_free, block_free) = free_room(s, x)?;
+    let set = s.r16(g + C_SET)?;
+    // The program is asked before the cabinet is written, which has the next one's name, and gets this one's CCAB for that.
+    let (own, _) = names(s, g)?;
+    let path = keep(520);
+    let from = s.span(g + C_PATH, 256, READ)?;
+    let mut n = 0u64;
+    while n < 255 && peek8(from + n) != 0 { poke8(path + n, peek8(from + n)); n += 1; }
+    copy(path + n, own, size_of_text(own) + 1);
+    let start = start_size(s, x)?;
+    let (mut behind, mut behind_size, mut wrong) = (0u64, 0u64, 0u64);
+    // What the program is told of in the callback for a file is the cabinet that the file is in.
+    let mine = guest_alloc(s, C_ALL);
+    if mine != 0 { copy(s.span(mine, C_ALL, WRITE)?, s.span(g, C_ALL, READ)?, C_ALL); }
+    if ask || all > most {
+        s.w32(g + C_NUMBER, s.r32(g + C_NUMBER)? + 1)?;
+        if next == 0 || s.call(next, &[g, least(all, most), user])? & 0xFFFFFFFF == 0 { wrong = ABORTED; }
+        let (a, b) = names(s, g)?;
+        behind = a;
+        behind_size = b;
+    }
+    let (size, folders, any) = if wrong == 0 { choose(s, x, start + behind_size, most)? } else { (0, 0, false) };
+    if wrong == 0 && !any { wrong = LIMIT; }
+    if wrong == 0 {
+        let c = keep(size + 16);
+        let reserved = head_free + folder_free + block_free != 0;
+        let before = peek(x + X_BEFORE);
+        poke32(c, 0x4643534D);
+        poke32(c + 8, size);
+        poke8(c + 24, 3);
+        poke8(c + 25, 1);
+        poke16(c + 26, folders);
+        poke16(c + 30, if before != 0 { 1 } else { 0 } | if behind != 0 { 2 } else { 0 } | if reserved { 4 } else { 0 });
+        poke16(c + 32, set);
+        poke16(c + 34, peek(x + X_MADE));
+        let mut at = c + 36;
+        if reserved { poke16(at, head_free); poke8(at + 2, folder_free); poke8(at + 3, block_free); at += 4 + head_free; }
+        for w in [before, behind].iter() { copy(at, *w, names_length(*w)); at += names_length(*w); }
+        // The entries of the folders, those of the files, and the blocks.
+        let mut entry = at;
+        at += folders * (8 + folder_free);
+        poke32(c + 16, at - c);
+        let (mut f, mut files) = (peek(x + X_FOLDERS), 0u64);
+        for i in 0..folders {
+            let mut e = peek(f + F_FILES);
+            for _ in 0..peek(f + F_TAKE_FILES) {
+                let (place, bytes) = (peek(e + E_PLACE), peek(e + E_BYTES));
+                let (came, goes) = (place < peek(f + F_GONE), place + bytes > peek(f + F_END));
+                poke32(at, bytes);
+                poke32(at + 4, place);
+                poke16(at + 8, if came && goes { 0xFFFF } else if goes { 0xFFFE } else if came { 0xFFFD } else { i });
+                copy(at + 10, e + E_ABOUT, 6);
+                copy(at + 16, e + E_NAME, peek(e + E_LENGTH));
+                at += 16 + peek(e + E_LENGTH);
+                files += 1;
+                e = peek(e);
+            }
+            f = peek(f);
+        }
+        poke16(c + 28, files);
+        f = peek(x + X_FOLDERS);
+        let mut packed = 0u64;
+        for _ in 0..folders {
+            poke32(entry, at - c);
+            poke16(entry + 4, peek(f + F_TAKE));
+            poke16(entry + 6, peek(f + F_KIND));
+            entry += 8 + folder_free;
+            let from = at;
+            let mut b = peek(f + F_BLOCKS);
+            for _ in 0..peek(f + F_TAKE) {
+                let n = peek(b + B_PACKED);
+                poke16(at + 4, n);
+                poke16(at + 6, peek(b + B_PLAIN));
+                copy(at + 8 + block_free, b + B_DATA, n);
+                poke32(at, checksum(at + 4, 4 + block_free, checksum(b + B_DATA, n, 0)));
+                at += 8 + block_free + n;
+                b = peek(b);
+            }
+            packed += at - from;
+            if wrong == 0 && !status(s, x, told, 1, packed, size)? { wrong = ABORTED; }
+            f = peek(f);
+        }
+        if wrong == 0 { wrong = put_file(s, x, path, c, at - c)?; }
+        give_back(c);
+        if wrong == 0 { wrong = placed(s, x, mine, folders)?; }
+        if wrong == 0 && told != 0 { s.call(told, &[2, all, size, user])?; }
+        if wrong == 0 {
+            poke(x + X_MADE, peek(x + X_MADE) + 1);
+            forget(x, folders);
+            // Only a set's cabinets name each other.
+            if before != 0 { give_back(before); }
+            poke(x + X_BEFORE, if behind != 0 { own } else { 0 });
+        }
+    }
+    if peek(x + X_BEFORE) != own { give_back(own); }
+    if behind != 0 { give_back(behind); }
+    give_back(path);
+    guest_free(s, mine);
+    if wrong != 0 { return fails(s, x, wrong); }
+    Ok(0)
+}
+/// Has the program's functions write a file.
+fn put_file<S: Sys>(s: &S, x: u64, path: u64, at: u64, size: u64) -> Answer {
+    let (wrong, user, through) = (peek(x + X_WRONG), peek(x + X_USER), peek(x + X_THROUGH));
+    let name = guest_bytes(s, path)?;
+    // _O_RDWR, _O_CREAT, _O_TRUNC and _O_BINARY, and _S_IREAD and _S_IWRITE.
+    let h = s.call(call_of(x, OPEN), &[name, 0x8302, 0x180, wrong, user])?;
+    guest_free(s, name);
+    if is_none(s, h) { return Ok(CABINET_FILE); }
+    let mut n = 0u64;
+    while n < size {
+        let k = least(size - n, BLOCK);
+        copy(s.span(through, k, WRITE)?, at + n, k);
+        if s.call(call_of(x, WRITE_IT), &[h, through, k, wrong, user])? & 0xFFFFFFFF != k { break; }
+        n += k;
+    }
+    let closed = s.call(call_of(x, CLOSE), &[h, wrong, user])? & 0xFFFFFFFF == 0;
+    Ok(if n == size && closed { 0 } else { CABINET_FILE })
+}
+/// Tells the program each file of the cabinet that was just written.
+fn placed<S: Sys>(s: &S, x: u64, cabinet: u64, folders: u64) -> Answer {
+    let to = call_of(x, PLACED);
+    let mut f = peek(x + X_FOLDERS);
+    for _ in 0..folders {
+        let mut e = peek(f + F_FILES);
+        for _ in 0..peek(f + F_TAKE_FILES) {
+            if to == 0 { break; }
+            let name = guest_bytes(s, e + E_NAME)?;
+            let r = s.call(to, &[cabinet, name, peek(e + E_BYTES), if peek(e + E_PLACE) < peek(f + F_GONE) { 1 } else { 0 }, peek(x + X_USER)])?;
+            guest_free(s, name);
+            if r & 0xFFFFFFFF == 0xFFFFFFFF { return Ok(ABORTED); }
+            e = peek(e);
+        }
+        f = peek(f);
+    }
+    Ok(0)
+}
+/// Takes away what a cabinet has now.
+fn forget(x: u64, folders: u64) {
+    for _ in 0..folders {
+        let f = peek(x + X_FOLDERS);
+        for _ in 0..peek(f + F_TAKE) { drop_first(f + F_BLOCKS); }
+        while peek(f + F_TAKE_FILES) != 0 {
+            let e = peek(f + F_FILES);
+            // The last one may go on.
+            if peek(e + E_PLACE) + peek(e + E_BYTES) > peek(f + F_END) { break; }
+            drop_first(f + F_FILES);
+            poke(f + F_TAKE_FILES, peek(f + F_TAKE_FILES) - 1);
+        }
+        poke(f + F_GONE, peek(f + F_END));
+        if peek(f + F_CLOSED) == 0 || peek(f + F_BLOCKS) != 0 || peek(f + F_FILES) != 0 { break; }
+        drop_folder(x);
+    }
+}
+/// Writes cabinets for as long as more waits than one may have.
+fn overflow<S: Sys>(s: &S, x: u64, next: u64, told: u64) -> Answer {
+    while all_size(s, x)? > most_size(s, x)? {
+        // What isn't in a block yet can wait.
+        let (mut f, mut blocks) = (peek(x + X_FOLDERS), 0u64);
+        while f != 0 { blocks += length(f + F_BLOCKS); f = peek(f); }
+        if blocks == 0 { break; }
+        let e = write_cabinet(s, x, false, next, told)?;
+        if e != 0 { return Ok(e); }
+    }
+    Ok(0)
+}
+
+/// Begins a call for a context, unless it can't go on or another call is at work: its record or 0.
+fn begin<S: Sys>(s: &S, h: u64) -> Answer {
+    let x = context(s, h);
+    if x == 0 || peek(x + X_FAILED) != 0 || peek(x + X_BUSY) != 0 { return Ok(0); }
+    poke(x + X_BUSY, 1);
+    s.w32(peek(x + X_WRONG), 0)?;
+    Ok(x)
+}
+fn end(x: u64, e: u64) -> Answer { poke(x + X_BUSY, 0); Ok(if e == 0 { 1 } else { 0 }) }
+
+/// FCIAddFile: `run` says that it is to be started once it is unpacked, _A_EXEC.
+pub fn FCIAddFile<S: Sys>(s: &S, h: u64, source: u64, name: u64, run: u64, next: u64, told: u64, info: u64, kind: u64) -> Answer {
+    let x = begin(s, h)?;
+    if x == 0 { return Ok(0); }
+    let e = add(s, x, source, name, run & 0xFFFFFFFF != 0, info, kind & 15, told)?;
+    let e = if e == 0 { overflow(s, x, next, told)? } else { e };
+    end(x, e)
+}
+fn add<S: Sys>(s: &S, x: u64, source: u64, name: u64, run: bool, info: u64, kind: u64, told: u64) -> Answer {
+    // tcompTYPE_NONE 0, MSZIP 1 and LZX 3.
+    if kind == 2 || kind > 3 { return fails(s, x, BAD_KIND); }
+    let kind = if kind == 0 { 0 } else { 1 };
+    let (wrong, user, through) = (peek(x + X_WRONG), peek(x + X_USER), peek(x + X_THROUGH));
+    let n = s.length(name, 1)?;
+    if n == 0 || n > 255 { return fails(s, x, LIMIT); }
+    let e = keep(E_NAME + n + 1);
+    copy(e + E_NAME, s.span(name, n, READ)?, n);
+    poke(e + E_LENGTH, n + 1);
+    // The date, the time and the attributes, which are the program's to tell.
+    let about = wrong + 8;
+    s.w64(about, 0)?;
+    let from = s.call(info, &[source, about, about + 2, about + 4, wrong, user])?;
+    if is_none(s, from) { give_back(e); return fails(s, x, OPEN_SOURCE); }
+    poke(e + E_ABOUT, s.r64(about)? & 0xFFFFFFFFFFFF | if run { 0x40 << 32 } else { 0 });
+    // A folder has one kind, and as much as the program wants it to have at most.
+    let f = open_folder(x);
+    let most = s.r32(peek(x + X_CABINET) + C_FOLDER_MOST)?;
+    let mut bad = 0u64;
+    // One without bytes yet can still be any kind.
+    if f != 0 && peek(f + F_BYTES) == 0 { poke(f + F_KIND, kind); }
+    if f != 0 && (peek(f + F_KIND) != kind || (most != 0 && peek(f + F_BYTES) >= most) || peek(f + F_BYTES) >= MOST_IN_FOLDER / 2) { bad = close_folder(s, x, told)?; }
+    if open_folder(x) == 0 {
+        let f = keep(F_SIZE);
+        poke(f + F_KIND, kind);
+        put_last(x + X_FOLDERS, f);
+    }
+    let f = open_folder(x);
+    poke(e + E_PLACE, peek(f + F_BYTES));
+    let mut size = 0u64;
+    while bad == 0 {
+        let have = peek(x + X_HAVE);
+        let k = s.call(call_of(x, READ_IT), &[from, through, BLOCK - have, wrong, user])? & 0xFFFFFFFF;
+        if k == 0 { break; }
+        if k > BLOCK - have { bad = fails(s, x, READ_SOURCE)?; break; }
+        if peek(f + F_BYTES) + k > MOST_IN_FOLDER { bad = fails(s, x, LIMIT)?; break; }
+        copy(x + X_PLAIN + have, s.span(through, k, READ)?, k);
+        poke(x + X_HAVE, have + k);
+        poke(f + F_BYTES, peek(f + F_BYTES) + k);
+        size += k;
+        if have + k == BLOCK { bad = end_block(s, x, f, told)?; }
+    }
+    s.call(call_of(x, CLOSE), &[from, wrong, user])?;
+    if bad != 0 { give_back(e); return Ok(bad); }
+    poke(e + E_BYTES, size);
+    // A file without bytes goes at the end of the folder before rather than alone into one: some readers want none without a block.
+    let mut before = x + X_FOLDERS;
+    while peek(before) != f { before = peek(before); }
+    if peek(f + F_BYTES) == 0 && peek(f + F_FILES) == 0 && before != x + X_FOLDERS {
+        poke(e + E_PLACE, peek(before + F_BYTES));
+        put_last(before + F_FILES, e);
+        poke(before, 0);
+        give_back(f);
+        return Ok(0);
+    }
+    put_last(f + F_FILES, e);
+    Ok(0)
+}
+pub fn FCIFlushFolder<S: Sys>(s: &S, h: u64, next: u64, told: u64) -> Answer {
+    let x = begin(s, h)?;
+    if x == 0 { return Ok(0); }
+    // Files without bytes wait for a folder that has some.
+    let f = open_folder(x);
+    let e = if f != 0 && peek(f + F_BYTES) == 0 { 0 } else { close_folder(s, x, told)? };
+    let e = if e == 0 { overflow(s, x, next, told)? } else { e };
+    end(x, e)
+}
+/// FCIFlushCabinet: writes what waits. With `ask` the program says at once what the next cabinet is, which goes on with the set.
+pub fn FCIFlushCabinet<S: Sys>(s: &S, h: u64, ask: u64, next: u64, told: u64) -> Answer {
+    let x = begin(s, h)?;
+    if x == 0 { return Ok(0); }
+    let mut e = close_folder(s, x, told)?;
+    while e == 0 && peek(x + X_FOLDERS) != 0 { e = write_cabinet(s, x, ask & 0xFFFFFFFF != 0, next, told)?; }
+    end(x, e)
+}

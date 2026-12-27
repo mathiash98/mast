@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // The memory for the readers in Blood, see readers/: they get slices of it, take nothing themselves and write nowhere else.
+#include <compression.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include "build/readers/readers.h"
@@ -43,3 +44,6 @@ uint64_t mast_folder_block(uint64_t folder, uint64_t data, uint64_t packed, uint
 }
 
 void mast_folder_end(uint64_t folder) { free((void *)folder); }
+
+// Packs `size` bytes as RFC 1951 has them, by the Mac's own library: how many there are at `to`, or 0 if they need more than `room`.
+uint64_t mast_pack(uint64_t from, uint64_t size, uint64_t to, uint64_t room) { return compression_encode_buffer((uint8_t *)to, room, (const uint8_t *)from, size, NULL, COMPRESSION_ZLIB); }

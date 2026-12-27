@@ -1154,7 +1154,7 @@ One installation at a time changes a container, by the mutex `Global\_MSIExecute
 gives it back. The folders that a person chose are kept with the product, for its repair and removal. An upgrade that fails leaves
 the old version as it was, where the package removes that one inside of the installation.
 
-`cabinet.dll` has FDI, `rstrtmgr.dll` answers that nothing is in the way, and `icacls.exe` and `taskkill.exe` are there because
+`cabinet.dll` has FDI and FCI (`fci.rt`; stored and MSZIP, sets of several cabinets), `rstrtmgr.dll` answers that nothing is in the way, and `icacls.exe` and `taskkill.exe` are there because
 installers start them.
 
 Microsoft doesn't document how a package's file holds tables and names. `msi_db.rt` tells what looking at two packages showed.

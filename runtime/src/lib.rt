@@ -138,6 +138,7 @@ pub mod signed;
 pub mod drag;
 pub mod cab;
 pub mod cabinet;
+pub mod fci;
 pub mod msi;
 pub mod msi_classes;
 pub mod msi_custom;

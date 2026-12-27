@@ -3637,6 +3637,11 @@ mast_cabinet_FDICreate runtime::api::cabinet_FDICreate iiiiiiiiii>i
 mast_cabinet_FDIIsCabinet runtime::api::cabinet_FDIIsCabinet iiii>i
 mast_cabinet_FDICopy runtime::api::cabinet_FDICopy iiiiiiii>i
 mast_cabinet_FDIDestroy runtime::api::cabinet_FDIDestroy ii>i
+mast_fci_FCICreate runtime::api::fci_FCICreate iiiiiiiiiiiiii>i
+mast_fci_FCIAddFile runtime::api::fci_FCIAddFile iiiiiiiii>i
+mast_fci_FCIFlushFolder runtime::api::fci_FCIFlushFolder iiii>i
+mast_fci_FCIFlushCabinet runtime::api::fci_FCIFlushCabinet iiiii>i
+mast_fci_FCIDestroy runtime::api::fci_FCIDestroy ii>i
 mast_tools_ChcpStart runtime::api::tools_ChcpStart ii>i
 mast_tools_ChoiceStart runtime::api::tools_ChoiceStart ii>i
 mast_cmd_CmdStart runtime::api::cmd_CmdStart ii>i

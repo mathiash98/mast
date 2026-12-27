@@ -206,6 +206,7 @@ mast_exchange runtime::host::mast_exchange iiii>i
 mast_folder_begin runtime::host::mast_folder_begin i>i
 mast_folder_block runtime::host::mast_folder_block iiii>i
 mast_folder_end runtime::host::mast_folder_end i>i
+mast_pack runtime::host::mast_pack iiii>i
 tape_counter_scale runtime::host::mast_counter_scale >i
 tape_counter_rate runtime::host::mast_counter_rate >i
 tape_try_lock runtime::host::mast_try_lock ii>i

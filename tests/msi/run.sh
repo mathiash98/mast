@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # tests/msi/run.sh: Windows Installer, with small packages that make.py writes: databases, sessions, installing, adding,
-# repairing, upgrading, removing and rolling back, by a 64-bit and a 32-bit program, by msiexec.exe, and with dialogs.
+# repairing, upgrading, removing and rolling back, cabinets read and made, by a 64-bit and a 32-bit program, by msiexec.exe, and with dialogs.
 # `host/build.sh` comes first. MAST_FRAMEWORK names another framework than build's, MAST_OUT another place for what this makes.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,6 +20,8 @@ for kind in x86_64 i686; do
   $kind-w64-mingw32-gcc -O1 -Wall "$here/check.c" -o "$out/check-$kind.exe" -lmsi
   $kind-w64-mingw32-gcc -O1 -Wall "$here/products.c" -o "$out/products-$kind.exe" -lmsi
   $kind-w64-mingw32-gcc -O1 -Wall -Wno-unknown-pragmas "$here/cabinets.c" -o "$out/cabinets-$kind.exe" -lcabinet -lrstrtmgr
+  mkdir "$out/made-$kind"
+  $kind-w64-mingw32-gcc -O1 -Wall "$here/making.c" -o "$out/made-$kind/making.exe" -lcabinet
 done
 python3 "$here/make.py" "$out" "$out/actions-x86_64.dll" "$out/actions-i686.dll"
 for kind in x86_64 i686; do
@@ -37,6 +39,16 @@ for kind in x86_64 i686; do
   timeout 60 "$mast" run "$out/cabinets-$kind.exe" > "$out/cabinets-$kind.out" 2> "$out/cabinets-$kind.err" || code=$?
   tr -d '\r' < "$out/cabinets-$kind.out" > "$out/cabinets-$kind.txt"
   if [ $code = 0 ] && diff "$here/cabinets.txt" "$out/cabinets-$kind.txt"; then echo "cabinets $kind: ok"; else bad "cabinets $kind" "exit code $code"; tail -3 "$out/cabinets-$kind.err"; fi
+  # What it makes is beside it, where the Mac's own reader looks at it too.
+  code=0
+  timeout 120 "$mast" run "$out/made-$kind/making.exe" > "$out/making-$kind.out" 2> "$out/making-$kind.err" || code=$?
+  tr -d '\r' < "$out/making-$kind.out" > "$out/making-$kind.txt"
+  for one in all stored free lzx each; do
+    mkdir "$out/made-$kind/$one"
+    bsdtar -xf "$out/made-$kind/$one.cab" -C "$out/made-$kind/$one" || code=bsdtar
+    for name in empty.txt word.txt noise.bin block.bin mixed.bin end.txt; do cmp "$out/made-$kind/$one/$name" "$out/made-$kind/$name" || code="$one.cab's $name"; done
+  done
+  if [ "$code" = 0 ] && diff "$here/making.txt" "$out/making-$kind.txt"; then echo "making cabinets $kind: ok"; else bad "making cabinets $kind" "exit code $code"; tail -3 "$out/making-$kind.err"; fi
 done
 # msiexec.exe, by a package that is opened.
 export MAST_CONTAINERS="$out/opened"

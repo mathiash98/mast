@@ -3610,6 +3610,11 @@ pub fn cabinet_FDICreate(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5
 pub fn cabinet_FDIIsCabinet(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::cabinet::FDIIsCabinet(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn cabinet_FDICopy(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::cabinet::FDICopy(&s, a0, a1, a2, a3, a4, a5, a6); finish(&s, m, r) }
 pub fn cabinet_FDIDestroy(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::cabinet::FDIDestroy(&s, a0); finish(&s, m, r) }
+pub fn fci_FCICreate(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64, a9: u64, a10: u64, a11: u64, a12: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fci::FCICreate(&s, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12); finish(&s, m, r) }
+pub fn fci_FCIAddFile(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fci::FCIAddFile(&s, a0, a1, a2, a3, a4, a5, a6, a7); finish(&s, m, r) }
+pub fn fci_FCIFlushFolder(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fci::FCIFlushFolder(&s, a0, a1, a2); finish(&s, m, r) }
+pub fn fci_FCIFlushCabinet(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fci::FCIFlushCabinet(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn fci_FCIDestroy(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::fci::FCIDestroy(&s, a0); finish(&s, m, r) }
 pub fn tools_ChcpStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::tools::ChcpStart(&s, a0); finish(&s, m, r) }
 pub fn tools_ChoiceStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::tools::ChoiceStart(&s, a0); finish(&s, m, r) }
 pub fn cmd_CmdStart(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::cmd::CmdStart(&s, a0); finish(&s, m, r) }

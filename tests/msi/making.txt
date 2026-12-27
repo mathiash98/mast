@@ -1,0 +1,14 @@
+packed: one cabinet, 7 files came out, 7 right, none goes on
+stored: one cabinet, 7 files came out, 7 right, none goes on
+with free room: one cabinet, 7 files came out, 7 right, none goes on
+LZX: one cabinet, 7 files came out, 7 right, none goes on
+a folder for each: one cabinet, 7 files came out, 7 right, none goes on
+small ones: several cabinets, 7 files came out, 7 right, some go on
+small ones, stored: several cabinets, 7 files came out, 7 right, some go on
+small ones, folders: several cabinets, 7 files came out, 7 right, some go on
+no such file: 1 42 1
+Quantum: 5
+no next one: 7
+nowhere to write: 6 77
+too small for a block: 0 9
+0 failed

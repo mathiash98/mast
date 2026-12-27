@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! cabinet.dll: the functions FDI, by which programs take files out of cabinets with files and memory of their own, see
-//! `cab`. A cabinet is read as a whole first. Partial: there is no decryption, and FCI, which makes cabinets,
-//! isn't there.
+//! `cab`. A cabinet is read as a whole first. Partial: there is no decryption. FCI, which makes cabinets, is in fci.rt.
 //!
 //! The ordinals 20, 22 and 23 are those that Microsoft's own setups import, the others are from the import library.
 
@@ -44,7 +43,7 @@ fn failed<S: Sys>(s: &S, h: u64, code: u64) -> Answer {
     Ok(0)
 }
 /// The value -1 of an INT_PTR.
-fn is_none<S: Sys>(s: &S, v: u64) -> bool { if s.narrow() { v & 0xFFFFFFFF == 0xFFFFFFFF } else { v == 0xFFFFFFFFFFFFFFFF } }
+pub fn is_none<S: Sys>(s: &S, v: u64) -> bool { if s.narrow() { v & 0xFFFFFFFF == 0xFFFFFFFF } else { v == 0xFFFFFFFFFFFFFFFF } }
 
 /// FDICreate. The processor's kind counted for 16-bit programs only.
 pub fn FDICreate<S: Sys>(s: &S, alloc: u64, free: u64, open: u64, read: u64, write: u64, close: u64, seek: u64, _cpu: u64, error: u64) -> Answer {
@@ -118,7 +117,7 @@ impl Notice {
     fn numbers<S: Sys>(&self, s: &S, n: [u64; 6]) -> Result<(), Fault> { for i in 0..6u64 { s.w16(s.part(self.at, 48 + 2 * i, 24 + 2 * i), n[i as usize])?; } Ok(()) }
     fn send<S: Sys>(&self, s: &S, kind: u64, size: u64) -> Answer { s.w32(self.at, size)?; s.call(self.function, &[kind, self.at]) }
 }
-fn guest_bytes<S: Sys>(s: &S, at: u64) -> Answer {
+pub fn guest_bytes<S: Sys>(s: &S, at: u64) -> Answer {
     let n = if at == 0 { 0 } else { size_of_text(at) };
     let g = guest_alloc(s, n + 1);
     if n != 0 { copy(s.span(g, n, WRITE)?, at, n); }
