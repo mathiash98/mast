@@ -750,26 +750,55 @@ HRESULT displacement(Node &n, const Box &w, Picture &o) {
     } });
     return S_OK;
 }
-// Light on the alpha as heights, from far away.
-HRESULT light(Node &n, const Box &w, Picture &o, bool shine) {
-    UINT k = shine ? 3 : 2;
-    float az = n.f(0) * float(M_PI / 180), el = n.f(1) * float(M_PI / 180), much = n.f(k), high = n.f(k + 1), power = shine ? n.f(2) : 1;
-    float3 l = { cosf(az) * cosf(el), sinf(az) * cosf(el), sinf(el) }, c = { n.f(k + 2, 0), n.f(k + 2, 1), n.f(k + 2, 2) }, half = simd_normalize(l + float3{ 0, 0, 1 });
+// Light on the alpha as heights: from far away, from a point, or from a point in a cone. Direct2D's properties are those of the W3C's
+// filter effects, whose formulas these are (https://www.w3.org/TR/filter-effects-1/#feDiffuseLightingElement and those after it).
+enum Lamp { Sun, Bulb, Beam };
+template <Lamp lamp, bool shine> HRESULT light(Node &n, const Box &w, Picture &o) {
+    constexpr UINT own = lamp == Sun ? 2 : lamp == Bulb ? 1 : 4, k = own + (shine ? 1 : 0);
+    float much = n.f(k), high = n.f(k + 1), power = shine ? n.f(own) : 1;
+    float3 c = { n.f(k + 2, 0), n.f(k + 2, 1), n.f(k + 2, 2) }, away = { 0, 0, 1 }, from = { 0, 0, 0 }, axis = { 0, 0, 0 };
+    float focus = 1, edge = 0;
+    if constexpr (lamp == Sun) {
+        float az = n.f(0) * float(M_PI / 180), el = n.f(1) * float(M_PI / 180);
+        away = { cosf(az) * cosf(el), sinf(az) * cosf(el), sinf(el) };
+    } else from = { n.f(0, 0), n.f(0, 1), n.f(0, 2) };
+    // A vector without a length has no direction, and gives no light.
+    auto unit = [](float3 v) { float l = simd_length(v); return l > 0 ? v / l : float3{ 0, 0, 0 }; };
+    if constexpr (lamp == Beam) {
+        axis = unit(float3{ n.f(1, 0), n.f(1, 1), n.f(1, 2) } - from);
+        focus = n.f(2);
+        edge = cosf(std::clamp(n.f(3), 0.0f, 90.0f) * float(M_PI / 180));
+    }
     Picture a;
     if (HRESULT r = n.get(0, w.more(1, 1), a); r < 0) return r;
     Box b = Box::of(n.in(0));
     rows(w, [&](int y) { auto *to = o.row(y); for (int x = w.x0; x < w.x1; x++) {
         auto at = [&](int i, int j) { return a.at(std::clamp(x + i, b.x0, b.x1 - 1), std::clamp(y + j, b.y0, b.y1 - 1)).w; };
         float gx = at(1, -1) + 2 * at(1, 0) + at(1, 1) - at(-1, -1) - 2 * at(-1, 0) - at(-1, 1), gy = at(-1, 1) + 2 * at(0, 1) + at(1, 1) - at(-1, -1) - 2 * at(0, -1) - at(1, -1);
-        float3 normal = simd_normalize(float3{ -high * gx / 4, -high * gy / 4, 1 });
-        float v = shine ? much * powf(std::max(0.0f, simd_dot(normal, half)), power) : much * std::max(0.0f, simd_dot(normal, l));
+        float3 normal = simd_normalize(float3{ -high * gx / 4, -high * gy / 4, 1 }), l = away;
+        float bright = 1;
+        if constexpr (lamp != Sun) l = unit(from - float3{ float((x + 0.5) / n.s.x), float((y + 0.5) / n.s.y), high * at(0, 0) });
+        if constexpr (lamp == Beam) { float in = -simd_dot(l, axis); bright = in > 0 && in >= edge ? powf(in, focus) : 0; }
+        float v = bright * (shine ? much * powf(std::max(0.0f, simd_dot(normal, unit(l + float3{ 0, 0, 1 }))), power) : much * std::max(0.0f, simd_dot(normal, l)));
         float3 q = simd_clamp(c * v, float3(0.0f), float3(1.0f));
         to[x - w.x0] = simd_make_float4(q, shine ? simd_reduce_max(q) : 1);
     } });
     return S_OK;
 }
-HRESULT diffuse(Node &n, const Box &w, Picture &o) { return light(n, w, o, false); }
-HRESULT specular(Node &n, const Box &w, Picture &o) { return light(n, w, o, true); }
+// Two quadratics through (0, 0), (0.5, 0.5) and (1, 1) with one slope in the middle, as Microsoft's page says; how far they bend isn't on it.
+HRESULT contrast(Node &n, const Box &w, Picture &o) {
+    float k = std::clamp(n.f(0), -1.0f, 1.0f);
+    bool clamp = n.u(1);
+    return color(n, w, o, [=](float4 c) {
+        if (clamp) c = held(c);
+        for (int i = 0; i < 3; i++) { float x = c[i]; c[i] = x <= 0.5f ? x - k * x * (1 - 2 * x) : x + k * (1 - x) * (2 * x - 1); }
+        return c;
+    });
+}
+HRESULT white_level(Node &n, const Box &w, Picture &o) {
+    float k = n.f(1) > 0 ? n.f(0) / n.f(1) : 1;
+    return each(n, w, o, [=](float4 c) { return float4{ c.x * k, c.y * k, c.z * k, c.w }; });
+}
 
 // Perlin's noise with the numbers of SVG's feTurbulence, which its specification has as a program.
 struct Noise {
@@ -920,8 +949,18 @@ const std::vector<Spec> &specs() {
             P::real("Divisor", 1), P::real("Bias", 0), P::reals("KernelOffset", Vec2, { 0, 0 }), P::flag("PreserveAlpha"), P::pick("BorderMode"), P::flag("ClampOutput") }, convolve_bounds, convolution },
         { mbi::guid_of("EFF583CA-CB07-4AA9-AC5D-2CC44C76460F"), "Edge Detection", "Stylize", 1, 1, { P::real("Strength", 0.5f), P::real("BlurRadius", 0), P::pick("Mode"), P::flag("OverlayEdges"), P::pick("AlphaMode", 1) }, same, edges },
         { mbi::guid_of("B1C5EB2B-0348-43F0-8107-4957CACBA2AE"), "Emboss", "Stylize", 1, 1, { P::real("Height", 1), P::real("Direction", 0) }, same, emboss },
-        { mbi::guid_of("3E7EFD62-A32D-46D4-A83C-5278889AC954"), "Distant-diffuse Lighting", "Lighting", 1, 1, { P::real("Azimuth", 0), P::real("Elevation", 0), P::real("DiffuseConstant", 1), P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, diffuse },
-        { mbi::guid_of("428C1EE5-77B8-4450-8AB5-72219C21ABDA"), "Distant-specular Lighting", "Lighting", 1, 1, { P::real("Azimuth", 0), P::real("Elevation", 0), P::real("SpecularExponent", 1), P::real("SpecularConstant", 1), P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, specular },
+        { mbi::guid_of("3E7EFD62-A32D-46D4-A83C-5278889AC954"), "Distant-diffuse Lighting", "Lighting", 1, 1, { P::real("Azimuth", 0), P::real("Elevation", 0), P::real("DiffuseConstant", 1), P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Sun, false> },
+        { mbi::guid_of("428C1EE5-77B8-4450-8AB5-72219C21ABDA"), "Distant-specular Lighting", "Lighting", 1, 1, { P::real("Azimuth", 0), P::real("Elevation", 0), P::real("SpecularExponent", 1), P::real("SpecularConstant", 1), P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Sun, true> },
+        { mbi::guid_of("B9E303C3-C08C-4F91-8B7B-38656BC48C20"), "Point-diffuse Lighting", "Lighting", 1, 1, { P::reals("LightPosition", Vec3, { 0, 0, 0 }), P::real("DiffuseConstant", 1), 
+            P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Bulb, false> },
+        { mbi::guid_of("09C3CA26-3AE2-4F09-9EBC-ED3865D53F22"), "Point-specular Lighting", "Lighting", 1, 1, { P::reals("LightPosition", Vec3, { 0, 0, 0 }), P::real("SpecularExponent", 1), P::real("SpecularConstant", 1), 
+            P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Bulb, true> },
+        { mbi::guid_of("818A1105-7932-44F4-AA86-08AE7B2F2C93"), "Spot-diffuse Lighting", "Lighting", 1, 1, { P::reals("LightPosition", Vec3, { 0, 0, 0 }), P::reals("PointsAt", Vec3, { 0, 0, 0 }), P::real("Focus", 1), P::real("LimitingConeAngle", 90), P::real("DiffuseConstant", 1), 
+            P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Beam, false> },
+        { mbi::guid_of("EDAE421E-7654-4A37-9DB8-71ACC1BEB3C1"), "Spot-specular Lighting", "Lighting", 1, 1, { P::reals("LightPosition", Vec3, { 0, 0, 0 }), P::reals("PointsAt", Vec3, { 0, 0, 0 }), P::real("Focus", 1), P::real("LimitingConeAngle", 90), P::real("SpecularExponent", 1), P::real("SpecularConstant", 1), 
+            P::real("SurfaceScale", 1), P::reals("Color", Vec3, { 1, 1, 1 }), P::reals("KernelUnitLength", Vec2, { 1, 1 }), P::pick("ScaleMode", 1) }, same, light<Beam, true> },
+        { mbi::guid_of("B648A78A-0ED5-4F80-A94A-8E825ACA6B77"), "Contrast", "Photo", 1, 1, { P::real("Contrast", 0), P::flag("ClampInput") }, same, contrast },
+        { mbi::guid_of("44A1CADB-6CDD-4818-8FF4-26C1CFE95BDB"), "White Level Adjustment", "Color", 1, 1, { P::real("InputWhiteLevel", 80), P::real("OutputWhiteLevel", 80) }, same, white_level },
     };
     return all;
 }

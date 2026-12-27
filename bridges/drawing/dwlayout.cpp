@@ -294,7 +294,7 @@ class TextLayout final : public FormatOf<IDWriteTextLayout4> {
                 if (turned && d.orientation == 0 && !white(c) && upright(c) != up) break;
             }
             while (i < e) {
-                Mapped m = map_text(d.fallback.get(), t + i, e - i, l.locale, families_of(l.collection.get()), l.family.c_str(), l.weight, l.stretch, l.style);
+                Mapped m = map_text(d.fallback.get(), text, i, e - i, d.reading, l.locale, l.collection.get(), l.family.c_str(), l.weight, l.stretch, l.style);
                 size_t count = m.count ? std::min(m.count, e - i) : e - i;
                 Item one = item;
                 one.at = UINT(i);

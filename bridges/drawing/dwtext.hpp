@@ -72,7 +72,8 @@ public:
 IDWriteTextAnalyzer2 *new_analyzer();
 // Fallback: which font has some text, and how much of it.
 struct Mapped { size_t count; EntryPtr entry; float scale; };
-Mapped map_text(IDWriteFontFallback *by, const WCHAR *text, size_t count, const std::u16string &locale, FamiliesPtr families, const WCHAR *family, UINT weight, UINT stretch, UINT style);
+// The font for the start of `count` characters from `at` on, and for how many of them; `by` may be the program's own object.
+Mapped map_text(IDWriteFontFallback *by, const std::u16string &text, size_t at, size_t count, UINT reading, const std::u16string &locale, IDWriteFontCollection *collection, const WCHAR *family, UINT weight, UINT stretch, UINT style);
 // Layouts.
 struct FormatData {
     Ref<IDWriteFontCollection> collection;

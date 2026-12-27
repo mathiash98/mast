@@ -56,6 +56,8 @@ enum : INT { Format1 = 0x30101, Format4 = 0x30402, Format8 = 0x30803, FormatGray
 inline int bits_of(INT format) { return format >> 8 & 0xFF; }
 inline int stride_of(int width, INT format) { return int((int64_t(width) * bits_of(format) + 31) / 32 * 4); }
 bool known_format(INT format);
+/// Whether a picture of that size is one that GDI+ makes: under 2 GB, whatever the header of a file says.
+inline bool fits(int64_t w, int64_t h, int bits) { return w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h * bits / 8 < 0x7FFFFFFF; }
 
 struct PointF { REAL X, Y; friend bool operator==(PointF a, PointF b) { return a.X == b.X && a.Y == b.Y; } };
 struct PointI { INT X, Y; };

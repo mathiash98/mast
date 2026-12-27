@@ -27,7 +27,13 @@ const I_SHARED: u64 = 56;
 /// An animated cursor's steps, or 0: how many, then for each its pixels, width | height << 32, hot spot x | y << 32 and how
 /// long it shows, in 60ths of a second. The pixels of each step are its own.
 const I_STEPS: u64 = 64;
-const I_SIZE: u64 = 72;
+/// Of a shared one, what LoadIcon and LoadCursor find it again by: its module, or 0, its name (a number, or text kept for it, and
+/// then its length) and the size it was asked for.
+const I_MODULE: u64 = 72;
+const I_NAME: u64 = 80;
+const I_LETTERS: u64 = 88;
+const I_WANT: u64 = 96;
+const I_SIZE: u64 = 104;
 const KIND_ICON: u64 = 1;
 const KIND_CURSOR: u64 = 2;
 const HANDLE_BASE: u64 = 0x00800000;
@@ -138,7 +144,7 @@ fn new_icon(kind: u64, w: u64, h: u64, hot_x: u64, hot_y: u64, pixels: u64) -> u
     let o = keep(I_SIZE);
     poke(o + I_KIND, kind); poke(o + I_WIDTH, w); poke(o + I_HEIGHT, h);
     poke(o + I_HOT_X, hot_x); poke(o + I_HOT_Y, hot_y); poke(o + I_PIXELS, pixels);
-    poke(o + I_STEPS, 0);
+    fill(o + I_SYSTEM, 0, I_SIZE - I_SYSTEM);
     o
 }
 
@@ -468,13 +474,13 @@ fn load_resource_icon<S: Sys>(s: &S, instance: u64, name: u64, cursor: bool, wan
     if !cursor { poke(o + I_HOT_X, peek(o + I_WIDTH) / 2); poke(o + I_HOT_Y, peek(o + I_HEIGHT) / 2); }
     insert(s, o)
 }
-fn load_icon<S: Sys>(s: &S, instance: u64, name: u64, narrow: bool, cursor: bool, want: u64) -> Answer {
+fn load_icon<S: Sys>(s: &S, instance: u64, name: u64, narrow: bool, cursor: bool, want: u64, shared: bool) -> Answer {
     let mark = crate::window::room_mark(s);
-    let r = load_icon_in(s, instance, name, narrow, cursor, want);
+    let r = load_icon_in(s, instance, name, narrow, cursor, want, shared);
     crate::window::room_back(s, mark);
     r
 }
-fn load_icon_in<S: Sys>(s: &S, instance: u64, name: u64, narrow: bool, cursor: bool, want: u64) -> Answer {
+fn load_icon_in<S: Sys>(s: &S, instance: u64, name: u64, narrow: bool, cursor: bool, want: u64, shared: bool) -> Answer {
     if instance == 0 || (name >> 16 == 0 && name >= 32512 && name <= 32651 && resource(s, instance, if cursor { RT_GROUP_CURSOR } else { RT_GROUP_ICON }, name).is_none()) {
         if name >> 16 != 0 || name < 32512 || name > 32651 { return crate::k_base::fail(s, 1813); }
         // The number is the handle; a cursor's record is told apart from an icon's of the same number.
@@ -482,20 +488,58 @@ fn load_icon_in<S: Sys>(s: &S, instance: u64, name: u64, narrow: bool, cursor: b
         return Ok(name);
     }
     let n = name_w(s, name, narrow)?;
+    let text = if n >> 16 == 0 { Wide { at: 0, count: 0 } } else { s.wide(n)? };
+    let kind = if cursor { KIND_CURSOR } else { KIND_ICON };
+    if shared {
+        let h = loaded(s, instance, kind, n, text, want);
+        if h != 0 { return Ok(h); }
+    }
     let h = load_resource_icon(s, instance, n, cursor, want);
-    if h == 0 { return crate::k_base::fail(s, if cursor { 1813 } else { 1813 }); }
-    let o = record(s, h);
-    poke(o + I_SHARED, 1);
+    if h == 0 { return crate::k_base::fail(s, 1813); }
+    if shared {
+        let o = record(s, h);
+        poke(o + I_SHARED, 1);
+        poke(o + I_KIND, kind);
+        poke(o + I_MODULE, instance & !3);
+        poke(o + I_NAME, if text.at == 0 { n } else { crate::own::keep_wide(text).at });
+        poke(o + I_LETTERS, text.count);
+        poke(o + I_WANT, want);
+    }
     Ok(h)
 }
+/// The shared icon or cursor that was loaded for the same module, name and size before, or 0: programs ask for their cursor at each
+/// move of the mouse, and compare what they get.
+fn loaded<S: Sys>(s: &S, instance: u64, kind: u64, name: u64, text: Wide, want: u64) -> u64 {
+    let (room, table) = (s.p(ICON_ROOM), s.p(ICONS));
+    let mut i = 1u64;
+    while i < room {
+        let o = peek(table + 8 * i);
+        if o != 0 && peek(o + I_MODULE) == instance & !3 && peek(o + I_KIND) == kind && peek(o + I_WANT) == want && peek(o + I_LETTERS) == text.count {
+            let same = if text.at == 0 { peek(o + I_NAME) == name } else { peek(o + I_NAME) >> 16 != 0 && crate::own::same(peek(o + I_NAME), text.at, 2 * text.count) };
+            if same { return HANDLE_BASE + 4 * i; }
+        }
+        i += 1;
+    }
+    0
+}
+/// A module goes: another one may be at its address later. Its icons stay, as a window's class may have them.
+pub fn forget_module<S: Sys>(s: &S, base: u64) {
+    let (room, table) = (s.p(ICON_ROOM), s.p(ICONS));
+    let mut i = 1u64;
+    while i < room {
+        let o = peek(table + 8 * i);
+        if o != 0 && peek(o + I_MODULE) == base { poke(o + I_MODULE, 0); if peek(o + I_NAME) >> 16 != 0 { give_back(peek(o + I_NAME)); } poke(o + I_NAME, 0); }
+        i += 1;
+    }
+}
 fn cursor_record<S: Sys>(s: &S, id: u64) { let o = system(s, id); poke(o + I_KIND, KIND_CURSOR); }
-pub fn LoadIconW<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, false, false, 32) }
-pub fn LoadIconA<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, true, false, 32) }
-pub fn LoadCursorW<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, false, true, 32) }
-pub fn LoadCursorA<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, true, true, 32) }
+pub fn LoadIconW<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, false, false, 32, true) }
+pub fn LoadIconA<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, true, false, 32, true) }
+pub fn LoadCursorW<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, false, true, 32, true) }
+pub fn LoadCursorA<S: Sys>(s: &S, instance: u64, name: u64) -> Answer { load_icon(s, instance, name, true, true, 32, true) }
 pub fn LoadCursorFromFileW<S: Sys>(s: &S, path: u64) -> Answer { LoadImageW(s, 0, path, 2, 0, 0, 0x10) }
 pub fn LoadIconWithScaleDown<S: Sys>(s: &S, instance: u64, name: u64, cx: u64, _cy: u64, to: u64) -> Answer {
-    let h = load_icon(s, instance, name, false, false, cx & 0xFFFFFFFF)?;
+    let h = load_icon(s, instance, name, false, false, cx & 0xFFFFFFFF, false)?;
     s.want64(to, h)?;
     Ok(0)
 }
@@ -521,7 +565,7 @@ fn load_image<S: Sys>(s: &S, instance: u64, name: u64, kind: u64, cx: u64, cy: u
     }
     match kind {
         0 => { let h = load_bitmap(s, instance, name, narrow, flags & CREATE_DIB_SECTION != 0)?; if h == 0 { Ok(0) } else { sized(s, h, kind, cx, cy, flags) } }
-        1 | 2 => load_icon(s, instance, name, narrow, kind == 2, want),
+        1 | 2 => load_icon(s, instance, name, narrow, kind == 2, want, flags & 0x8000 != 0),
         _ => crate::k_base::fail(s, 87),
     }
 }
@@ -664,7 +708,7 @@ pub fn CreateIconIndirect<S: Sys>(s: &S, at: u64) -> Answer {
                 let xor = if y + h < mh { peek32(mp.wrapping_add(ms.wrapping_mul(y + h)) + 4 * x) & 0xFFFFFF } else { 0 };
                 (xor, if masked && xor == 0 { 0 } else { 255 })
             };
-            poke32(pixels + 4 * (w * y + x), if has_alpha { (a << 24) | c } else { premultiply(c, a) });
+            poke32(pixels + 4 * (w * y + x), premultiply(c, a));
             x += 1;
         }
         y += 1;
@@ -737,7 +781,18 @@ pub fn GetIconInfo<S: Sys>(s: &S, h: u64, to: u64) -> Answer {
     let o = record(s, h);
     if o == 0 { return crate::k_base::fail(s, 1402); }
     let (w, hh) = (peek(o + I_WIDTH), peek(o + I_HEIGHT));
-    let color = pixels_bitmap(s, peek(o + I_PIXELS), w, hh);
+    // With the colors as they were before they were multiplied by their alpha.
+    let plain = keep(4 * w * hh + 4);
+    let mut i = 0u64;
+    while i < w * hh {
+        let v = peek32(peek(o + I_PIXELS) + 4 * i);
+        let a = v >> 24;
+        let back = |c: u64| -> u64 { least((c * 255 + a / 2) / a, 255) };
+        poke32(plain + 4 * i, if a == 0 || a == 255 { v } else { (a << 24) | back((v >> 16) & 0xFF) << 16 | back((v >> 8) & 0xFF) << 8 | back(v & 0xFF) });
+        i += 1;
+    }
+    let color = pixels_bitmap(s, plain, w, hh);
+    give_back(plain);
     let mask = gdi::CreateBitmap(s, w, hh, 1, 1, 0)?;
     if let Some((p, st, _, _)) = gdi::bitmap_info(s, mask) {
         let mut y = 0u64;

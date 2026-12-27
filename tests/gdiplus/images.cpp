@@ -109,6 +109,21 @@ static void frames() {
     OK(GdipLoadImageFromFile(L"two.gif", &i)); if (i) { OK(GdipImageGetFrameDimensionsList(i, &d, 1)); CHECK(d == FrameDimensionTime); OK(GdipImageGetFrameCount(i, &d, &n)); CHECK(n == 2); SAME(pixel(i, 0, 0), 0xFFFF0000); OK(GdipImageSelectActiveFrame(i, &d, 1)); SAME(pixel(i, 0, 0), 0xFFFF0000); SAME(pixel(i, 1, 1), 0xFF0000FF);
         UINT size = 0; OK(GdipGetPropertyItemSize(i, PropertyTagFrameDelay, &size)); std::vector<BYTE> room(size); auto *t = (PropertyItem *)room.data(); OK(GdipGetPropertyItem(i, PropertyTagFrameDelay, size, t)); CHECK(t->type == PropertyTagTypeLong && t->length == 8 && ((UINT *)t->value)[0] == 10 && ((UINT *)t->value)[1] == 20); OK(GdipGetPropertyItemSize(i, PropertyTagLoopCount, &size)); room.resize(size); t = (PropertyItem *)room.data(); OK(GdipGetPropertyItem(i, PropertyTagLoopCount, size, t)); CHECK(*(USHORT *)t->value == 5); GdipDisposeImage(i); }
 }
+// Files of a few bytes whose headers tell of large pictures: they are refused, rather than room made for what isn't in them.
+static int loads(const std::vector<BYTE> &file) {
+    FILE *f = fopen("header", "wb"); fwrite(file.data(), 1, file.size(), f); fclose(f);
+    GpImage *i = nullptr; int r = GdipLoadImageFromFile(L"header", &i); if (i) GdipDisposeImage(i); remove("header"); return r;
+}
+static void headers() {
+    for (UINT size : { 2u, 20000u }) {
+        BYTE h = BYTE(size >> 8), l = BYTE(size); int want = size == 2 ? 0 : 1;
+        CHECK((loads({ 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, h, l, 0, 0, h, l, 8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 17, 'I', 'D', 'A', 'T', 0x78, 1, 1, 6, 0, 0xF9, 0xFF, 0, 1, 2, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 }) != 0) == want);
+        CHECK((loads({ 'G', 'I', 'F', '8', '9', 'a', l, h, l, h, 0x80, 0, 0, 0xFF, 0, 0, 0, 0, 0xFF, 0x2C, 0, 0, 0, 0, l, h, l, h, 0, 2, 2, 0x84, 0x51, 0, 0x3B }) != 0) == want);
+    }
+    // 65535 pixels each way, 32 bits.
+    CHECK(loads({ 'B', 'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4 }) != 0);
+}
 static void properties() {
     Canvas c(8, 8); UINT n = 9; OK(GdipGetPropertyCount(c.b, &n)); CHECK(n == 0); char text[] = "A picture"; PropertyItem p = { PropertyTagImageDescription, sizeof text, PropertyTagTypeASCII, text }; OK(GdipSetPropertyItem(c.b, &p)); ULONG ratio[2] = { 1, 125 }; PropertyItem q = { PropertyTagExifExposureTime, 8, PropertyTagTypeRational, ratio }; OK(GdipSetPropertyItem(c.b, &q)); OK(GdipGetPropertyCount(c.b, &n)); CHECK(n == 2); PROPID ids[2]; OK(GdipGetPropertyIdList(c.b, 2, ids)); CHECK(ids[0] == PropertyTagImageDescription);
     UINT size = 0; OK(GdipGetPropertySize(c.b, &size, &n)); std::vector<BYTE> room(size); auto *all = (PropertyItem *)room.data(); OK(GdipGetAllPropertyItems(c.b, size, n, all)); CHECK(!strcmp((char *)all[0].value, text) && ((ULONG *)all[1].value)[1] == 125);
@@ -170,6 +185,6 @@ static void large() {
     }
 }
 int main() {
-    { Started s; large(); formats(); converting(); files(); frames(); properties(); drawn(); attributes(); effects(); }
+    { Started s; large(); formats(); converting(); files(); frames(); headers(); properties(); drawn(); attributes(); effects(); }
     return done("images");
 }

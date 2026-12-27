@@ -1574,7 +1574,7 @@ u64 tape_gdi(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     if (off()) return mast_gdi(what, a, b, c, d, e, f);
     // The program keeps no address that these give, so a replay's fonts are its own.
     switch (what) {
-    case 1: case 2: case 3: case 5: case 8: case 9: case 10: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 12: return mast_gdi(what, a, b, c, d, e, f);
+    case 1: case 2: case 3: case 5: case 8: case 9: case 10: case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 12: case 31: case 32: return mast_gdi(what, a, b, c, d, e, f);
     }
     u64 r = ANSWER(T_GDI, what, 0, mast_gdi(what, a, b, c, d, e, f));
     switch (what) {
@@ -1588,7 +1588,7 @@ u64 tape_gdi(u64 what, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f) {
     case 25: keep(a, a ? 2 * least(r, b) : 0); break;              // G_FAMILIES
     case 26: keep(c, c && d ? least(r, d) * 320 : 0); break;       // G_FACES
     case 27: if (r) { keep(b, 45 * 8); keep(c, 4 * 128 * 2); } break;    // G_FONT_OUTLINE
-    case 28: if (r) { u64 *to = P(c); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, r); *to = at; } break; // G_FONT_DATA
+    case 28: case 33: if (r) { u64 *to = P(c); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, r); *to = at; } break; // G_FONT_DATA, G_PROFILE
     case 29: if (r) { u64 *to = P(b); u64 at = keep_bytes(mast_tape == TAPE_PLAYS ? 0 : *to, 8 * r); *to = at; } break; // G_KERNING
     case PRINT_ABOUT: if (r) { keep(b, 2 * c); keep(d, 48); } break;
     case PRINT_RAW_NEW: if (r) keep_text(a); break;

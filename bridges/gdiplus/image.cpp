@@ -6,7 +6,7 @@
 #include "metafile.hpp"
 
 // Making.
-static Bitmap *new_bitmap(INT w, INT h, INT format) { return w > 0 && h > 0 && w <= 65535 && h <= 65535 && int64_t(w) * h * bits_of(format) / 8 < 0x7FFFFFFF ? new Bitmap(w, h, format) : nullptr; }
+static Bitmap *new_bitmap(INT w, INT h, INT format) { return fits(w, h, bits_of(format)) ? new Bitmap(w, h, format) : nullptr; }
 GDIP(GdipCreateBitmapFromScan0, INT w, INT h, INT stride, INT format, BYTE *bits, mbi::out<Bitmap *> out) {
     NEED(out);
     *out = nullptr;

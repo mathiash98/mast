@@ -64,6 +64,7 @@ bool read_gif(const Bytes &in, Gif &out) {
     auto blocks = [&](Bytes &to) { while (at < end) { size_t n = in[at++]; if (!n) break; n = std::min(n, end - at); to.insert(to.end(), in.begin() + static_cast<long>(at), in.begin() + static_cast<long>(at + n)); at += n; } };
     if (out.flags & 0x80) table(out.flags & 7, out.colors);
     GifFrame next{};
+    size_t total = 0;
     while (at < end) {
         uint8_t kind = in[at++];
         if (kind == 0x3B) break;
@@ -103,6 +104,9 @@ bool read_gif(const Bytes &in, Gif &out) {
         Bytes data;
         blocks(data);
         size_t all = static_cast<size_t>(f.width) * f.height;
+        // A code of LZW, 2 bits or more, is 4096 pixels at most; and all frames together are under 2 GB, whatever their headers say.
+        total += all;
+        if (all / 16384 > data.size() + 1 || total >= 0x7FFFFFFF) break;
         f.pixels.assign(all, f.transparency ? f.transparent : 0);
         // LZW: a code stands for the string of an earlier one and one more value.
         if (least >= 1 && least <= 11) {
@@ -147,6 +151,7 @@ bool read_gif(const Bytes &in, Gif &out) {
 // The pixels of an image of ImageIO's as it read them, in the format of ours that they are in.
 static bool raw_pixels(CGImageRef image, Bytes &out, size_t &stride, const Format *&format, std::vector<uint32_t> &colors) {
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image), bpc = CGImageGetBitsPerComponent(image), bpp = CGImageGetBitsPerPixel(image);
+    if (!w || !h || w > 0x7FFFFFFF || h > 0x7FFFFFFF / (w * std::max<size_t>(bpp, 32) / 8 + 1)) return false;
     uint32_t info = CGImageGetBitmapInfo(image), alpha = info & kCGBitmapAlphaInfoMask, order = info & kCGBitmapByteOrderMask;
     bool real = info & kCGBitmapFloatComponents;
     CGColorSpaceRef space = CGImageGetColorSpace(image);

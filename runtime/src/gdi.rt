@@ -10,7 +10,8 @@
 //! right to left: `matrix`. Lines, shapes and paths are in `gdi_shapes`, fonts of programs and lists of fonts in `gdi_fonts`.
 //!
 //! Bitmaps are 32-bit pixels of the runtime's. A DIB section's pixels are the guest's, in the format it asked for:
-//! a 32-bit one is drawn on directly, others through 32-bit pixels that are converted before and after drawing.
+//! a 32-bit one is drawn on directly, others through 32-bit pixels, of which host/draw.c converts what a call reads and draws
+//! on, before and after it.
 
 use crate::effects::*;
 use crate::gdi_shapes::{self, Map, length, near};
@@ -32,6 +33,8 @@ const G_FONT_FREE: u64 = 10;
 const G_FONT_NAME: u64 = 11;
 const G_TEXT_PATH: u64 = 21;
 const G_GLYPHS: u64 = 30;
+const G_BRING: u64 = 31;
+const G_CONVERT_CHANGED: u64 = 32;
 /// Said of a text's units, or added to one: they are the font's glyphs, not characters.
 pub const GLYPH: u64 = 0x10000;
 const G_BLIT_MAPPED: u64 = 22;
@@ -51,6 +54,8 @@ pub const OBJ_EXTPEN: u64 = 11;
 pub const O_TYPE: u64 = 0;
 const O_STOCK: u64 = 8;
 const O_USED: u64 = 16;
+/// With that number: DeleteObject was asked for it meanwhile, and it goes with the last DC that has it.
+const O_LEAVES: u64 = 1 << 32;
 // A pen: its style without the bits of ExtCreatePen, its width and colour; then for an extended pen all of the style, a brush
 // object of its own for a pattern or 0, and the style, the hatch and the lengths of dashes that the program gave.
 pub const P_STYLE: u64 = 24;
@@ -181,7 +186,9 @@ pub const D_PATH_FRESH: u64 = 448;
 const D_META_CLIP: u64 = 456;
 /// A printer's: its record of `printing`. D_BITMAP is its page, between StartPage and EndPage.
 const D_PRINTER: u64 = 464;
-const D_SIZE: u64 = 472;
+/// SetICMMode's.
+pub const D_ICM: u64 = 472;
+const D_SIZE: u64 = 480;
 /// How many bytes of a DC SaveDC keeps: all from D_KIND on, but the saved list and the cache.
 const D_STATE: u64 = D_SIZE;
 
@@ -207,7 +214,7 @@ pub fn object<S: Sys>(s: &S, h: u64) -> u64 {
     let h = h & 0xFFFFFFFF;
     if h < HANDLE_BASE || h & 3 != 0 { return 0; }
     let i = (h - HANDLE_BASE) / 4;
-    if i >= s.p(GDI_ROOM) { return 0; }
+    if i == 0 || i >= s.p(GDI_ROOM) { return 0; }
     peek(s.p(GDI_OBJECTS) + 8 * i)
 }
 pub fn of_type<S: Sys>(s: &S, h: u64, kind: u64) -> u64 {
@@ -223,20 +230,29 @@ pub fn new_object<S: Sys>(s: &S, kind: u64, size: u64) -> (u64, u64) {
     poke(o + O_TYPE, kind);
     (insert(s, o), o)
 }
+/// A handle for an object. The search goes on from the one before, whose number the table's first entry has, so that the handle
+/// of an object that is gone isn't another's at once: programs do delete one twice.
 fn insert<S: Sys>(s: &S, o: u64) -> u64 {
     let mut room = s.p(GDI_ROOM);
     let mut table = s.p(GDI_OBJECTS);
-    let mut i = 1u64;
+    let last = most(peek(table), STOCK_COUNT);
+    let mut i = last + 1;
     while i < room && peek(table + 8 * i) != 0 { i += 1; }
     if i >= room {
-        let more = if room == 0 { 1024 } else { 2 * room };
-        let t = keep(8 * more);
-        if table != 0 { copy(t, table, 8 * room); give_back(table); }
-        table = t;
-        room = more;
-        s.set_p(GDI_OBJECTS, table);
-        s.set_p(GDI_ROOM, room);
+        i = STOCK_COUNT + 1;
+        while i <= last && peek(table + 8 * i) != 0 { i += 1; }
+        if i > last {
+            i = room;
+            let t = keep(16 * room);
+            copy(t, table, 8 * room);
+            give_back(table);
+            table = t;
+            room = 2 * room;
+            s.set_p(GDI_OBJECTS, table);
+            s.set_p(GDI_ROOM, room);
+        }
     }
+    poke(table, i);
     poke(table + 8 * i, o);
     HANDLE_BASE + 4 * i
 }
@@ -390,6 +406,7 @@ fn defaults(d: u64) {
     poke(d + D_DC_BRUSH, 0xFFFFFF);
     poke(d + D_DC_PEN, 0);
     poke(d + D_CLIP, 0);
+    poke(d + D_ICM, 1);
 }
 /// A DC for a window: of its client area or the whole window, with the flags of GetDCEx: DCX_WINDOW 1,
 /// DCX_CLIPCHILDREN 8, DCX_CLIPSIBLINGS 0x10.
@@ -401,7 +418,10 @@ pub fn window_dc<S: Sys>(s: &S, w: u64, whole: bool, clip_children: bool) -> u64
     poke(d + D_FLAGS, f);
     // A class's own DC keeps its objects; this one starts as Windows' do.
     let cls = window::class_of_window(w);
-    let font = if cls != 0 && window::builtin_of(w) != 0 && peek(w + window::W_FONT) != 0 { peek(w + window::W_FONT) } else { stock_handle(13) };
+    let own = if cls != 0 && window::builtin_of(w) != 0 { peek(w + window::W_FONT) } else { 0 };
+    // The program may have deleted a control's font.
+    let font = if of_type(s, own, OBJ_FONT) != 0 { own } else { stock_handle(13) };
+    chosen(s, font);
     poke(d + D_FONT, font);
     h
 }
@@ -452,26 +472,36 @@ pub fn release<S: Sys>(s: &S, h: u64) -> bool {
 }
 fn free_dc<S: Sys>(s: &S, h: u64, d: u64) {
     if peek(d + D_PRINTER) != 0 { drop_page(s, h); printing::gone(s, peek(d + D_PRINTER)); }
-    for f in [D_PEN, D_BRUSH, D_FONT, D_BITMAP, D_PALETTE].iter() { unselect(s, peek(d + *f)); }
+    for f in CHOICES.iter() { unselect(s, peek(d + *f)); }
     if peek(d + D_CLIP) != 0 { region::free(peek(d + D_CLIP)); }
     if peek(d + D_META) != 0 { region::free(peek(d + D_META)); }
     if peek(d + D_EFFECTIVE) != 0 { region::free(peek(d + D_EFFECTIVE)); }
     region::free(peek(d + D_META_CLIP));
     gdi_shapes::free_path(peek(d + D_PATH));
     let mut saved = peek(d + D_SAVED);
-    while saved != 0 { let next = peek(saved); end_saved(saved); saved = next; }
+    while saved != 0 { let next = peek(saved); end_saved(s, saved); saved = next; }
     remove(s, h);
     give_back(d);
 }
 /// A saved state with its regions and its path.
-fn end_saved(saved: u64) {
+fn end_saved<S: Sys>(s: &S, saved: u64) {
     let d = saved + 8;
+    for f in CHOICES.iter() { unselect(s, peek(d + *f)); }
     region::free(peek(d + D_CLIP));
     region::free(peek(d + D_META_CLIP));
     gdi_shapes::free_path(peek(d + D_PATH));
     give_back(saved);
 }
-fn unselect<S: Sys>(s: &S, h: u64) { let o = object(s, h); if o != 0 && peek(o + O_USED) > 0 { poke(o + O_USED, peek(o + O_USED) - 1); } }
+/// One more DC, or saved state of one, has the object, and one fewer: then it goes if DeleteObject was called meanwhile.
+fn chosen<S: Sys>(s: &S, h: u64) { let o = object(s, h); if o != 0 { poke(o + O_USED, peek(o + O_USED) + 1); } }
+fn unselect<S: Sys>(s: &S, h: u64) {
+    let o = object(s, h);
+    if o == 0 || peek(o + O_USED) & 0xFFFFFFFF == 0 { return; }
+    let left = peek(o + O_USED) - 1;
+    poke(o + O_USED, left);
+    if left == O_LEAVES { poke(o + O_USED, 0); let _ = DeleteObject(s, h); }
+}
+const CHOICES: [u64; 5] = [D_PEN, D_BRUSH, D_FONT, D_BITMAP, D_PALETTE];
 /// The DCs of a window that is gone draw nowhere.
 pub fn window_gone<S: Sys>(s: &S, w: u64) {
     let room = s.p(GDI_ROOM);
@@ -490,17 +520,21 @@ pub fn window_of_dc<S: Sys>(s: &S, h: u64) -> u64 { let d = dc_of(s, h); if d ==
 
 // Drawing's targets.
 
+/// host/draw.c's Target, and where in it a DIB section's layout is that its pixels stand for, or 0.
+const TARGET_SIZE: u64 = 56;
+const T_GUEST: u64 = 48;
 /// The pixels a DC draws on and what of them it may: host/draw.c's Target, in scratch memory, or None for a DC
 /// that draws nowhere. `done` must follow the drawing.
 pub fn target<S: Sys>(s: &S, d: u64) -> Option<u64> {
     let kind = peek(d + D_KIND);
     refresh(s, d);
-    let t = scratch(s, 48);
+    let t = scratch(s, TARGET_SIZE);
+    poke(t + T_GUEST, 0);
     if kind == DC_MEMORY || kind == DC_PRINTER {
         let b = object(s, peek(d + D_BITMAP));
         if b == 0 { return None; }
         let (w, h) = (peek(b + M_WIDTH), peek(b + M_HEIGHT));
-        sync_in(s, b);
+        if !direct(b) { poke(t + T_GUEST, dib_layout(s, b)); }
         let (pixels, stride) = bitmap_pixels(b);
         poke(t, pixels); poke(t + 8, w); poke(t + 16, h); poke(t + 24, stride);
         poke(d + D_ORIGIN_X, 0); poke(d + D_ORIGIN_Y, 0);
@@ -552,14 +586,9 @@ fn effective<S: Sys>(s: &S, d: u64, bounds: Rect, generation: u64) -> u64 {
     poke(d + D_EFF_VERSION, peek(d + D_CLIP_VERSION));
     eff
 }
-/// After drawing: a window's surface is to be shown again; a DIB section's guest bits get what was drawn.
+/// After drawing: a window's surface is to be shown again. What was drawn is in a DIB section's guest bits already.
 pub fn done<S: Sys>(s: &S, d: u64) {
-    if peek(d + D_PRINTER) != 0 { return; }
-    if peek(d + D_KIND) == DC_MEMORY {
-        let b = object(s, peek(d + D_BITMAP));
-        if b != 0 { sync_out(s, b); }
-        return;
-    }
+    if peek(d + D_PRINTER) != 0 || peek(d + D_KIND) == DC_MEMORY { return; }
     let w = peek(d + D_WINDOW);
     if w != 0 {
         window::changed(s, window::top_of(s, w));
@@ -589,24 +618,32 @@ fn dib_layout<S: Sys>(s: &S, b: u64) -> u64 {
     poke(l + 56, peek(b + M_RED)); poke(l + 64, peek(b + M_GREEN)); poke(l + 72, peek(b + M_BLUE));
     l
 }
+/// The layout of the 32-bit pixels that a bitmap is drawn on by.
 fn own_layout<S: Sys>(s: &S, b: u64) -> u64 {
     let l = scratch(s, 80);
     fill(l, 0, 80);
-    poke(l, peek(b + M_PIXELS)); poke(l + 8, peek(b + M_WIDTH)); poke(l + 16, peek(b + M_HEIGHT));
-    poke(l + 24, 4 * peek(b + M_WIDTH)); poke(l + 32, 32);
+    let (pixels, stride) = bitmap_pixels(b);
+    poke(l, pixels); poke(l + 8, peek(b + M_WIDTH)); poke(l + 16, peek(b + M_HEIGHT));
+    poke(l + 24, stride); poke(l + 32, 32);
     l
 }
-fn sync_in<S: Sys>(s: &S, b: u64) {
-    if direct(b) { return; }
-    let from = dib_layout(s, b);
-    let to = own_layout(s, b);
+/// A layout cut down to `n` of its rows from `top` on.
+fn rows_of(l: u64, top: u64, n: u64) -> u64 { poke(l, peek(l).wrapping_add(peek(l + 24).wrapping_mul(top))); poke(l + 16, n); l }
+fn sync_in<S: Sys>(s: &S, b: u64) { rows_in(s, b, 0, peek(b + M_HEIGHT)); }
+fn sync_out<S: Sys>(s: &S, b: u64) { rows_out(s, b, 0, peek(b + M_HEIGHT)); }
+/// Rows of a DIB section's guest bits, counted from the top, into the pixels that stand for them.
+fn rows_in<S: Sys>(s: &S, b: u64, top: u64, n: u64) {
+    if direct(b) || n == 0 { return; }
+    let from = rows_of(dib_layout(s, b), top, n);
+    let to = rows_of(own_layout(s, b), top, n);
     s.gdi(G_CONVERT, from, to, 0, 0, 0, 0);
 }
-fn sync_out<S: Sys>(s: &S, b: u64) {
-    if direct(b) { return; }
-    let from = own_layout(s, b);
-    let to = dib_layout(s, b);
-    s.gdi(G_CONVERT, from, to, 0, 0, 0, 0);
+/// And back, but only the pixels that aren't what the guest's bits say already.
+fn rows_out<S: Sys>(s: &S, b: u64, top: u64, n: u64) {
+    if direct(b) || n == 0 { return; }
+    let from = rows_of(own_layout(s, b), top, n);
+    let to = rows_of(dib_layout(s, b), top, n);
+    s.gdi(G_CONVERT_CHANGED, from, to, 0, 0, 0, 0);
 }
 
 // Coordinates.
@@ -948,9 +985,9 @@ pub fn SelectObject<S: Sys>(s: &S, dc: u64, h: u64) -> Answer {
         // The clip goes back to the whole bitmap.
         poke(d + D_CLIP_VERSION, peek(d + D_CLIP_VERSION) + 1);
     }
-    unselect(s, old);
-    poke(o + O_USED, peek(o + O_USED) + 1);
+    chosen(s, h);
     poke(d + field, h);
+    unselect(s, old);
     Ok(old)
 }
 pub fn GetCurrentObject<S: Sys>(s: &S, dc: u64, kind: u64) -> Answer {
@@ -964,8 +1001,8 @@ pub fn DeleteObject<S: Sys>(s: &S, h: u64) -> Answer {
     if peek(o + O_STOCK) != 0 { return Ok(1); }
     let kind = peek(o + O_TYPE);
     if kind == OBJ_DC || kind == OBJ_MEMDC { return Ok(0); }
-    // An object that a DC has selected stays until it is unselected, as Windows' does: it is only marked.
-    if peek(o + O_USED) != 0 && kind != OBJ_REGION { return Ok(1); }
+    // An object that a DC has selected, or had when SaveDC was called, is only marked: it stays until the last of them lets it go.
+    if peek(o + O_USED) & 0xFFFFFFFF != 0 && kind != OBJ_REGION { poke(o + O_USED, peek(o + O_USED) | O_LEAVES); return Ok(1); }
     match kind {
         OBJ_EXTPEN => {
             if peek(o + P_STYLES) != 0 { give_back(peek(o + P_STYLES)); }
@@ -1107,6 +1144,8 @@ pub fn SaveDC<S: Sys>(s: &S, h: u64) -> Answer {
     poke(copy_at + 8 + D_PATH, gdi_shapes::copied_path(peek(d + D_PATH)));
     poke(copy_at + 8 + D_EFFECTIVE, 0);
     poke(copy_at + 8 + D_META, 0);
+    // What is selected now is needed again by RestoreDC, whatever the program does meanwhile.
+    for f in CHOICES.iter() { chosen(s, peek(d + *f)); }
     poke(copy_at, peek(d + D_SAVED));
     poke(d + D_SAVED, copy_at);
     let level = peek(d + D_SAVE_LEVEL) + 1;
@@ -1128,7 +1167,17 @@ pub fn RestoreDC<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
         if n == wanted {
             let (meta, eff, kind, window) = (peek(d + D_META), peek(d + D_EFFECTIVE), peek(d + D_KIND), peek(d + D_WINDOW));
             // A page that began or ended since stays as it is.
-            let page = if peek(d + D_PRINTER) != 0 { peek(d + D_BITMAP) } else { peek(saved + 8 + D_BITMAP) };
+            let (now, kept) = (peek(d + D_BITMAP), peek(saved + 8 + D_BITMAP));
+            let page = if peek(d + D_PRINTER) != 0 { now } else { kept };
+            // Each choice's use goes from the saved state to the DC, and what the DC had since is let go.
+            for f in [D_PEN, D_BRUSH, D_FONT, D_PALETTE].iter() { unselect(s, peek(d + *f)); }
+            if now != page {
+                let b = object(s, now);
+                if b != 0 && peek(b + M_DC) == d { poke(b + M_DC, 0); }
+                let b = object(s, page);
+                if b != 0 && peek(b + O_STOCK) == 0 && peek(b + M_DC) == 0 { poke(b + M_DC, d); }
+            }
+            unselect(s, if page == now { kept } else { now });
             region::free(peek(d + D_CLIP));
             region::free(peek(d + D_META_CLIP));
             gdi_shapes::free_path(peek(d + D_PATH));
@@ -1139,7 +1188,7 @@ pub fn RestoreDC<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
             poke(d + D_BITMAP, page);
             poke(d + D_CLIP_VERSION, peek(d + D_CLIP_VERSION) + 1000);
             give_back(saved);
-        } else { end_saved(saved); }
+        } else { end_saved(s, saved); }
         n -= 1;
     }
     poke(d + D_SAVE_LEVEL, (wanted - 1) as u64);
@@ -1157,7 +1206,9 @@ pub fn GetDeviceCaps<S: Sys>(s: &S, dc: u64, index: u64) -> Answer {
         8 | 118 => w as u64, 10 | 117 => h as u64,
         12 => 32, 14 => 1, 16 => 0xFFFFFFFF, 18 => 0xFFFFFFFF, 20 => 0, 22 => 0, 24 => 0xFFFFFFFF, 26 => 0,
         28 => 0xFF, 30 => 0xFE, 32 => 0xFF, 34 => 0x7807, 36 => 1, 38 => 0x7E99,
-        40 => 36, 42 => 36, 44 => 51, 88 | 90 => 96, 104 => 0, 106 => 20, 108 => 24, 116 => 60, 119 => 0, 120 => 0x1FF,
+        40 => 36, 42 => 36, 44 => 51, 88 | 90 => 96, 104 => 0, 106 => 20, 108 => 24, 116 => crate::display::refresh_rate(s), 119 => 0, 120 => 0x1FF,
+        // COLORMGMTCAPS: CM_GAMMA_RAMP, for SetDeviceGammaRamp.
+        121 => 2,
         _ => 0,
     })
 }
@@ -1482,7 +1533,10 @@ pub fn bitmap_read<S: Sys>(s: &S, h: u64, to: u64) -> bool {
     let o = of_type(s, h, OBJ_BITMAP);
     if o == 0 { return false; }
     sync_in(s, o);
-    copy(to, peek(o + M_PIXELS), 4 * peek(o + M_WIDTH) * peek(o + M_HEIGHT));
+    let (pixels, stride) = bitmap_pixels(o);
+    let (w, rows) = (peek(o + M_WIDTH), peek(o + M_HEIGHT));
+    let mut y = 0u64;
+    while y < rows { copy(to + 4 * w * y, pixels.wrapping_add(stride.wrapping_mul(y)), 4 * w); y += 1; }
     true
 }
 /// A new 32-bit bitmap of BGRA pixels from the runtime's memory.
@@ -1500,10 +1554,15 @@ pub fn map_bitmap_color<S: Sys>(s: &S, h: u64, from: u64, to: u64) {
     sync_in(s, o);
     let swap = |c: u64| -> u64 { ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF) };
     let (f, t) = (swap(from & 0xFFFFFF), swap(to & 0xFFFFFF));
-    let px = peek(o + M_PIXELS);
-    let n = peek(o + M_WIDTH) * peek(o + M_HEIGHT);
-    let mut i = 0u64;
-    while i < n { let c = peek32(px + 4 * i); if c & 0xFFFFFF == f { poke32(px + 4 * i, (c & 0xFF000000) | t); } i += 1; }
+    let (pixels, stride) = bitmap_pixels(o);
+    let (w, rows) = (peek(o + M_WIDTH), peek(o + M_HEIGHT));
+    let mut y = 0u64;
+    while y < rows {
+        let px = pixels.wrapping_add(stride.wrapping_mul(y));
+        let mut i = 0u64;
+        while i < w { let c = peek32(px + 4 * i); if c & 0xFFFFFF == f { poke32(px + 4 * i, (c & 0xFF000000) | t); } i += 1; }
+        y += 1;
+    }
     sync_out(s, o);
 }
 /// Draws 32-bit pixels of premultiplied alpha, `pw` by `ph`, stretched into a rectangle of a DC's logical
@@ -1811,10 +1870,14 @@ pub fn ExtCreateRegion<S: Sys>(s: &S, xform: u64, size: u64, at: u64) -> Answer 
         let f = |i: u64| -> f64 { f32::from_bits(peek32(p + 4 * i) as u32) as f64 };
         m = Map { a: f(0), b: f(1), c: f(2), d: f(3), e: f(4), f: f(5) };
     }
+    let from = s.span(at + head, 16 * n, READ)?;
     let out = region::new();
-    let mut i = 0u64;
+    // The upright ones are put together at once, as there may be thousands: a window's shape made from a picture.
+    let list = keep(32 * n);
+    let (mut i, mut many) = (0u64, 0u64);
     while i < n {
-        let r = window::read_rect(s, at + head + 16 * i)?;
+        let p = from + 16 * i;
+        let r = rect_of(peek32(p), peek32(p + 4), peek32(p + 8), peek32(p + 12));
         i += 1;
         if m.turned() {
             let part = gdi_shapes::box_region(s, m, r);
@@ -1823,8 +1886,13 @@ pub fn ExtCreateRegion<S: Sys>(s: &S, xform: u64, size: u64, at: u64) -> Answer 
             continue;
         }
         let ((x0, y0), (x1, y1)) = (m.of(r.l as f64, r.t as f64), m.of(r.r as f64, r.b as f64));
-        region::add(out, Rect::new(near(if x0 < x1 { x0 } else { x1 }), near(if y0 < y1 { y0 } else { y1 }), near(if x0 < x1 { x1 } else { x0 }), near(if y0 < y1 { y1 } else { y0 })));
+        let q = list + 32 * many;
+        poke(q, near(if x0 < x1 { x0 } else { x1 }) as u64); poke(q + 8, near(if y0 < y1 { y0 } else { y1 }) as u64);
+        poke(q + 16, near(if x0 < x1 { x1 } else { x0 }) as u64); poke(q + 24, near(if y0 < y1 { y1 } else { y0 }) as u64);
+        many += 1;
     }
+    region::append(out, list, many);
+    give_back(list);
     Ok(new_region(s, out))
 }
 
@@ -1938,8 +2006,8 @@ fn blit_with<S: Sys>(s: &S, to: u64, place: Place, from: u64, source: (i64, i64,
             match target(s, sd) {
                 Some(st) => {
                     // The source's pixels without its clip: all of them may be read.
-                    let n = scratch(s, 48);
-                    copy(n, st, 48);
+                    let n = scratch(s, TARGET_SIZE);
+                    copy(n, st, TARGET_SIZE);
                     let all = scratch(s, 32);
                     poke(all, 0); poke(all + 8, 0); poke(all + 16, peek(n + 8)); poke(all + 24, peek(n + 16));
                     poke(n + 32, 1); poke(n + 40, all);
@@ -1958,6 +2026,8 @@ fn blit_with<S: Sys>(s: &S, to: u64, place: Place, from: u64, source: (i64, i64,
         poke(bl + 40, ox as u64); poke(bl + 48, oy as u64); poke(bl + 56, (ox2 - ox) as u64); poke(bl + 64, (oy2 - oy) as u64);
         // Monochrome bitmaps take the destination's text and background colours.
         if mono(s, sd) { f |= 1; }
+        // HALFTONE.
+        if peek(d + D_STRETCH) == 4 { f |= 16; }
         if mono(s, d) { f |= 2; }
     } else if from == 0 && flags & 0xC == 0 && mono(s, d) { f |= 2; }
     poke(bl + 72, rop & 0xFFFFFFFF);
@@ -1995,8 +2065,8 @@ fn blit_with<S: Sys>(s: &S, to: u64, place: Place, from: u64, source: (i64, i64,
             let o = of_type(s, mask, OBJ_BITMAP);
             sync_in(s, o);
             let (pixels, stride) = bitmap_pixels(o);
-            let k = scratch(s, 48);
-            fill(k, 0, 48);
+            let k = scratch(s, TARGET_SIZE);
+            fill(k, 0, TARGET_SIZE);
             poke(k, pixels); poke(k + 8, peek(o + M_WIDTH)); poke(k + 16, peek(o + M_HEIGHT)); poke(k + 24, stride);
             poke(bl + 176, k); poke(bl + 184, mx as u64); poke(bl + 192, my as u64); poke(bl + 200, abs_i(sw) as u64); poke(bl + 208, abs_i(sh) as u64);
             poke(bl + 216, other); poke(bl + 224, if other == 0xFFFFFFFF { 1 } else { 0 });
@@ -2082,6 +2152,11 @@ pub fn GetPixel<S: Sys>(s: &S, h: u64, x: u64, y: u64) -> Answer {
     if let Some(t) = target(s, d) {
         let (dx, dy) = to_device(d, signed32(x) as i64, signed32(y) as i64);
         if dx >= 0 && dy >= 0 && (dx as u64) < peek(t + 8) && (dy as u64) < peek(t + 16) && region::has(peek(d + D_EFFECTIVE), dx, dy) {
+            if peek(t + T_GUEST) != 0 {
+                let at = scratch(s, 32);
+                poke(at, dx as u64); poke(at + 8, dy as u64); poke(at + 16, (dx + 1) as u64); poke(at + 24, (dy + 1) as u64);
+                s.gdi(G_BRING, t, at, 0, 0, 0, 0);
+            }
             let p = peek32(peek(t).wrapping_add((dy as u64).wrapping_mul(peek(t + 24))) + 4 * dx as u64);
             c = ((p >> 16) & 0xFF) | (p & 0xFF00) | ((p & 0xFF) << 16);
         }
@@ -2509,7 +2584,7 @@ pub fn GetTextCharset<S: Sys>(s: &S, h: u64) -> Answer { let d = dc_of(s, h); if
 pub fn GetTextCharsetInfo<S: Sys>(s: &S, h: u64, to: u64, _flags: u64) -> Answer { if to != 0 { s.clear(to, 24)?; } GetTextCharset(s, h) }
 /// A font's glyph of each unit of a text, 0 where it has none. They are those of the font's own table `cmap`, which GetFontData gives.
 /// With `lent` a character that only another of the Mac's fonts has gets a number from the top down, by which it is drawn from there.
-fn glyphs_of<S: Sys>(s: &S, font: u64, t: Wide, lent: bool) -> Wide {
+pub fn glyphs_of<S: Sys>(s: &S, font: u64, t: Wide, lent: bool) -> Wide {
     let g = scratch(s, 2 * t.count + 2);
     fill(g, 0, 2 * t.count + 2);
     if t.count != 0 { s.gdi(G_GLYPHS, font, t.at, t.count, g, if lent { 1 } else { 0 }, 0); }
@@ -2530,8 +2605,17 @@ pub fn GetGlyphIndicesW<S: Sys>(s: &S, h: u64, at: u64, count: u64, to: u64, fla
     s.set_t(crate::own::SCRATCH, mark);
     Ok(t.count)
 }
-/// GetFontLanguageInfo. Partial: 0 for each font, a plain one without ligatures or characters that are put in another order.
-pub fn GetFontLanguageInfo<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(0) }
+/// GetFontLanguageInfo: GCP_USEKERNING 8 for a font with a table of pairs; and for one with Hebrew letters GCP_REORDER 2, and with
+/// Arabic ones GCP_GLYPHSHAPE 0x10 as well. GCP_ERROR is 0x8000.
+pub fn GetFontLanguageInfo<S: Sys>(s: &S, h: u64) -> Answer {
+    let d = dc_of(s, h);
+    if d == 0 { return Ok(0x8000); }
+    let (font, _, _, _) = dc_font(s, d);
+    // "kern", as GetFontData takes it.
+    let pairs = crate::gdi_fonts::GetFontData(s, h, 0x6E72656B, 0, 0, 0)? != 0xFFFFFFFF;
+    let (hebrew, arabic) = (glyph_of(s, font, 0x5D0) != 0, glyph_of(s, font, 0x627) != 0);
+    Ok(if pairs { 8 } else { 0 } | if hebrew || arabic { 2 } else { 0 } | if arabic { 0x10 } else { 0 })
+}
 /// TextOut and ExtTextOut: by the text's alignment, its background, ETO_OPAQUE 2 and ETO_CLIPPED 4, and lpDx's
 /// advances. Of ETO_PDY's (0x2000) pairs only the steps along the line are used. With ETO_GLYPH_INDEX, 0x10, `t` is glyphs.
 fn text_out<S: Sys>(s: &S, h: u64, x: i64, y: i64, flags: u64, rect: u64, t: Wide, dx: u64) -> Answer {
@@ -2675,21 +2759,34 @@ pub fn CreateBitmap<S: Sys>(s: &S, w: u64, h: u64, planes: u64, depth: u64, bits
     let depth = if given == 1 { 1 } else { 32 };
     let o = bitmap_record(w as u64, h as u64, depth);
     let handle = insert(s, o);
-    if bits != 0 { set_bits(s, o, bits, given)?; }
+    if bits != 0 { set_bits(s, o, bits, given, 0xFFFFFFFFFFFF)?; }
     Ok(handle)
 }
-/// Bits of the old kind, rows a multiple of 16 bits, top down, into a bitmap.
-fn set_bits<S: Sys>(s: &S, o: u64, bits: u64, depth: u64) -> Result<u64, Fault> {
+/// The first `size` bytes of rows of the old kind, each a multiple of 16 bits and top down, into a bitmap. How many it took.
+fn set_bits<S: Sys>(s: &S, o: u64, bits: u64, depth: u64, size: u64) -> Result<u64, Fault> {
     let (w, h) = (peek(o + M_WIDTH), peek(o + M_HEIGHT));
     let stride = ((w * depth + 15) / 16) * 2;
-    let p = s.span(bits, stride * h, READ)?;
+    if stride == 0 { return Ok(0); }
+    let size = least(size, stride * h);
+    if size == 0 { return Ok(0); }
+    let p = s.span(bits, size, READ)?;
+    let (rows, rest) = (size / stride, size % stride);
+    if peek(o + M_DIB) != 0 {
+        // A DIB section's are its own bits.
+        let l = dib_layout(s, o);
+        let mut y = 0u64;
+        while y * stride < size { copy(peek(l).wrapping_add(peek(l + 24).wrapping_mul(y)), p + stride * y, if y < rows { stride } else { rest }); y += 1; }
+        return Ok(size);
+    }
     let from = scratch(s, 80);
     fill(from, 0, 80);
-    poke(from, p); poke(from + 8, w); poke(from + 16, h); poke(from + 24, stride); poke(from + 32, depth);
+    poke(from, p); poke(from + 8, w); poke(from + 16, rows); poke(from + 24, stride); poke(from + 32, depth);
     if depth <= 8 { let t = scratch(s, 1024); default_table(t, depth); poke(from + 40, t); poke(from + 48, 1 << depth); }
     let to = own_layout(s, o);
     s.gdi(G_CONVERT, from, to, 0, 0, 0, 0);
-    Ok(stride * h)
+    // The pixels of a row that isn't whole.
+    if rest * 8 / depth != 0 { poke(from + 8, least(w, rest * 8 / depth)); poke(from, p + stride * rows); poke(from + 16, 1); let to = rows_of(to, rows, 1); s.gdi(G_CONVERT, from, to, 0, 0, 0, 0); }
+    Ok(size)
 }
 /// BITMAP: bmType 0, bmWidth 4, bmHeight 8, bmWidthBytes 12, bmPlanes 16, bmBitsPixel 18, bmBits 24.
 pub fn CreateBitmapIndirect<S: Sys>(s: &S, at: u64) -> Answer { CreateBitmap(s, s.r32(at + 4)?, s.r32(at + 8)?, s.r16(at + 16)?, s.r16(at + 18)?, s.r64(at + 24)?) }
@@ -2914,40 +3011,56 @@ pub fn CreateDIBitmap<S: Sys>(s: &S, dc: u64, header: u64, init: u64, bits: u64,
     if init & 4 != 0 && bits != 0 && info != 0 { let _ = SetDIBits(s, dc, handle, 0, abs_i(h) as u64, bits, info, usage)?; }
     Ok(handle)
 }
-/// SetDIBits: rows of a DIB, from `start` counted from the bottom, into a bitmap.
+/// How many of the scan lines `start` to `start + lines` a DIB has, as `info` says it. They are counted from the DIB's origin, the
+/// lower left corner or, top down, the upper left one, and a band's memory begins with the first.
+fn band(info: Info, start: u64, lines: u64) -> u64 { let rows = abs_i(info.height) as u64; if start >= rows { 0 } else { least(lines, rows - start) } }
+/// The band of a DIB as 32-bit pixels, top down, in new memory: what is in memory is a DIB of so many rows.
+fn band_pixels<S: Sys>(s: &S, info: Info, n: u64, bits: u64, at: u64) -> Answer {
+    let mut part = info;
+    part.height = if info.height < 0 { -(n as i64) } else { n as i64 };
+    let packed = info.compression == 1 || info.compression == 2;
+    let size = if packed { s.r32(at + 20)? } else { dib_stride(info.width, info.depth) * n };
+    let p = s.span(bits, if size == 0 { 1 } else { size }, READ)?;
+    let to = keep(4 * info.width * n + 4);
+    if let Err(e) = convert_dib_to(s, part, p, to, info.width, n) { give_back(to); return Err(e); }
+    Ok(to)
+}
+/// SetDIBits: a band of a DIB's rows into the same rows of a bitmap.
 pub fn SetDIBits<S: Sys>(s: &S, _dc: u64, bitmap: u64, start: u64, lines: u64, bits: u64, at: u64, usage: u64) -> Answer {
     let o = of_type(s, bitmap, OBJ_BITMAP);
     if o == 0 { return Ok(0); }
     let info = parse_info(s, at, usage)?;
     if !sound(info) { return crate::k_base::fail(s, 87); }
     let (w, h) = (peek(o + M_WIDTH), peek(o + M_HEIGHT));
-    let rows = abs_i(info.height) as u64;
-    let bits_size = if info.compression == 1 || info.compression == 2 { s.r32(at + 20)? } else { dib_stride(info.width, info.depth) * rows };
-    let p = s.span(bits, if bits_size == 0 { 1 } else { bits_size }, READ)?;
-    let tmp = keep(4 * info.width * rows + 4);
-    if let Err(e) = convert_dib_to(s, info, p, tmp, info.width, rows) { give_back(tmp); return Err(e); }
-    sync_in(s, o);
+    let start = start & 0xFFFFFFFF;
+    let n = band(info, start, lines & 0xFFFFFFFF);
+    if n == 0 || start >= h { return Ok(0); }
+    let tmp = band_pixels(s, info, n, bits, at)?;
+    // How many the bitmap has too, and where its first of them from the top is.
+    let set = least(n, h - start);
+    let top = if info.height < 0 { start } else { h - start - set };
+    let first = if info.height < 0 { 0 } else { n - set };
+    rows_in(s, o, top, set);
     let (pixels, stride) = bitmap_pixels(o);
-    let (start, lines) = (start & 0xFFFFFFFF, lines & 0xFFFFFFFF);
-    // Rows `start` to `start + lines` from the bottom of the DIB go to the same rows of the bitmap.
-    let cw = if info.width < w { info.width } else { w };
+    let cw = least(info.width, w);
     let mut i = 0u64;
-    while i < lines && start + i < rows && start + i < h {
-        let from_row = rows - 1 - (start + i);
-        let to_row = h - 1 - (start + i);
-        copy(pixels.wrapping_add(stride.wrapping_mul(to_row)), tmp + 4 * info.width * from_row, 4 * cw);
-        i += 1;
-    }
-    sync_out(s, o);
+    while i < set { copy(pixels.wrapping_add(stride.wrapping_mul(top + i)), tmp + 4 * info.width * (first + i), 4 * cw); i += 1; }
+    rows_out(s, o, top, set);
     give_back(tmp);
-    Ok(i)
+    Ok(set)
 }
 /// GetDIBits: rows of a bitmap as a DIB of the format that the header asks for; with no bits, the header filled.
 pub fn GetDIBits<S: Sys>(s: &S, _dc: u64, bitmap: u64, start: u64, lines: u64, bits: u64, at: u64, usage: u64) -> Answer {
     let o = of_type(s, bitmap, OBJ_BITMAP);
     if o == 0 { return Ok(0); }
     let (w, h) = (peek(o + M_WIDTH), peek(o + M_HEIGHT));
-    let depth = s.r16(at + 14)?;
+    let size = s.r32(at)?;
+    let depth = s.r16(at + if size == 12 { 10 } else { 14 })?;
+    if size == 12 && (bits == 0 || depth == 0) {
+        s.w16(at + 4, w)?; s.w16(at + 6, h)?; s.w16(at + 8, 1)?;
+        if depth == 0 { s.w16(at + 10, peek(o + M_DEPTH))?; } else { give_table(s, o, depth, at + 12, 3)?; }
+        return Ok(h);
+    }
     if bits == 0 || depth == 0 {
         // The header of the bitmap's own format.
         let own_depth = peek(o + M_DEPTH);
@@ -2962,47 +3075,54 @@ pub fn GetDIBits<S: Sys>(s: &S, _dc: u64, bitmap: u64, start: u64, lines: u64, b
             if s.r32(at + 16)? == 3 { s.w32(at + 40, 0xFF0000)?; s.w32(at + 44, 0xFF00)?; s.w32(at + 48, 0xFF)?; }
         } else { s.w32(at + 16, if d == 16 || d == 32 { if peek(o + M_RED) != 0 || screens { 3 } else { 0 } } else { 0 })?; }
         s.w32(at + 20, dib_stride(w, d) * h)?;
-        if d <= 8 && depth != 0 {
-            let colors = 1u64 << d;
-            if d == 1 { s.w32(at + 40, 0)?; s.w32(at + 44, 0xFFFFFF)?; }
-            else { let mut i = 0u64; while i < colors { s.w32(at + 40 + 4 * i, 0)?; i += 1; } }
-        }
+        if depth != 0 && usage & 0xFFFFFFFF != 1 { give_table(s, o, d, at + size, 4)?; }
         return Ok(h);
     }
     let info = parse_info(s, at, usage)?;
     if !sound(info) { return crate::k_base::fail(s, 87); }
-    let rows = abs_i(info.height) as u64;
     let stride = dib_stride(info.width, info.depth);
-    sync_in(s, o);
-    let (pixels, pstride) = bitmap_pixels(o);
-    let (start, lines) = (start & 0xFFFFFFFF, lines & 0xFFFFFFFF);
-    let out = s.span(bits, stride * rows, WRITE)?;
-    // The colour table for 8 bits and fewer is a fixed one: black and white, or Windows' 16 and 256.
-    if info.depth <= 8 && !info.pal {
-        let colors = 1u64 << info.depth;
-        let t = s.span(at + info.header, 4 * colors, WRITE)?;
-        default_table(t, info.depth);
-    }
+    let start = start & 0xFFFFFFFF;
+    let n = band(info, start, lines & 0xFFFFFFFF);
+    if n == 0 || start >= h { return Ok(0); }
+    let out = s.span(bits, stride * n, WRITE)?;
+    let had = least(n, h - start);
+    if !info.pal { give_table(s, o, info.depth, at + info.header, if info.header == 12 { 3 } else { 4 })?; }
     let mut info2 = parse_info(s, at, usage)?;
     // All of that table: how many colours the header says are used is nothing that a program has to fill in here.
     if info.depth <= 8 && !info.pal && info.header != 12 { info2.table = s.span(at + info.header, 4 << info.depth, READ)?; info2.colors = 1 << info.depth; }
-    let from = scratch(s, 80);
-    fill(from, 0, 80);
+    // The band's first row in memory is the one next to the DIB's origin.
+    let top = if info.height < 0 { start } else { h - start - had };
+    let (first, way) = if info.height < 0 { (out, stride) } else { (out + stride * (had - 1), (0u64).wrapping_sub(stride)) };
+    if own_table(o, info.depth) && !info.pal {
+        // The same format: the indexes stay what they are, also where a table has a color twice.
+        let l = rows_of(dib_layout(s, o), top, had);
+        let mut i = 0u64;
+        while i < had { copy(first.wrapping_add(way.wrapping_mul(i)), peek(l).wrapping_add(peek(l + 24).wrapping_mul(i)), least(stride, peek(o + M_DIB_STRIDE))); i += 1; }
+        return Ok(had);
+    }
+    rows_in(s, o, top, had);
+    let from = rows_of(own_layout(s, o), top, had);
     let to = scratch(s, 80);
     fill(to, 0, 80);
+    poke(to, first); poke(to + 8, info.width); poke(to + 16, had); poke(to + 24, way); poke(to + 32, info.depth);
+    poke(to + 40, info2.table); poke(to + 48, info2.colors); poke(to + 56, info2.red); poke(to + 64, info2.green); poke(to + 72, info2.blue);
+    s.gdi(G_CONVERT, from, to, 0, 0, 0, 0);
+    Ok(had)
+}
+/// Whether a bitmap is a DIB section of that many bits with colors of its own.
+fn own_table(o: u64, depth: u64) -> bool { depth <= 8 && peek(o + M_DIB) != 0 && peek(o + M_DEPTH) == depth && peek(o + M_TABLE) != 0 }
+/// The colors of a bitmap as a DIB of 8 bits and fewer, for its header, each `entry` bytes: its own, or black and white, or
+/// Windows' 16 or 256.
+fn give_table<S: Sys>(s: &S, o: u64, depth: u64, to: u64, entry: u64) -> Result<(), Fault> {
+    if depth > 8 || depth == 0 { return Ok(()); }
+    let n = 1u64 << depth;
+    let t = scratch(s, 1024);
+    fill(t, 0, 1024);
+    if own_table(o, depth) { copy(t, peek(o + M_TABLE), 4 * least(n, peek(o + M_COLORS))); } else { default_table(t, depth); }
+    let p = s.span(to, entry * n, WRITE)?;
     let mut i = 0u64;
-    while i < lines && start + i < rows && start + i < h {
-        let bitmap_row = h - 1 - (start + i);
-        let dib_row = if info.height < 0 { start + i } else { rows - 1 - (start + i) };
-        let _ = dib_row;
-        poke(from, pixels.wrapping_add(pstride.wrapping_mul(bitmap_row))); poke(from + 8, w); poke(from + 16, 1); poke(from + 24, 4 * w); poke(from + 32, 32);
-        let row_at = if info.height < 0 { out + stride * (rows - 1 - (start + i)) } else { out + stride * (start + i) };
-        poke(to, row_at); poke(to + 8, info.width); poke(to + 16, 1); poke(to + 24, stride); poke(to + 32, info.depth);
-        poke(to + 40, info2.table); poke(to + 48, info2.colors); poke(to + 56, info2.red); poke(to + 64, info2.green); poke(to + 72, info2.blue);
-        s.gdi(G_CONVERT, from, to, 0, 0, 0, 0);
-        i += 1;
-    }
-    Ok(i)
+    while i < n { copy(p + entry * i, t + 4 * i, entry); i += 1; }
+    Ok(())
 }
 fn default_table(t: u64, depth: u64) {
     if depth == 1 { poke32(t, 0); poke32(t + 4, 0xFFFFFF); return; }
@@ -3050,7 +3170,12 @@ pub fn GetBitmapBits<S: Sys>(s: &S, bitmap: u64, size: u64, to: u64) -> Answer {
     if to == 0 { return Ok(need); }
     let size = size & 0xFFFFFFFF;
     let rows = if size < need { size / stride } else { h };
-    sync_in(s, o);
+    if peek(o + M_DIB) != 0 {
+        let (l, out) = (dib_layout(s, o), s.span(to, stride * rows, WRITE)?);
+        let mut y = 0u64;
+        while y < rows { copy(out + stride * y, peek(l).wrapping_add(peek(l + 24).wrapping_mul(y)), stride); y += 1; }
+        return Ok(stride * rows);
+    }
     let (pixels, pstride) = bitmap_pixels(o);
     let from = scratch(s, 80);
     fill(from, 0, 80);
@@ -3062,12 +3187,10 @@ pub fn GetBitmapBits<S: Sys>(s: &S, bitmap: u64, size: u64, to: u64) -> Answer {
     s.gdi(G_CONVERT, from, out, 0, 0, 0, 0);
     Ok(stride * rows)
 }
-pub fn SetBitmapBits<S: Sys>(s: &S, bitmap: u64, _size: u64, at: u64) -> Answer {
+pub fn SetBitmapBits<S: Sys>(s: &S, bitmap: u64, size: u64, at: u64) -> Answer {
     let o = of_type(s, bitmap, OBJ_BITMAP);
     if o == 0 { return Ok(0); }
-    let n = set_bits(s, o, at, peek(o + M_DEPTH))?;
-    sync_out(s, o);
-    Ok(n)
+    set_bits(s, o, at, peek(o + M_DEPTH), size & 0xFFFFFFFF)
 }
 pub fn GetBitmapDimensionEx<S: Sys>(s: &S, _bitmap: u64, to: u64) -> Answer { give_size(s, to, 0, 0)?; Ok(1) }
 pub fn SetBitmapDimensionEx<S: Sys>(s: &S, _bitmap: u64, _w: u64, _h: u64, to: u64) -> Answer { if to != 0 { give_size(s, to, 0, 0)?; } Ok(1) }
@@ -3081,43 +3204,45 @@ pub fn bitmap_info<S: Sys>(s: &S, bitmap: u64) -> Option<(u64, u64, u64, u64)> {
 }
 pub fn bitmap_depth<S: Sys>(s: &S, bitmap: u64) -> u64 { let o = of_type(s, bitmap, OBJ_BITMAP); if o == 0 { 0 } else { peek(o + M_DEPTH) } }
 
-/// StretchDIBits and SetDIBitsToDevice: a DIB's pixels drawn through a bitmap of the runtime's.
+/// StretchDIBits: a DIB's pixels drawn through a bitmap of the runtime's.
 pub fn StretchDIBits<S: Sys>(s: &S, h: u64, x: u64, y: u64, w: u64, hh: u64, sx: u64, sy: u64, sw: u64, sh: u64, bits: u64, at: u64, usage: u64, rop: u64) -> Answer {
+    draw_dib(s, h, (x, y, w, hh), (sx, sy, sw, sh), 0, 0xFFFFFFFF, bits, at, usage, rop)
+}
+/// Draws a band of a DIB, `lines` of its rows from `start` on. The rectangles are a DC's and the whole DIB's; how many rows the
+/// band has is the answer.
+fn draw_dib<S: Sys>(s: &S, h: u64, to: (u64, u64, u64, u64), of: (u64, u64, u64, u64), start: u64, lines: u64, bits: u64, at: u64, usage: u64, rop: u64) -> Answer {
     let d = dc_of(s, h);
     if d == 0 || bits == 0 { return Ok(0); }
     let info = parse_info(s, at, usage)?;
     if !sound(info) { return crate::k_base::fail(s, 87); }
     let rows = abs_i(info.height) as u64;
-    let bits_size = if info.compression == 1 || info.compression == 2 { s.r32(at + 20)? } else { dib_stride(info.width, info.depth) * rows };
-    let p = s.span(bits, if bits_size == 0 { 1 } else { bits_size }, READ)?;
-    let mem = keep(4 * info.width * rows + 4);
+    let n = band(info, start, lines);
+    if n == 0 { return Ok(0); }
     let mark = s.t(crate::own::SCRATCH);
-    if let Err(e) = convert_dib_to(s, info, p, mem, info.width, rows) { give_back(mem); return Err(e); }
+    let mem = band_pixels(s, info, n, bits, at)?;
     // A memory DC of the runtime's for the pixels.
     let o = keep(M_SIZE);
     poke(o + O_TYPE, OBJ_BITMAP);
-    poke(o + M_WIDTH, info.width); poke(o + M_HEIGHT, rows); poke(o + M_DEPTH, 32); poke(o + M_PIXELS, mem);
+    poke(o + M_WIDTH, info.width); poke(o + M_HEIGHT, n); poke(o + M_DEPTH, 32); poke(o + M_PIXELS, mem);
     let bh = insert(s, o);
     let (mh, md) = new_dc(s, DC_MEMORY, 0);
     poke(md + D_BITMAP, bh);
-    // The source's y is from the DIB's bottom for a bottom-up one.
-    let (sx, sy, sw, sh) = (signed32(sx) as i64, signed32(sy) as i64, signed32(sw) as i64, signed32(sh) as i64);
-    let top_y = if info.height > 0 { rows as i64 - sy - sh } else { sy };
-    let r = blit(s, h, signed32(x) as i64, signed32(y) as i64, signed32(w) as i64, signed32(hh) as i64, mh, sx, top_y, sw, sh, rop, 0, 0, 0);
+    // The source's y is from the DIB's bottom for a bottom-up one. The band's first row from the top is the DIB's row `above`.
+    let (sx, sy, sw, sh) = (signed32(of.0) as i64, signed32(of.1) as i64, signed32(of.2) as i64, signed32(of.3) as i64);
+    let (top_y, above) = if info.height > 0 { (rows as i64 - sy - sh, rows - start - n) } else { (sy, start) };
+    let r = blit(s, h, signed32(to.0) as i64, signed32(to.1) as i64, signed32(to.2) as i64, signed32(to.3) as i64, mh, sx, top_y - above as i64, sw, sh, rop, 0, 0, 0);
     free_dc(s, mh, md);
     remove(s, bh);
     give_back(mem);
     give_back(o);
     s.set_t(crate::own::SCRATCH, mark);
     r?;
-    Ok(rows)
+    Ok(n)
 }
+/// SetDIBitsToDevice: the array may have only a band of the DIB, `lines` rows from `start` on, for programs that draw a large
+/// picture bit by bit. `sy` is counted from the DIB's origin.
 pub fn SetDIBitsToDevice<S: Sys>(s: &S, h: u64, x: u64, y: u64, w: u64, hh: u64, sx: u64, sy: u64, start: u64, lines: u64, bits: u64, at: u64, usage: u64) -> Answer {
-    // The rows given are `start` to `start + lines` from the bottom; sy counts from the bottom too.
-    let info = parse_info(s, at, usage)?;
-    let rows = abs_i(info.height) as u64;
-    let _ = (start, lines, rows);
-    StretchDIBits(s, h, x, y, w, hh, sx, sy, w, hh, bits, at, usage, 0xCC0020)
+    draw_dib(s, h, (x, y, w, hh), (sx, sy, w, hh), start & 0xFFFFFFFF, lines & 0xFFFFFFFF, bits, at, usage, 0xCC0020)
 }
 
 // Palettes.
@@ -3139,7 +3264,9 @@ pub fn SelectPalette<S: Sys>(s: &S, h: u64, pal: u64, _background: u64) -> Answe
     let d = dc_of(s, h);
     if d == 0 || of_type(s, pal, OBJ_PAL) == 0 { return Ok(0); }
     let old = peek(d + D_PALETTE);
+    chosen(s, pal);
     poke(d + D_PALETTE, pal);
+    unselect(s, old);
     Ok(old)
 }
 pub fn RealizePalette<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(0) }

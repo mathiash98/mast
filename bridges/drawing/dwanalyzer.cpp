@@ -456,10 +456,55 @@ public:
         return S_OK;
     }
 };
-Mapped map_text(IDWriteFontFallback *by, const WCHAR *text, size_t count, const std::u16string &locale, FamiliesPtr families, const WCHAR *family, UINT weight, UINT stretch, UINT style) {
+// A layout's text for a fallback that is the program's own object, which may keep it. The program reads the strings where they are.
+class LayoutText final : public Object<IDWriteTextAnalysisSource> {
+    std::vector<WCHAR> text, locale;
+    UINT reading;
+public:
+    LayoutText(const std::u16string &t, const std::u16string &l, UINT reading) : text(t.begin(), t.end()), locale(l.begin(), l.end()), reading(reading) { locale.push_back(0); }
+    HRESULT GetTextAtPosition(UINT at, mbi::out<const WCHAR *> out, UINT *length) override {
+        if (!out || !length) return E_INVALIDARG;
+        WCHAR *all = at < text.size() ? shown(text.data(), 2 * text.size()) : nullptr;
+        *out.to = all ? all + at : nullptr;
+        *length = all ? UINT(text.size()) - at : 0;
+        return S_OK;
+    }
+    HRESULT GetTextBeforePosition(UINT at, mbi::out<const WCHAR *> out, UINT *length) override {
+        if (!out || !length) return E_INVALIDARG;
+        WCHAR *all = at && at <= text.size() ? shown(text.data(), 2 * text.size()) : nullptr;
+        *out.to = all;
+        *length = all ? at : 0;
+        return S_OK;
+    }
+    UINT GetParagraphReadingDirection() override { return reading; }
+    HRESULT GetLocaleName(UINT at, UINT *length, mbi::out<const WCHAR *> out) override {
+        if (!out || !length) return E_INVALIDARG;
+        *out.to = shown(locale.data(), 2 * locale.size());
+        *length = at < text.size() ? UINT(text.size()) - at : 0;
+        return S_OK;
+    }
+    HRESULT GetNumberSubstitution(UINT at, UINT *length, IDWriteNumberSubstitution **out) override {
+        if (!out || !length) return E_INVALIDARG;
+        *out = nullptr;
+        *length = at < text.size() ? UINT(text.size()) - at : 0;
+        return S_OK;
+    }
+};
+Mapped map_text(IDWriteFontFallback *by, const std::u16string &text, size_t at, size_t count, UINT reading, const std::u16string &locale, IDWriteFontCollection *collection, const WCHAR *family, UINT weight, UINT stretch, UINT style) {
     Ref<Fallback> f = own<Fallback>(by);
-    if (by && !f) MISSING("IDWriteTextFormat1::SetFontFallback with an object of the program's own");
-    return map_with(f ? &f->rules : nullptr, !f || f->system, text, count, locale, families, family, weight, stretch, style);
+    if (by && !f) {
+        Ref<IDWriteTextAnalysisSource> source(new LayoutText(text, locale, reading));
+        UINT mapped = 0;
+        float scale = 1;
+        IDWriteFont *font = nullptr;
+        HRESULT r = by->MapCharacters(source.get(), UINT(at), UINT(count), collection, family, weight, style, stretch, &mapped, &font, &scale);
+        EntryPtr e = entry_of(font);
+        bool other = font && !e;
+        if (font) font->Release();
+        // Without a font it says that none has these characters. An error, or a font object of its own making, is the system's to answer.
+        if (r >= 0 && mapped && !other) return { std::min<size_t>(mapped, count), e, scale > 0 && std::isfinite(scale) ? scale : 1 };
+    }
+    return map_with(f ? &f->rules : nullptr, !f || f->system, text.data() + at, count, locale, families_of(collection), family, weight, stretch, style);
 }
 IDWriteFontFallback1 *system_fallback() { return new Fallback({}, true); }
 

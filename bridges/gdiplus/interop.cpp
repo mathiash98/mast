@@ -311,7 +311,7 @@ Bitmap *bitmap_from_dib(const BYTE *at, const BYTE *bits, size_t room) {
     uint32_t compression = core ? 0 : u32(16), used = core ? 0 : u32(32);
     bool down = h < 0;
     h = std::abs(h);
-    if (w <= 0 || h <= 0 || w > 65536 || h > 65536) return nullptr;
+    if (!fits(w, h, std::max(depth, depth <= 8 ? 8 : 32))) return nullptr;
     size_t place = size;
     uint32_t mask[4] = {};
     if (compression == 3 || compression == 6) {

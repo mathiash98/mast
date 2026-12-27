@@ -90,8 +90,8 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `EnumFontsW` | gdi32.dll | implemented | `runtime/src/gdi_fonts.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enumfontsw) | – | Waits | Waits |
 | `EnumFormsA` | winspool.drv | implemented | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-enumformsa) | – | Waits | Waits |
 | `EnumFormsW` | winspool.drv | implemented | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-enumformsw) | – | Waits | Waits |
-| `EnumICMProfilesA` | gdi32.dll | stub | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enumicmprofilesa) | – | Waits | Waits |
-| `EnumICMProfilesW` | gdi32.dll | stub | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enumicmprofilesw) | – | Waits | Waits |
+| `EnumICMProfilesA` | gdi32.dll | implemented | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enumicmprofilesa) | – | Waits | Waits |
+| `EnumICMProfilesW` | gdi32.dll | implemented | `runtime/src/gdi_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-enumicmprofilesw) | – | Waits | Waits |
 | `EnumJobsA` | winspool.drv | partial | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-enumjobsa) | – | Waits | Waits |
 | `EnumJobsW` | winspool.drv | partial | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-enumjobsw) | – | Waits | Waits |
 | `EnumLanguageGroupLocalesA` | kernelbase.dll, kernel32.dll | implemented | `runtime/src/k_formats.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-enumlanguagegrouplocalesa) | – | Waits | Waits |

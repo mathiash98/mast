@@ -32,29 +32,163 @@ pub fn way(c: u64) -> u64 {
     if c < 0x41 || (c > 0x5A && c < 0x61) || (c > 0x7A && c < 0xAA) || (c >= 0x2000 && c < 0x2070) || (c >= 0x3000 && c < 0x3004) { return 2; }
     0
 }
-/// ScriptItemize: SCRIPT_ITEM is the first character and its SCRIPT_ANALYSIS; one more item than there are ends the list.
+// The kinds of characters that Unicode's rules of direction, UAX #9 (https://www.unicode.org/reports/tr9/), tell apart, from the
+// ranges of its data: L, R, AL, EN and AN (numbers), ES, ET and CS (what stands in and about numbers), NSM (marks), BN (nothing to be
+// seen), B (a paragraph's end), S (a tab), and all that is neutral.
+const L: u64 = 0;
+const R: u64 = 1;
+const AL: u64 = 2;
+const EN: u64 = 3;
+const AN: u64 = 4;
+const ES: u64 = 5;
+const ET: u64 = 6;
+const CS: u64 = 7;
+const NSM: u64 = 8;
+const BN: u64 = 9;
+const B: u64 = 10;
+const TAB: u64 = 11;
+const ON: u64 = 12;
+fn kind_of(c: u64) -> u64 {
+    let within = |from: u64, to: u64| -> bool { c >= from && c <= to };
+    // The forms of full width are as those of ASCII.
+    let c = if within(0xFF01, 0xFF5E) { c - 0xFEE0 } else { c };
+    let within = |from: u64, to: u64| -> bool { c >= from && c <= to };
+    if within(0x30, 0x39) || within(0x6F0, 0x6F9) || c == 0xB2 || c == 0xB3 || c == 0xB9 || c == 0x2070 || within(0x2074, 0x2079) || within(0x2080, 0x2089) { return EN; }
+    if within(0x41, 0x5A) || within(0x61, 0x7A) { return L; }
+    if c < 0xC0 {
+        return match c {
+            0xA | 0xD | 0x1C | 0x1D | 0x1E | 0x85 => B, 9 | 0xB | 0x1F => TAB, 0xC | 0x20 => ON, 0x2B | 0x2D => ES, 0x2C | 0x2E | 0x2F | 0x3A | 0xA0 => CS,
+            0x23 | 0x24 | 0x25 | 0xA2 | 0xA3 | 0xA4 | 0xA5 | 0xB0 | 0xB1 => ET, 0xAA | 0xB5 | 0xBA => L, _ => if c < 0x20 || within(0x7F, 0x9F) || c == 0xAD { BN } else { ON },
+        };
+    }
+    if c == 0xD7 || c == 0xF7 { return ON; }
+    if c < 0x300 { return L; }
+    if c < 0x590 { return if c < 0x370 || within(0x483, 0x489) { NSM } else { L }; }
+    if c < 0x900 {
+        if within(0x591, 0x5BD) || c == 0x5BF || c == 0x5C1 || c == 0x5C2 || c == 0x5C4 || c == 0x5C5 || c == 0x5C7 || within(0x610, 0x61A) || within(0x64B, 0x65F) || c == 0x670 { return NSM; }
+        if within(0x6D6, 0x6DC) || within(0x6DF, 0x6E4) || c == 0x6E7 || c == 0x6E8 || within(0x6EA, 0x6ED) || c == 0x711 || within(0x730, 0x74A) || within(0x7A6, 0x7B0) || within(0x7EB, 0x7F3) { return NSM; }
+        if within(0x600, 0x605) || within(0x660, 0x669) || c == 0x66B || c == 0x66C || c == 0x6DD || c == 0x8E2 { return AN; }
+        if within(0x8D3, 0x8FF) { return NSM; }
+        if c == 0x609 || c == 0x60A || c == 0x66A { return ET; }
+        if c == 0x60C { return CS; }
+        if c == 0x606 || c == 0x607 || c == 0x60E || c == 0x60F || c == 0x6DE || c == 0x6E9 { return ON; }
+        return if within(0x600, 0x7BF) || c >= 0x860 { AL } else { R };
+    }
+    if within(0x2000, 0x2BFF) {
+        if within(0x200B, 0x200D) || within(0x202A, 0x202E) || within(0x2060, 0x206F) { return BN; }
+        if within(0x20D0, 0x20F0) { return NSM; }
+        if c == 0x2029 { return B; }
+        if c == 0x207A || c == 0x207B || c == 0x208A || c == 0x208B || c == 0x2212 { return ES; }
+        if within(0x2030, 0x2034) || within(0x20A0, 0x20CF) || c == 0x212E || c == 0x2213 { return ET; }
+        if c == 0x202F || c == 0x2044 { return CS; }
+        // Letters among the signs: superscripts, those of `Letterlike Symbols`, Roman numbers and Braille.
+        if c == 0x200E || c == 0x2071 || c == 0x207F || within(0x2090, 0x209C) || c == 0x2102 || c == 0x2107 || within(0x210A, 0x2113) || c == 0x2115 || within(0x2119, 0x211D) || c == 0x2124 || c == 0x2126 || c == 0x2128
+            || within(0x212A, 0x212D) || within(0x212F, 0x2139) || within(0x2160, 0x2188) || within(0x249C, 0x24E9) || within(0x2800, 0x28FF) { return L; }
+        return if c == 0x200F { R } else { ON };
+    }
+    if within(0x3000, 0x3004) || within(0x3008, 0x3020) || c == 0x3030 || c == 0x30FB { return ON; }
+    if c >= 0xFB1D && c < 0xFF00 {
+        if c == 0xFB1E || within(0xFE00, 0xFE0F) || within(0xFE20, 0xFE2F) { return NSM; }
+        if c == 0xFB29 { return ES; }
+        if c <= 0xFB4F { return R; }
+        if c == 0xFD3E || c == 0xFD3F || within(0xFE10, 0xFE6F) { return ON; }
+        return if c == 0xFEFF { BN } else { AL };
+    }
+    L
+}
+/// The levels of a text by those rules, a byte each: W1 to W7, N1, N2, I1 and I2. Bit 7 is for a number in text from right to left.
+/// Partial: characters that embed a direction or isolate one aren't followed, nor are pairs of brackets.
+fn levels(text: u64, count: u64, base: u64, to: u64) {
+    let way = |level: u64| -> u64 { if level & 1 != 0 { R } else { L } };
+    // W1, W2 and W3: a mark is as what it stands on, and the last letter says of which kind a number is.
+    let (mut last, mut letter, mut i) = (way(base), way(base), 0u64);
+    while i < count {
+        let k = match kind_of(peek16(text + 2 * i)) { NSM | BN => if last == B || last == TAB { ON } else { last }, EN if letter == AL => AN, k => k };
+        if k == L || k == R || k == AL { letter = k; } else if k == B { letter = way(base); }
+        last = k;
+        poke8(to + i, if k == AL { R } else { k });
+        i += 1;
+    }
+    // W4: one sign between two numbers.
+    i = 1;
+    while i + 1 < count {
+        let (a, k, b) = (peek8(to + i - 1), peek8(to + i), peek8(to + i + 1));
+        if a == b && ((k == ES && a == EN) || (k == CS && (a == EN || a == AN))) { poke8(to + i, a); }
+        i += 1;
+    }
+    // W5 to W7: signs before and after a number belong to it, others are neutral; and a number after a letter from left to right
+    // goes with it.
+    i = 0;
+    letter = way(base);
+    while i < count {
+        let k = peek8(to + i);
+        if k == ET {
+            let mut e = i;
+            while e < count && peek8(to + e) == ET { e += 1; }
+            let number = (i != 0 && peek8(to + i - 1) == EN) || (e < count && peek8(to + e) == EN);
+            while i < e { poke8(to + i, if number { EN } else { ON }); i += 1; }
+            continue;
+        }
+        if k == ES || k == CS { poke8(to + i, ON); }
+        i += 1;
+    }
+    i = 0;
+    while i < count {
+        let k = peek8(to + i);
+        if k == L || k == R { letter = k; } else if k == B { letter = way(base); } else if k == EN && letter == L { poke8(to + i, L); }
+        i += 1;
+    }
+    // N1 and N2: what is neutral goes with the two sides of it if they are the same, for which a number is from right to left, and
+    // else with the paragraph. I1 and I2: the levels.
+    i = 0;
+    let mut before = way(base);
+    while i < count {
+        let k = peek8(to + i);
+        let mut e = i + 1;
+        let mut found = k;
+        if k == ON {
+            while e < count && peek8(to + e) == ON { e += 1; }
+            let next = if e < count { peek8(to + e) } else { B };
+            let after = match next { L => L, B | TAB => way(base), _ => R };
+            found = if before == after { before } else { way(base) };
+        }
+        let level = match found {
+            B | TAB => base,
+            L => base + (base & 1),
+            R => base + 1 - (base & 1),
+            _ => (base + 2 - (base & 1)) | 0x80,
+        };
+        before = match found { L => L, B => way(base), TAB => way(base), _ => R };
+        while i < e { poke8(to + i, level); i += 1; }
+    }
+}
+/// ScriptItemize: SCRIPT_ITEM is the first character and its SCRIPT_ANALYSIS; one more item than there are ends the list. An item is
+/// what has one level: a number in Hebrew or Arabic text is one of its own, from left to right.
 pub fn ScriptItemize<S: Sys>(s: &S, text: u64, count: u64, most: u64, _control: u64, state: u64, items: u64, made: u64) -> Answer {
     let (count, most) = (count & 0xFFFFFFFF, most & 0xFFFFFFFF);
     if text == 0 || items == 0 || made == 0 || count == 0 || count >= 0x80000000 || most < 2 { return Ok(E_INVALIDARG); }
-    s.span(text, 2 * count, READ)?;
+    let from = s.span(text, 2 * count, READ)?;
     let base = if state == 0 { 0 } else { s.r16(state)? & 31 };
-    let (mut n, mut i, mut now) = (0u64, 0u64, 3u64);
+    let v = crate::own::keep(count);
+    levels(from, count, base, v);
+    let r = itemized(s, v, count, most, items, made);
+    crate::own::give_back(v);
+    r
+}
+fn itemized<S: Sys>(s: &S, v: u64, count: u64, most: u64, items: u64, made: u64) -> Answer {
+    let (mut n, mut i, mut now) = (0u64, 0u64, 0xFFFu64);
     while i < count {
-        let mut w = way(s.r16(text + 2 * i)?);
-        if w == 2 { w = if now == 3 { base & 1 } else { now }; }
-        // What is between two words of the other direction belongs to them, else to the paragraph.
-        if w != now && s.r16(text + 2 * i)? != 0 {
+        let level = peek8(v + i);
+        if level != now {
             if n + 1 >= most { return Ok(E_OUTOFMEMORY); }
-            let level = if w == base & 1 { base } else { base + 1 };
             s.w32(items + 8 * n, i)?;
-            s.w16(items + 8 * n + 4, if w == 1 { RIGHT_TO_LEFT | A_RTL | A_LAYOUT_RTL } else { LETTERS })?;
-            s.w16(items + 8 * n + 6, level)?;
+            s.w16(items + 8 * n + 4, if level & 1 != 0 { RIGHT_TO_LEFT | A_RTL | A_LAYOUT_RTL } else if level & 0x80 != 0 { LETTERS | A_LAYOUT_RTL } else { LETTERS })?;
+            s.w16(items + 8 * n + 6, level & 31)?;
             n += 1;
-            now = w;
+            now = level;
         }
         i += 1;
     }
-    if n == 0 { s.w32(items, 0)?; s.w32(items + 4, 0)?; n = 1; }
     s.w32(items + 8 * n, count)?;
     s.w32(items + 8 * n + 4, 0)?;
     s.w32(made, n)?;
