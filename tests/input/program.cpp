@@ -283,6 +283,45 @@ static bool opens(const WCHAR *path) {
     if (h == INVALID_HANDLE_VALUE) printf("hid: the second process has error %lu\n", GetLastError());
     return h != INVALID_HANDLE_VALUE && HidD_GetAttributes(h, &a) && a.VendorID == 0x1234;
 }
+// CM_Register_Notification: what it told, in order, as "0 path" for the action and the name.
+static std::vector<std::wstring> told;
+static HCMNOTIFICATION told_by;
+static DWORD CALLBACK device_event(HCMNOTIFICATION h, void *context, CM_NOTIFY_ACTION action, CM_NOTIFY_EVENT_DATA *d, DWORD size) {
+    static CRITICAL_SECTION *const lock = [] { auto *l = new CRITICAL_SECTION; InitializeCriticalSection(l); return l; }();
+    std::wstring t = std::to_wstring((int)action) + L" ";
+    if (context == &told_by && d->FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE) { t += d->u.DeviceInterface.SymbolicLink; IS(size, 24 + 2 * (t.size() - 2) + 2); }
+    else if (d->FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE) { t += d->u.DeviceInstance.InstanceId; IS(size, 8 + 2 * (t.size() - 2) + 2); }
+    else IS(size, sizeof *d);
+    EnterCriticalSection(lock); told_by = h; told.push_back(t); LeaveCriticalSection(lock);
+    return ERROR_SUCCESS;
+}
+static void hid_notices(const std::string &there, const GUID &g, const std::wstring &path, HANDLE open) {
+    CM_NOTIFY_FILTER f = {}; f.cbSize = sizeof f; f.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE; f.u.DeviceInterface.ClassGuid = g;
+    HCMNOTIFICATION one = NULL, two = NULL, three = NULL, none = NULL;
+    IS(CM_Register_Notification(&f, &told_by, device_event, NULL), CR_INVALID_POINTER);
+    f.Flags = CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES; CHECK(CM_Register_Notification(&f, &told_by, device_event, &none) != CR_SUCCESS); f.Flags = 0;
+    f.cbSize = 4; CHECK(CM_Register_Notification(&f, &told_by, device_event, &none) != CR_SUCCESS); f.cbSize = sizeof f;
+    IS(CM_Register_Notification(&f, &told_by, device_event, &one), CR_SUCCESS); CHECK(one);
+    CM_NOTIFY_FILTER i = {}; i.cbSize = sizeof i; i.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE; i.Flags = CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES;
+    IS(CM_Register_Notification(&i, NULL, device_event, &two), CR_SUCCESS);
+    CM_NOTIFY_FILTER o = {}; o.cbSize = sizeof o; o.FilterType = CM_NOTIFY_FILTER_TYPE_DEVICEHANDLE; o.u.DeviceHandle.hTarget = open;
+    IS(CM_Register_Notification(&o, NULL, device_event, &three), CR_SUCCESS);
+    CM_NOTIFY_FILTER other = f; other.u.DeviceInterface.ClassGuid.Data1++;
+    IS(CM_Register_Notification(&other, &told_by, device_event, &none), CR_SUCCESS);
+    Sleep(100); IS(told.size(), 0);        // what is there already isn't told
+    put(hid, ""); Sleep(200);
+    for (auto &t : told) printf("hid: told %ls\n", t.c_str());
+    IS(told.size(), 3); if (told.size() != 3) return;
+    CHECK(told[0][0] == L'1' && !_wcsicmp(told[0].c_str() + 2, path.c_str())); CHECK(!wcsncmp(told[1].c_str(), L"9 HID\\VID_1234&PID_ABCD", 23)); CHECK(told[2] == L"5 ");
+    told.clear();
+    IS(CM_Unregister_Notification(three), CR_SUCCESS); IS(CM_Unregister_Notification(none), CR_SUCCESS);
+    put(hid, there); Sleep(200);
+    IS(told.size(), 3); if (told.size() != 3) return;
+    CHECK(told[0][0] == L'0' && !_wcsicmp(told[0].c_str() + 2, path.c_str())); CHECK(told[1][0] == L'7' && told[2][0] == L'8');
+    IS(CM_Unregister_Notification(one), CR_SUCCESS); IS(CM_Unregister_Notification(two), CR_SUCCESS); CHECK(CM_Unregister_Notification(two) != CR_SUCCESS);
+    told.clear();
+    put(hid, ""); Sleep(150); IS(told.size(), 0);
+}
 static void hid_device() {
     // X -512, Y 511, throttle 200, hat 2, buttons 1 and 6.
     auto text = [](int x, int y, int t, int hat, int buttons) {
@@ -394,9 +433,9 @@ static void hid_device() {
     WaitForSingleObject(pi.hProcess, 20000);
     GetExitCodeProcess(pi.hProcess, &code); IS(code, 0);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    // Unplugged, plugged in and unplugged again.
+    hid_notices(text(0, 0, 0, 8, 0), g, path, h);
     CloseHandle(h);
-    put(hid, "");
-    // Unplugged.
     Sleep(500);
     CHECK(CreateFileW(path.c_str(), GENERIC_READ, 3, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE);
     DestroyWindow(w);

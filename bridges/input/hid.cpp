@@ -283,14 +283,14 @@ void add(std::shared_ptr<Device> d) {
     { std::lock_guard g(lock); all.push_back(d); }
     if (pipe != NO_HANDLE) accept(d, pipe); else say(MBI_LOG_WARNING, "no pipe for %s: error %u", d->path.c_str(), host->get_last_error());
     say(MBI_LOG_INFO, "device %04x:%04x %s", d->vendor, d->model, d->name.c_str());
-    if (started) announce();
+    if (started) { announce(); device_told(d->path, true); }
 }
 void remove(const std::shared_ptr<Device> &d) {
     { std::lock_guard g(lock); all.erase(std::remove(all.begin(), all.end(), d), all.end()); }
     d->there = false;
     if (d->source) d->source->gone();
     if (d->raw) host->input_device_gone(d->raw);
-    if (started) announce();
+    if (started) { announce(); device_told(d->path, false); }
 }
 // An input report in Windows' form, of the whole length.
 void reported(const std::shared_ptr<Device> &d, std::vector<uint8_t> r) {
@@ -582,6 +582,7 @@ BYTE HidD_FlushQueue(HANDLE h) {
 }
 
 } // namespace
+std::shared_ptr<Device> by_handle(HANDLE h) { return of(h); }
 } // namespace hid
 
 std::vector<std::shared_ptr<Source>> hid_sources() {

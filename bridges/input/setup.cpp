@@ -4,9 +4,11 @@
 // setupapi.dll and cfgmgr32.dll, as far as programs look for devices with them, from Microsoft's documentation: the HID
 // devices of hid.hpp, the display adapter and the monitors. Other classes of devices are empty.
 //
-// Partial: nothing installs a driver (SetupCopyOEMInf only copies its INF file), no device can be made or disabled, and
-// CM_Register_Notification never calls back.
+// Partial: nothing installs a driver (SetupCopyOEMInf only copies its INF file), and no device can be made or disabled.
+// CM_Register_Notification tells of HID devices, as RegisterDeviceNotification does; of screens and the display adapter it doesn't.
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <iterator>
 #include "hid.hpp"
@@ -713,7 +715,7 @@ BOOL SetupUninstallOEMInfW(const WCHAR *name, DWORD, void *) { return name ? rem
 DWORD CMP_WaitNoPendingInstallEvents(DWORD) { return 0; }
 
 // cfgmgr32. Its answers are CONFIGRETs.
-constexpr DWORD CR_SUCCESS = 0, CR_INVALID_POINTER = 3, CR_INVALID_FLAG = 4, CR_NOT_DISABLEABLE = 40, CR_NO_SUCH_REGISTRY_KEY = 46, CR_INVALID_DEVNODE = 5, CR_NO_SUCH_DEVNODE = 13, CR_BUFFER_SMALL = 26, CR_NO_SUCH_VALUE = 37, CR_NO_SUCH_DEVICE_INTERFACE = 55;
+constexpr DWORD CR_SUCCESS = 0, CR_INVALID_POINTER = 3, CR_INVALID_FLAG = 4, CR_NOT_DISABLEABLE = 40, CR_NO_SUCH_REGISTRY_KEY = 46, CR_INVALID_DEVNODE = 5, CR_NO_SUCH_DEVNODE = 13, CR_BUFFER_SMALL = 26, CR_NO_SUCH_VALUE = 37, CR_FAILURE = 19, CR_INVALID_DATA = 31, CR_NO_SUCH_DEVICE_INTERFACE = 55;
 template <class T> DWORD give_text(const std::basic_string<T> &t, T *out, ULONG room) { if (!out) return CR_INVALID_POINTER; if (room < t.size() + 1) return CR_BUFFER_SMALL; memcpy(out, t.c_str(), (t.size() + 1) * sizeof(T)); return CR_SUCCESS; }
 DWORD CM_Get_Device_ID_Size(ULONG *out, DWORD d, ULONG) { Node n; if (!out) return CR_INVALID_POINTER; if (!node(d, n)) return CR_INVALID_DEVNODE; *out = static_cast<ULONG>(n.id.size()); return CR_SUCCESS; }
 DWORD CM_Get_Device_IDA(DWORD d, char *o, ULONG r, ULONG) { Node n; return node(d, n) ? give_text(n.id, o, r) : CR_INVALID_DEVNODE; }
@@ -793,8 +795,114 @@ DWORD CM_Open_DevNode_Key(DWORD d, DWORD access, ULONG, DWORD disposition, mbi::
 // The devices are the Mac's, and always on.
 DWORD CM_Enable_DevNode(DWORD d, ULONG) { Node n; return !node(d, n) ? CR_INVALID_DEVNODE : n.there ? CR_SUCCESS : CR_NO_SUCH_DEVNODE; }
 DWORD CM_Disable_DevNode(DWORD d, ULONG) { Node n; return !node(d, n) ? CR_INVALID_DEVNODE : n.there ? CR_NOT_DISABLEABLE : CR_NO_SUCH_DEVNODE; }
-DWORD CM_Register_Notification(const void *filter, void *, void *callback, mbi::out<HANDLE> out) { if (!filter || !callback || !out) return CR_INVALID_POINTER; static std::atomic<uint64_t> next{0xC0F0000}; *out = ++next; return CR_SUCCESS; }
-DWORD CM_Unregister_Notification(HANDLE h) { return h ? CR_SUCCESS : CR_INVALID_POINTER; }
+
+// Notices of devices that come and go, for CM_Register_Notification. One thread calls all of them back, so that what a program hears is in
+// the order in which it happened.
+struct Filter { DWORD size, flags, type, reserved; union { GUID kind; uint8_t handle[8]; WCHAR id[200]; }; };
+struct EventData { DWORD type, reserved; union { struct { GUID kind; WCHAR link[1]; } interface; WCHAR id[1]; struct { GUID event; LONG name; DWORD size; BYTE data[4]; } handle; }; };
+static_assert(sizeof(Filter) == 416 && sizeof(EventData) == 36 && offsetof(EventData, interface.link) == 24 && offsetof(EventData, id) == 8);
+using Told = DWORD (*)(HANDLE, void *, DWORD, const void *, DWORD);
+struct Notice { DWORD type; bool all; GUID kind; std::string what; Told call; void *context; };       // `what` is an instance's name, or a path
+struct Event { std::string path; bool came; };
+enum { INTERFACES_OF = 0, HANDLE_OF = 1, INSTANCES_OF = 2 };
+std::mutex notice_lock;
+std::condition_variable notice_change;
+std::map<uint64_t, Notice> notices;
+std::deque<Event> events;
+uint64_t next_notice = 0xC0F0000, calling = 0;
+pthread_t notice_thread;
+std::string instance_of(const std::string &path) { auto id = upper(path.substr(4, path.rfind('#') - 4)); std::replace(id.begin(), id.end(), '#', '\\'); return id; }
+void call_back(uint64_t number, const Notice &n, DWORD action, const std::u16string &text) {
+    const size_t head = n.type == INTERFACES_OF ? offsetof(EventData, interface.link) : offsetof(EventData, id);
+    const size_t size = n.type == HANDLE_OF ? sizeof(EventData) : head + (text.size() + 1) * 2;
+    void *at = nullptr;
+    if (host->allocate(size, &at) != MBI_OK) return;
+    memset(at, 0, size);
+    auto *d = static_cast<EventData *>(at);
+    d->type = n.type;
+    if (n.type == INTERFACES_OF) d->interface.kind = HID_INTERFACE;
+    if (n.type != HANDLE_OF) memcpy(static_cast<char *>(at) + head, text.c_str(), text.size() * 2);
+    n.call(number, n.context, action, at, static_cast<DWORD>(size));
+    host->release(at);
+}
+void tell(const Event &e) {
+    std::vector<uint64_t> numbers;
+    { std::lock_guard g(notice_lock); for (auto &[number, n] : notices) numbers.push_back(number); }
+    const auto id = instance_of(e.path);
+    for (auto number : numbers) {
+        Notice n;
+        {
+            std::lock_guard g(notice_lock);
+            auto at = notices.find(number);
+            if (at == notices.end()) continue;          // a callback before this one ended it
+            n = at->second;
+            calling = number;
+        }
+        // CM_NOTIFY_ACTION: an interface came 0 or went 1; a device that is open here went 5; an instance is there 7, started 8 or gone 9.
+        if (n.type == INTERFACES_OF && (n.all || n.kind == HID_INTERFACE)) call_back(number, n, e.came ? 0 : 1, widen(hid::spelled(e.path)));
+        if (n.type == HANDLE_OF && !e.came && n.what == e.path) call_back(number, n, 5, u"");
+        if (n.type == INSTANCES_OF && (n.all || !strcasecmp(n.what.c_str(), id.c_str()))) {
+            call_back(number, n, e.came ? 7 : 9, widen(id));
+            if (e.came) call_back(number, n, 8, widen(id));
+        }
+        { std::lock_guard g(notice_lock); calling = 0; }
+        notice_change.notify_all();
+    }
+}
+void *notice_loop(void *) {
+    pthread_setname_np("devices");
+    host->thread_attach();
+    std::unique_lock g(notice_lock);
+    for (;;) {
+        notice_change.wait(g, [] { return !events.empty(); });
+        auto e = std::move(events.front());
+        events.pop_front();
+        g.unlock();
+        tell(e);
+        g.lock();
+    }
+}
+DWORD CM_Register_Notification(const void *filter, void *context, Told callback, mbi::out<HANDLE> out) {
+    constexpr DWORD ALL_CLASSES = 1, ALL_INSTANCES = 2;
+    if (!filter || !callback || !out) return CR_INVALID_POINTER;
+    auto &f = *static_cast<const Filter *>(filter);
+    if (f.size != sizeof f || f.type > INSTANCES_OF) return CR_INVALID_DATA;
+    if (f.flags & ~(f.type == INTERFACES_OF ? ALL_CLASSES : f.type == INSTANCES_OF ? ALL_INSTANCES : 0)) return CR_INVALID_FLAG;
+    Notice n = { f.type, f.flags != 0, GUID_NULL, "", callback, context };
+    if (f.type == INTERFACES_OF) {
+        n.kind = f.kind;
+        if (n.all && !(n.kind == GUID_NULL)) return CR_INVALID_DATA;
+    } else if (f.type == HANDLE_OF) {
+        uint64_t h = 0;
+        memcpy(&h, f.handle, host->narrow ? 4 : 8);
+        auto d = hid::by_handle(h);
+        if (!d) return CR_INVALID_DATA;
+        n.what = d->path;
+    } else {
+        for (WCHAR c : f.id) { if (!c) break; n.what += static_cast<char>(c); }
+        if (n.what.empty() != n.all) return CR_INVALID_DATA;
+    }
+    // From here on the devices are watched. What is there already isn't told: a program lists it after this.
+    hid::devices();
+    std::lock_guard g(notice_lock);
+    if (!notice_thread) {
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&notice_thread, &a, notice_loop, nullptr)) { notice_thread = nullptr; return CR_FAILURE; }
+    }
+    notices[++next_notice] = std::move(n);
+    *out = next_notice;
+    return CR_SUCCESS;
+}
+// Waits for a callback of this notice that is under way. Windows says that one mustn't do it from that callback, as it would wait for
+// itself; here it doesn't.
+DWORD CM_Unregister_Notification(HANDLE h) {
+    std::unique_lock g(notice_lock);
+    if (!notices.erase(h)) return CR_INVALID_DATA;
+    if (!pthread_equal(pthread_self(), notice_thread)) notice_change.wait(g, [&] { return calling != h; });
+    return CR_SUCCESS;
+}
 
 // CONFIGRET as an error of Windows', or the caller's own for the others.
 DWORD CM_MapCrToWin32Err(DWORD r, DWORD other) {
@@ -845,5 +953,9 @@ const mbi_export cfgmgr32[] = { CONFIG, E(CM_Get_DevNode_PropertyW), E(CM_Get_De
 
 } // namespace
 
+void device_told(const std::string &path, bool came) {
+    { std::lock_guard g(notice_lock); if (notices.empty()) return; events.push_back({ path, came }); }
+    notice_change.notify_all();
+}
 std::vector<mbi_module> setup_modules() { return { { "setupapi.dll", setupapi, std::size(setupapi), "10.0.19041.1" }, { "cfgmgr32.dll", cfgmgr32, std::size(cfgmgr32), "10.0.19041.1" } }; }
 std::vector<mbi_structure> setup_structures() { return { mbi::structure<DEVINFO>, mbi::structure<INTERFACE> }; }
