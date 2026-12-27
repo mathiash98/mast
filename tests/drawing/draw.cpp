@@ -773,6 +773,22 @@ static void effects() {
     e = effect(v.c, CLSID_D2D1RgbToHue, b); ID2D1Effect *back = effect(v.c, CLSID_D2D1HueToRgb); back->SetInputEffect(0, e); draw(back); PIXEL(v, 5, 5, 0xffff8000, 1); GONE(back); GONE(e);
     e = effect(v.c, CLSID_D2D1DisplacementMap, b); e->SetInput(1, gray); OK(e->SetValue(D2D1_DISPLACEMENTMAP_PROP_SCALE, 10.0f)); draw(e, 10, 10); PIXEL(v, 14, 15, 0xffff8000, 1); PIXEL(v, 27, 15, 0, 0); GONE(e);
     e = effect(v.c, CLSID_D2D1DistantDiffuse, b); OK(e->SetValue(D2D1_DISTANTDIFFUSE_PROP_ELEVATION, 30.0f)); draw(e); PIXEL(v, 10, 10, 0xff808080, 1); GONE(e);
+    // A lamp 10 over the surface, whose height is its alpha: straight above one pixel, and at 45 degrees from another.
+    for (auto &id : { CLSID_D2D1PointDiffuse, CLSID_D2D1PointSpecular, CLSID_D2D1SpotDiffuse, CLSID_D2D1SpotSpecular }) {
+        bool spot = id == CLSID_D2D1SpotDiffuse || id == CLSID_D2D1SpotSpecular, shine = id == CLSID_D2D1PointSpecular || id == CLSID_D2D1SpotSpecular;
+        e = effect(v.c, id, b);
+        OK(e->SetValue(D2D1_POINTDIFFUSE_PROP_LIGHT_POSITION, D2D1::Vector3F(10.5f, 10.5f, 11)));
+        if (spot) OK(e->SetValue(D2D1_SPOTDIFFUSE_PROP_POINTS_AT, D2D1::Vector3F(10.5f, 10.5f, 0)));
+        if (spot) OK(e->SetValue(D2D1_SPOTDIFFUSE_PROP_FOCUS, 2.0f));
+        draw(e); PIXEL(v, 10, 10, 0xffffffff, 1); PIXEL(v, 0, 10, spot ? shine ? 0x76767676 : 0xff5a5a5a : shine ? 0xecececec : 0xffb4b4b4, 1);
+        if (spot) { OK(e->SetValue(D2D1_SPOTDIFFUSE_PROP_LIMITING_CONE_ANGLE, 30.0f)); draw(e); PIXEL(v, 10, 10, 0xffffffff, 1); PIXEL(v, 0, 10, shine ? 0u : 0xff000000, 0); }
+        GONE(e);
+    }
+    e = effect(v.c, CLSID_D2D1Contrast, gray); draw(e); PIXEL(v, 5, 5, 0xff404040, 0);
+    OK(e->SetValue(D2D1_CONTRAST_PROP_CONTRAST, 1.0f)); draw(e); PIXEL(v, 5, 5, 0xff202020, 1);
+    OK(e->SetValue(D2D1_CONTRAST_PROP_CONTRAST, -1.0f)); draw(e); PIXEL(v, 5, 5, 0xff606060, 1); GONE(e);
+    e = effect(v.c, CLSID_D2D1WhiteLevelAdjustment, gray); OK(e->SetValue(D2D1_WHITELEVELADJUSTMENT_PROP_INPUT_WHITE_LEVEL, 80.0f));
+    OK(e->SetValue(D2D1_WHITELEVELADJUSTMENT_PROP_OUTPUT_WHITE_LEVEL, 160.0f)); draw(e); PIXEL(v, 5, 5, 0xff202020, 1); GONE(e);
     e = effect(v.c, CLSID_D2D1BitmapSource); IWICBitmap *w; OK(wic->CreateBitmapFromMemory(1, 1, GUID_WICPixelFormat32bppBGRA, 4, 4, (BYTE *)"\x00\xff\x00\xff", &w)); OK(e->SetValue(SOURCE_WIC, w)); OK(e->SetValue(SOURCE_SCALE, D2D1::Vector2F(10, 10))); draw(e); PIXEL(v, 5, 5, 0xff00ff00, 0); PIXEL(v, 11, 5, 0, 0); CHECK(count(w) == 2); GONE(e); GONE(w);
     // One that has itself as its input doesn't run forever, and one that nobody knows is an error.
     e = effect(v.c, CLSID_D2D1Opacity); ID2D1Image *self; e->GetOutput(&self); e->SetInput(0, self); v.again(); v.c->DrawImage(e); v.t->EndDraw(); e->SetInput(0, nullptr); self->Release(); GONE(e);
