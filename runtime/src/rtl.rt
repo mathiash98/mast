@@ -508,7 +508,7 @@ pub fn RtlDosPathNameToNtPathName_U_WithStatus<S: Sys>(s: &S, name: u64, to: u64
 pub fn RtlGetCurrentPeb<S: Sys>(s: &S) -> Answer { Ok(s.p(PEB)) }
 pub fn LdrLoadDll<S: Sys>(s: &S, _path: u64, _flags: u64, name: u64, out: u64) -> Answer {
     let w = s.unicode(name)?;
-    match crate::loader_lock::load(s, w)? { Ok(m) => { s.w64(out, peek(m + module::BASE))?; Ok(SUCCESS) } Err(e) => Ok(e) }
+    match crate::loader_lock::load(s, w, module::look(s, w, 0))? { Ok(m) => { s.w64(out, peek(m + module::BASE))?; Ok(SUCCESS) } Err(e) => Ok(e) }
 }
 pub fn LdrGetDllHandle<S: Sys>(s: &S, _path: u64, _flags: u64, name: u64, out: u64) -> Answer {
     match module::loaded(s, s.unicode(name)?) { Some(m) => { s.w64(out, peek(m + module::BASE))?; Ok(SUCCESS) } None => Ok(DLL_NOT_FOUND) }

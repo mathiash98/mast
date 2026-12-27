@@ -65,9 +65,9 @@ pub fn take_back<S: Sys>(s: &S, count: u64) -> Result<(), Fault> {
 }
 
 /// What `module` does for LoadLibrary, FreeLibrary and a thread's beginning and end, with the lock.
-pub fn load<S: Sys>(s: &S, name: Wide) -> Result<Result<u64, u64>, Fault> {
+pub fn load<S: Sys>(s: &S, name: Wide, look: module::Look) -> Result<Result<u64, u64>, Fault> {
     enter(s, false)?;
-    let r = module::load(s, name);
+    let r = module::load_by(s, name, look);
     leave(s)?;
     r
 }

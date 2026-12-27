@@ -268,15 +268,68 @@ fn version_in(name: Wide) -> u64 {
     0
 }
 
+/// In which folders a load looks, for the DLL and for those that it needs: LoadLibraryEx's flags, or else SetDefaultDllDirectories', or 0 for the
+/// standard ones. With LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR `beside` is the folder of the DLL that was asked for, where only what it needs is
+/// looked for. Mast's own DLLs are found with any flags, as nothing says which of Windows' are known DLLs, which need no search.
+#[derive(Clone, Copy)]
+pub struct Look { flags: u64, beside: Wide }
+/// LOAD_LIBRARY_SEARCH_: _DLL_LOAD_DIR, _APPLICATION_DIR, _USER_DIRS, _SYSTEM32, and _DEFAULT_DIRS, which is the last three.
+const LOAD_DIR: u64 = 0x100;
+const APPLICATION: u64 = 0x200;
+const USER: u64 = 0x400;
+const SYSTEM32: u64 = 0x800;
+const DEFAULT: u64 = 0x1000;
+pub const ANY_SEARCH: u64 = 0x1F00;
+impl Look {
+    fn in_folder(self, which: u64) -> bool { self.flags == 0 || self.flags & (which | DEFAULT) != 0 }
+    /// Whether the system's folder is the only one.
+    pub fn only_system(self) -> bool { self.flags == SYSTEM32 }
+    /// The folder where what the module needs is looked for first. Without flags that is the module's own, which is more than Windows does.
+    fn first(self, m: u64) -> Wide { if self.flags == 0 { folder(m) } else { self.beside } }
+}
+/// What a load without flags does.
+fn usual<S: Sys>(s: &S) -> Look { Look { flags: s.p(DLL_SEARCH), beside: NONE } }
+/// The same with LoadLibraryEx's flags. LOAD_WITH_ALTERED_SEARCH_PATH 8 asks for the standard folders and the DLL's own.
+pub fn look<S: Sys>(s: &S, wanted: Wide, flags: u64) -> Look {
+    if flags & ANY_SEARCH != 0 { return Look { flags: flags & ANY_SEARCH, beside: if flags & LOAD_DIR != 0 { wanted.first(wanted.after_last(92)) } else { NONE } }; }
+    if flags & 8 != 0 { Look { flags: 0, beside: NONE } } else { usual(s) }
+}
+/// The folders after Mast's own DLLs and the one where a DLL's needs are looked for first, in their order: a list of places and counts, and how many.
+fn folders<S: Sys>(s: &S, look: Look) -> (u64, u64) {
+    let mut b = Buffer::new(s);
+    let exe = full_path(nth(s, 0));
+    let mut add = |w: Wide| { if w.count != 0 { b.u64(w.at); b.u64(w.count); } };
+    if look.in_folder(APPLICATION) { add(exe.first(exe.after_last(92))); }
+    // AddDllDirectory's folders are for loads with flags alone, as SetDefaultDllDirectories' page says.
+    let mut k = 0u64;
+    while let Some(folder) = crate::system::folders(s, k, look.flags != 0) { if look.in_folder(USER) { add(folder); } k += 1; }
+    if look.in_folder(SYSTEM32) { add(path::system_folder(s)); }
+    if look.flags == 0 {
+        add(ascii(s, b"C:\\Windows"));
+        // SetDllDirectory takes the current folder out, also with an empty name.
+        if s.p(DLL_FOLDER) == 0 { add(Wide { at: s.p(CURRENT_FOLDER), count: s.p(CURRENT_FOLDER + 8) }); }
+        if let Some(list) = crate::process::variable(s, ascii(s, b"PATH")) {
+            let mut rest = list;
+            while rest.count != 0 {
+                let n = rest.find(59);
+                add(rest.first(n));
+                rest = rest.from(n + 1);
+            }
+        }
+    }
+    (b.at, b.size / 16)
+}
+
 /// Where a DLL is found: the DLL set first, then the folders of the search order. A Visual C++ runtime or a shader compiler
 /// beside the program comes before the DLL set.
-fn search<S: Sys>(s: &S, wanted: Wide, from: Wide) -> Option<Wide> {
+fn search<S: Sys>(s: &S, wanted: Wide, from: Wide, look: Look) -> Option<Wide> {
     if wanted.find(92) < wanted.count || wanted.find(47) < wanted.count {
         let whole = path::full(s, wanted);
         return if exists(s, whole) { Some(whole) } else { None };
     }
     let mut wrong: Option<Wide> = None;
-    if shipped_runtime(s, wanted) {
+    // Those of 2005 and 2008 come from an assembly, which no flags change.
+    if shipped_runtime(s, wanted) && (look.in_folder(APPLICATION) || old_runtime(s, wanted)) {
         let exe = full_path(nth(s, 0));
         let folder = exe.first(exe.after_last(92));
         let beside = join(s, folder, wanted);
@@ -291,7 +344,7 @@ fn search<S: Sys>(s: &S, wanted: Wide, from: Wide) -> Option<Wide> {
     // Many programs bring Microsoft's shader compiler, and count on that very one.
     if starts(s, wanted, b"d3dcompiler_") {
         let exe = full_path(nth(s, 0));
-        for folder in [from, exe.first(exe.after_last(92))].iter() {
+        for folder in [from, if look.in_folder(APPLICATION) { exe.first(exe.after_last(92)) } else { NONE }].iter() {
             let beside = join(s, *folder, wanted);
             if folder.count != 0 && fits(s, beside, &mut wrong) { return Some(beside); }
         }
@@ -305,60 +358,33 @@ fn search<S: Sys>(s: &S, wanted: Wide, from: Wide) -> Option<Wide> {
     } }
     let own = join(s, from, wanted);
     if from.count != 0 && fits(s, own, &mut wrong) { return Some(own); }
-    let exe = full_path(nth(s, 0));
-    let beside = join(s, exe.first(exe.after_last(92)), wanted);
-    if fits(s, beside, &mut wrong) { return Some(beside); }
-    let mut k = 0u64;
-    loop {
-        let Some(folder) = crate::system::folders(s, k) else { break; };
-        let place = join(s, folder, wanted);
+    let (list, n) = folders(s, look);
+    for i in 0..n {
+        let place = join(s, Wide { at: peek(list + 16 * i), count: peek(list + 16 * i + 8) }, wanted);
         if fits(s, place, &mut wrong) { return Some(place); }
-        k += 1;
-    }
-    let windows = crate::own::ascii(s, b"C:\\Windows");
-    for folder in [path::system_folder(s), windows, Wide { at: s.p(CURRENT_FOLDER), count: s.p(CURRENT_FOLDER + 8) }].iter() {
-        let place = join(s, *folder, wanted);
-        if fits(s, place, &mut wrong) { return Some(place); }
-    }
-    match crate::process::variable(s, crate::own::ascii(s, b"PATH")) {
-        Some(list) => {
-            let mut rest = list;
-            while rest.count != 0 {
-                let n = rest.find(59);
-                let place = join(s, rest.first(n), wanted);
-                if n != 0 && fits(s, place, &mut wrong) { return Some(place); }
-                rest = rest.from(n + 1);
-            }
-        }
-        None => {}
     }
     match side_by_side(s, wanted) { Some(at) => Some(at), None => wrong }
 }
 
 /// A path with a folder that doesn't say from where, as `plugins\\one.dll`: LoadLibrary's page has it looked for as a name alone is, so from
 /// the program's folder first and from the current one near the end. Where the first such file is, or what it was.
-fn placed<S: Sys>(s: &S, wanted: Wide) -> Wide {
+fn placed<S: Sys>(s: &S, wanted: Wide, look: Look) -> Wide {
     let first = wanted.get(0);
     if wanted.count < 2 || first == 92 || first == 47 || wanted.get(1) == 58 || (wanted.find(92) == wanted.count && wanted.find(47) == wanted.count) { return wanted; }
     let name = with_extension(s, wanted);
-    let exe = full_path(nth(s, 0));
     let mut wrong = None;
-    let try_in = |folder: Wide, wrong: &mut Option<Wide>| -> Option<Wide> { let at = path::full(s, join(s, folder, name)); if folder.count != 0 && fits(s, at, wrong) { Some(at) } else { None } };
-    if let Some(at) = try_in(exe.first(exe.after_last(92)), &mut wrong) { return at; }
-    let mut k = 0u64;
-    while let Some(folder) = crate::system::folders(s, k) { if let Some(at) = try_in(folder, &mut wrong) { return at; } k += 1; }
-    for folder in [path::system_folder(s), ascii(s, b"C:\\Windows"), Wide { at: s.p(CURRENT_FOLDER), count: s.p(CURRENT_FOLDER + 8) }].iter() {
-        if let Some(at) = try_in(*folder, &mut wrong) { return at; }
+    let (list, n) = folders(s, look);
+    for i in 0..n {
+        let at = path::full(s, join(s, Wide { at: peek(list + 16 * i), count: peek(list + 16 * i + 8) }, name));
+        if fits(s, at, &mut wrong) { return at; }
     }
-    if let Some(list) = crate::process::variable(s, ascii(s, b"PATH")) {
-        let mut rest = list;
-        while rest.count != 0 {
-            let n = rest.find(59);
-            if let Some(at) = try_in(rest.first(n), &mut wrong) { return at; }
-            rest = rest.from(n + 1);
-        }
-    }
-    match wrong { Some(at) => at, None => wanted }
+    // Nowhere: a path from the current folder would be found there, which the flags may rule out.
+    match wrong { Some(at) => at, None => if look.flags == 0 { wanted } else { join(s, path::system_folder(s), name) } }
+}
+/// Whether a name says where the file is, from the drive or the server on.
+pub fn is_whole(w: Wide) -> bool {
+    let slash = |c: u64| -> bool { c == 92 || c == 47 };
+    w.count > 2 && ((w.get(1) == 58 && slash(w.get(2))) || (slash(w.get(0)) && slash(w.get(1))))
 }
 
 /// A name for LoadLibraryEx with LOAD_LIBRARY_SEARCH_SYSTEM32 alone: with the system's folder, so that nothing beside the program answers.
@@ -538,15 +564,15 @@ pub fn unicode(at: u64, text: u64, count: u64) {
 }
 
 /// Loads a DLL and what it needs, without running any of its code.
-fn bring<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, u64> {
+fn bring<S: Sys>(s: &S, wanted: Wide, from: Wide, look: Look, depth: u64) -> Result<u64, u64> {
     // The system's DLLs of a 32-bit program are those of SysWOW64 whatever it does with its files.
     let plain = s.t(PLAIN_FILES);
     s.set_t(PLAIN_FILES, 0);
-    let r = bring_in(s, wanted, from, depth);
+    let r = bring_in(s, wanted, from, look, depth);
     s.set_t(PLAIN_FILES, plain);
     r
 }
-fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, u64> {
+fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, look: Look, depth: u64) -> Result<u64, u64> {
     // The DLL of a person's own engine that asks, if it is one that does.
     let asker = s.t(ASKING);
     s.set_t(ASKING, 0);
@@ -554,22 +580,22 @@ fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, 
         let system = path::system_folder(s);
         let whole = with_extension(s, api_set(s, wanted));
         let last = whole.after_last(92);
-        if (last == 0 || (last == system.count + 1 && text::same(whole.first(system.count), system))) && text::same(whole.from(last), name(asker)) { return bring_next(s, asker, depth); }
+        if (last == 0 || (last == system.count + 1 && text::same(whole.first(system.count), system))) && text::same(whole.from(last), name(asker)) { return bring_next(s, asker, look, depth); }
     }
     match loaded(s, wanted) { Some(m) => { poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } None => {} }
     if depth > 64 { return Err(DLL_NOT_FOUND); }
     let wanted = with_extension(s, api_set(s, wanted));
     let number = if asker != 0 { peek(asker + ENGINE) } else { 0 };
     let mut order = crate::options::order(s, wanted.from(wanted.after_last(92)));
-    if order == Order::Usual && of_mod(s, wanted) { order = Order::NativeFirst; }
+    if order == Order::Usual && look.in_folder(APPLICATION) && of_mod(s, wanted) { order = Order::NativeFirst; }
     // Vulkan's loader, which programs bring along, looks for the drivers that Windows registers, and there are none: the engine's DLL
     // is loader and driver in one. DOOM Eternal's launcher has one beside it. By its whole path, a program gets its own.
     if order == Order::Usual && text::same(wanted, crate::own::ascii(s, b"vulkan-1.dll")) { order = Order::OwnFirst; }
-    let found = if order == Order::Usual { bridged(s, wanted, from, number)? } else { Some(ordered(s, wanted, from, number, order)?) };
+    let found = if order == Order::Usual { bridged(s, wanted, from, look, number)? } else { Some(ordered(s, wanted, from, number, order)?) };
     let m = match found {
         Some(m) => { if peek(m + REFERENCES) != 0 { poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } m }
         None => {
-            let Some(at) = search(s, wanted, from) else { return Err(DLL_NOT_FOUND); };
+            let Some(at) = search(s, wanted, from, look) else { return Err(DLL_NOT_FOUND); };
             enter(s, at, false)?
         }
     };
@@ -578,7 +604,7 @@ fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, 
         let (get, free) = (own(s, m, b"malloc"), own(s, m, b"free"));
         if get != 0 && free != 0 { poke(m + MALLOC, get); poke(m + MALLOC + 8, peek(get)); poke(m + FREE, free); poke(m + FREE + 8, peek(free)); }
     }
-    match bind(s, m, depth + 1) {
+    match bind(s, m, look, depth + 1) {
         Ok(()) => Ok(m),
         Err(e) => { undo(s, m); Err(e) }
     }
@@ -649,7 +675,7 @@ fn ordered<S: Sys>(s: &S, wanted: Wide, from: Wide, asker: u64, order: Order) ->
 
 /// What a DLL of a person's own engine gets that loads its own name, as one does that wraps another: the next engine's. That is a module
 /// of the same name in a folder of its own, so that the name alone leads to the wrapping one.
-fn bring_next<S: Sys>(s: &S, asker: u64, depth: u64) -> Result<u64, u64> {
+fn bring_next<S: Sys>(s: &S, asker: u64, look: Look, depth: u64) -> Result<u64, u64> {
     let own = name(asker);
     let mut b = Buffer::new(s);
     b.wide(path::system_folder(s));
@@ -665,12 +691,12 @@ fn bring_next<S: Sys>(s: &S, asker: u64, depth: u64) -> Result<u64, u64> {
     poke(m + STATE, SYSTEM);
     poke(m + ENGINE, engine);
     poke(m + REFERENCES, 1);
-    match bind(s, m, depth + 1) { Ok(()) => Ok(m), Err(e) => { undo(s, m); Err(e) } }
+    match bind(s, m, look, depth + 1) { Ok(()) => Ok(m), Err(e) => { undo(s, m); Err(e) } }
 }
 
 /// The module of a DLL that a bridge implements, by its name alone or as the system's own. One that the program ships
 /// comes first unless the bridge says otherwise, as on Windows. None if it is no bridge's, or the bridge can't be used.
-fn bridged<S: Sys>(s: &S, wanted: Wide, from: Wide, asker: u64) -> Result<Option<u64>, u64> {
+fn bridged<S: Sys>(s: &S, wanted: Wide, from: Wide, look: Look, asker: u64) -> Result<Option<u64>, u64> {
     let system = path::system_folder(s);
     let last = wanted.after_last(92);
     let of_system = last == 0 || (last == system.count + 1 && text::same(wanted.first(system.count), system));
@@ -687,7 +713,7 @@ fn bridged<S: Sys>(s: &S, wanted: Wide, from: Wide, asker: u64) -> Result<Option
     if last == 0 && !before {
         let exe = full_path(nth(s, 0));
         let mut wrong = None;
-        if fits(s, join(s, exe.first(exe.after_last(92)), name), &mut wrong) || (from.count != 0 && fits(s, join(s, from, name), &mut wrong)) { return Ok(None); }
+        if (look.in_folder(APPLICATION) && fits(s, join(s, exe.first(exe.after_last(92)), name), &mut wrong)) || (from.count != 0 && fits(s, join(s, from, name), &mut wrong)) { return Ok(None); }
     }
     from_bridge(s, name, asker)
 }
@@ -709,16 +735,16 @@ const AGILITY: u64 = 616;
 /// What Mast's own DLLs bring with them. They have no imports, but programs find functions of DLLs that they never loaded
 /// themselves, by GetModuleHandle or the PEB's lists: DirectInput finds devices with SetupAPI, and has it in the process, and Direct3D 12
 /// has its D3D12Core.dll.
-fn companions<S: Sys>(s: &S, m: u64, depth: u64) {
+fn companions<S: Sys>(s: &S, m: u64, look: Look, depth: u64) {
     let w = name(m);
     if w.is(b"dinput8.dll") || w.is(b"dinput.dll") {
-        match bring(s, ascii(s, b"hid.dll"), NONE, depth) { Ok(other) => need(m, other), Err(_) => {} }
-        match bring(s, ascii(s, b"setupapi.dll"), NONE, depth) { Ok(other) => need(m, other), Err(_) => {} }
+        match bring(s, ascii(s, b"hid.dll"), NONE, look, depth) { Ok(other) => need(m, other), Err(_) => {} }
+        match bring(s, ascii(s, b"setupapi.dll"), NONE, look, depth) { Ok(other) => need(m, other), Err(_) => {} }
     } else if w.is(b"setupapi.dll") {
-        match bring(s, ascii(s, b"cfgmgr32.dll"), NONE, depth) { Ok(other) => need(m, other), Err(_) => {} }
+        match bring(s, ascii(s, b"cfgmgr32.dll"), NONE, look, depth) { Ok(other) => need(m, other), Err(_) => {} }
     } else if w.is(b"d3d12.dll") {
         // Mast's, by its whole path: a game may have Microsoft's beside itself, which needs the driver of a real card.
-        match bring(s, join(s, path::system_folder(s), ascii(s, b"d3d12core.dll")), NONE, depth) { 
+        match bring(s, join(s, path::system_folder(s), ascii(s, b"d3d12core.dll")), NONE, look, depth) { 
             Ok(other) => {
                 let number = own(s, other, b"D3D12SDKVersion");
                 if number != 0 { let _ = s.w32(number, AGILITY); }
@@ -730,15 +756,15 @@ fn companions<S: Sys>(s: &S, m: u64, depth: u64) {
 }
 
 /// Leads every import of a module to its function.
-fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
-    if peek(m + STATE) & SYSTEM != 0 { companions(s, m, depth); }
+fn bind<S: Sys>(s: &S, m: u64, look: Look, depth: u64) -> Result<(), u64> {
+    if peek(m + STATE) & SYSTEM != 0 { companions(s, m, look, depth); }
     if peek(m + STATE) & ONLY_IL != 0 { return Ok(()); }
     let i = image(m);
     let (start, size) = i.directory(s, pe::IMPORTS);
     if start == 0 || size == 0 { return Ok(()); }
     let word = i.word(s);
     let top = 8 * word - 1;
-    let folder = folder(m);
+    let folder = look.first(m);
     let mut at = start;
     loop {
         let d = i.at(s, at, 20)?;
@@ -747,7 +773,7 @@ fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
         let (from, n) = i.text(s, library)?;
         let (wanted, _) = text::widen(s, text::ANSI, from, n);
         if peek(m + ENGINE) != 0 { s.set_t(ASKING, m); }
-        let other = match bring(s, wanted, folder, depth) {
+        let other = match bring(s, wanted, folder, look, depth) {
             Ok(other) => other,
             Err(e) => {
                 if e == DLL_NOT_FOUND {
@@ -768,9 +794,9 @@ fn bind<S: Sys>(s: &S, m: u64, depth: u64) -> Result<(), u64> {
             let from = i.at(s, (if lookup != 0 { lookup } else { table }) + word * k, word)?;
             let entry = if word == 4 { peek32(from) } else { peek(from) };
             if entry == 0 { break; }
-            let target = if entry >> (top as u32) != 0 { by_number(s, other, entry & 0xFFFF, depth) } else {
+            let target = if entry >> (top as u32) != 0 { follow(s, other, pe::by_ordinal(s, image(other), entry & 0xFFFF), look, depth) } else {
                 let (name_at, count) = i.text(s, (entry & 0x7FFFFFFF) + 2)?;
-                by_name(s, other, name_at, count, depth)
+                follow(s, other, pe::by_name(s, image(other), name_at, count), look, depth)
             };
             let address = match target {
                 Ok(address) => address,
@@ -822,8 +848,8 @@ fn need(m: u64, other: u64) {
 fn folder(m: u64) -> Wide { if peek(m + STATE) & SYSTEM != 0 { NONE } else { let p = full_path(m); p.first(p.after_last(92)) } }
 
 /// An export of a module, or what it leads on to in another DLL, which comes with the module from then on.
-fn follow<S: Sys>(s: &S, m: u64, export: Export, depth: u64) -> Result<u64, u64> {
-    match export {
+fn follow<S: Sys>(s: &S, m: u64, export: Result<Export, u64>, look: Look, depth: u64) -> Result<u64, u64> {
+    match export? {
         Export::At(address) => Ok(address),
         Export::Forward(at, count) => {
             if depth > 64 { return Err(ENTRYPOINT_NOT_FOUND); }
@@ -831,18 +857,18 @@ fn follow<S: Sys>(s: &S, m: u64, export: Export, depth: u64) -> Result<u64, u64>
             while dot > 0 && peek8(at + dot - 1) != 46 { dot -= 1; }
             if dot < 2 { return Err(ENTRYPOINT_NOT_FOUND); }
             let (library, _) = text::widen(s, text::ANSI, at, dot - 1);
-            let other = bring(s, library, folder(m), depth + 1)?;
+            let other = bring(s, library, look.first(m), look, depth + 1)?;
             need(m, other);
             if peek8(at + dot) == 35 {
                 let (digits, _) = text::widen(s, text::ANSI, at + dot + 1, count - dot - 1);
-                return by_number(s, other, text::number(digits, 10).0, depth + 1);
+                return follow(s, other, pe::by_ordinal(s, image(other), text::number(digits, 10).0), look, depth + 1);
             }
-            by_name(s, other, at + dot, count - dot, depth + 1)
+            follow(s, other, pe::by_name(s, image(other), at + dot, count - dot), look, depth + 1)
         }
     }
 }
-pub fn by_name<S: Sys>(s: &S, m: u64, name: u64, count: u64, depth: u64) -> Result<u64, u64> { follow(s, m, pe::by_name(s, image(m), name, count)?, depth) }
-pub fn by_number<S: Sys>(s: &S, m: u64, number: u64, depth: u64) -> Result<u64, u64> { follow(s, m, pe::by_ordinal(s, image(m), number)?, depth) }
+pub fn by_name<S: Sys>(s: &S, m: u64, name: u64, count: u64, depth: u64) -> Result<u64, u64> { follow(s, m, pe::by_name(s, image(m), name, count), usual(s), depth) }
+pub fn by_number<S: Sys>(s: &S, m: u64, number: u64, depth: u64) -> Result<u64, u64> { follow(s, m, pe::by_ordinal(s, image(m), number), usual(s), depth) }
 
 /// Which export: a name, as where it is and how long, or a number if that is nowhere.
 #[derive(Clone, Copy)]
@@ -1062,7 +1088,7 @@ pub fn program<S: Sys>(s: &S, at: Wide) -> Result<u64, u64> {
     if s.narrow() { crate::narrow_process::image(s, peek(m + BASE)); }
     // ntdll and kernel32 are in every process, also one that imports neither.
     for library in [ascii(s, b"ntdll.dll"), ascii(s, b"kernelbase.dll"), ascii(s, b"kernel32.dll")].iter() {
-        let other = bring(s, *library, NONE, 0)?;
+        let other = bring(s, *library, NONE, usual(s), 0)?;
         poke(other + STATE, peek(other + STATE) | PINNED);
     }
     Ok(m)
@@ -1071,10 +1097,10 @@ pub fn program<S: Sys>(s: &S, at: Wide) -> Result<u64, u64> {
 /// What is left to do before the program's entry point runs: its imports, its storage, and the DLLs' code.
 /// A DLL loaded and bound, with none of its code run: for mast-translate, which translates what LoadLibrary brought
 /// in the process it was started for.
-pub fn bring_only<S: Sys>(s: &S, wanted: Wide) -> Result<u64, u64> { bring(s, wanted, NONE, 0) }
+pub fn bring_only<S: Sys>(s: &S, wanted: Wide) -> Result<u64, u64> { bring(s, wanted, NONE, usual(s), 0) }
 
 /// The program's imports, and theirs: loaded and bound, with none of their code run yet.
-pub fn bind_program<S: Sys>(s: &S, m: u64) -> Result<(), u64> { bind(s, m, 0) }
+pub fn bind_program<S: Sys>(s: &S, m: u64) -> Result<(), u64> { bind(s, m, usual(s), 0) }
 
 /// Starts the program's DLLs, after `bind_program`.
 pub fn begin<S: Sys>(s: &S, m: u64) -> Result<u64, Fault> {
@@ -1092,11 +1118,11 @@ pub fn begin<S: Sys>(s: &S, m: u64) -> Result<u64, Fault> {
 
 /// LoadLibraryEx for the data alone: the file is mapped, for any processor, and neither what it imports is loaded nor any
 /// of its code run. No other name leads to it. One that is loaded as a module is given as that.
-pub fn load_data<S: Sys>(s: &S, wanted: Wide) -> Result<u64, u64> {
-    let wanted = placed(s, wanted);
+pub fn load_data<S: Sys>(s: &S, wanted: Wide, look: Look) -> Result<u64, u64> {
+    let wanted = placed(s, wanted, look);
     match loaded(s, wanted) { Some(m) => { poke(m + REFERENCES, peek(m + REFERENCES) + 1); return Ok(m); } None => {} }
     let wanted = with_extension(s, wanted);
-    let Some(at) = search(s, wanted, NONE) else { return Err(DLL_NOT_FOUND); };
+    let Some(at) = search(s, wanted, NONE, look) else { return Err(DLL_NOT_FOUND); };
     let spot = path::resolve(s, at)?;
     let found = file::find(s, spot.drive, spot.path)?;
     let file = s.open(found.root, found.path, O_READ).map_err(from_host)?;
@@ -1111,10 +1137,11 @@ pub fn load_data<S: Sys>(s: &S, wanted: Wide) -> Result<u64, u64> {
 pub fn caller<S: Sys>(s: &S) -> u64 { if s.narrow() { s.r32(s.t(RSP)).unwrap_or(0) } else { s.t(RETURN) } }
 
 /// LoadLibrary: the module, or a status.
-pub fn load<S: Sys>(s: &S, wanted: Wide) -> Result<Result<u64, u64>, Fault> {
+pub fn load<S: Sys>(s: &S, wanted: Wide) -> Result<Result<u64, u64>, Fault> { load_by(s, wanted, usual(s)) }
+pub fn load_by<S: Sys>(s: &S, wanted: Wide, look: Look) -> Result<Result<u64, u64>, Fault> {
     let before = s.p(MODULE_COUNT);
     match containing(s, caller(s)) { Some(m) => if peek(m + ENGINE) != 0 { s.set_t(ASKING, m); }, None => {} }
-    let m = match bring(s, placed(s, wanted), NONE, 0) { Ok(m) => m, Err(e) => return Ok(Err(e)) };
+    let m = match bring(s, placed(s, wanted, look), NONE, look, 0) { Ok(m) => m, Err(e) => return Ok(Err(e)) };
     let r = match settle(s, before)? { Ok(()) => if start(s, m, false)? { return Ok(Ok(m)); } else { DLL_INIT_FAILED }, Err(e) => e };
     unload(s, m)?;
     Ok(Err(r))

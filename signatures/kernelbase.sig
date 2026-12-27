@@ -745,7 +745,7 @@ K32GetModuleInformation bool(handle,handle,ptr,u32) implemented
 module system libloaderapi
 AddDllDirectory ptr(wstr) implemented
 RemoveDllDirectory bool(ptr) implemented
-SetDefaultDllDirectories bool(u32) partial
+SetDefaultDllDirectories bool(u32) implemented
 FreeLibraryAndExitThread void(handle,u32) implemented
 FindResourceA ptr(handle,str,str) implemented winbase
 module system winbase
