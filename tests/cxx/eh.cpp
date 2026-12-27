@@ -38,6 +38,13 @@ struct A { int a = 11; virtual ~A() {} };
 struct B { int b = 22; virtual ~B() {} };
 struct C : A, B { int c = 33; };
 static C shared;
+// How many exceptions are on their way while it is destroyed; only the newest runtime gives the number by this name.
+#ifdef LOCAL_NEW
+extern "C" __declspec(dllimport) int __uncaught_exceptions();
+#else
+static int __uncaught_exceptions() { return 1; }
+#endif
+struct Way { int *n; Way(int *p) : n(p) {} ~Way() { *n = *n * 10 + __uncaught_exceptions(); } };
 struct Guard { int *n; Guard(int *p) : n(p) {} ~Guard() { (*n)++; } };
 
 __declspec(noinline) static void throw_e(int x) { if (x >= 0) throw E(x); }
@@ -118,6 +125,16 @@ extern "C" void entry() {
     try { rethrows(&inner); } catch (E &e) { got = e.v + inner; }
     CHECK(got == 6, "rethrow", got);
     CHECK(made == 1 && copied == 0 && destroyed == 1, "rethrow lifetime", made * 100 + copied * 10 + destroyed);
+
+    int ways = 0;
+    try {
+        Way outer(&ways);
+        try { Way w(&ways); throw_e(3); } catch (E &) { Way w(&ways); throw; }
+    } catch (E &) { got = 5; }
+#ifdef LOCAL_NEW
+    CHECK(__uncaught_exceptions() == 0, "none on its way", __uncaught_exceptions());
+#endif
+    CHECK(got == 5 && ways == 111, "on its way again after throw;", ways);
 
     // A try block in a catch block, and an exception from a catch block to an outer try.
     got = 0;

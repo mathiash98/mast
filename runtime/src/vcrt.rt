@@ -64,6 +64,8 @@ pub fn _CxxThrowException<S: Sys>(s: &S, object: u64, what: u64) -> Answer {
         let current = peek(mine + 0x1A0);
         if current == 0 { return crt::terminate(s); }
         let p = current + 32;
+        // It is on its way again until the next catch block has it, as those ask who undo what failed.
+        poke32(mine + crt::UNCAUGHT, peek32(mine + crt::UNCAUGHT) + 1);
         exception::raise(s, 0xE06D7363, 1, &[s.r64(p)?, s.r64(p + 8)?, s.r64(p + 16)?, s.r64(p + 24)?])
     }
     poke32(mine + crt::UNCAUGHT, peek32(mine + crt::UNCAUGHT) + 1);
