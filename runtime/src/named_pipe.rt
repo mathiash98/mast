@@ -49,6 +49,8 @@ pub const MAILSLOT: u64 = 256;
 const LISTENS: u64 = 512;
 /// A thread reads a message of it, whose size comes first: another one's turn is after that.
 const READING: u64 = 2048;
+/// A thread writes what there was no room for at once: the Mac would let others' bytes in between.
+const WRITING: u64 = 4096;
 /// No pipe, but where they are: what `\\??\\pipe\\` opens. Names start from it.
 const ALL_PIPES: u64 = 1024;
 
@@ -385,7 +387,11 @@ pub fn receive<S: Sys>(s: &S, o: u64, to: u64, size: u64) -> Result<(u64, bool),
     // One reader at a time: between a message's size and the message another would read a piece of it as a size.
     loop {
         if peek(o + P_STATE) & READING != 0 { crate::sync::pause(s, 1000, false).map_err(|_| PIPE_BROKEN)?; continue; }
-        if peek(o + P_LEFT) != 0 || s.readable(fd, 0) { break; }
+        if peek(o + P_LEFT) != 0 { break; }
+        // The look itself lets others run, one of which may have begun to read.
+        let there = s.readable(fd, 0);
+        if peek(o + P_STATE) & READING != 0 { continue; }
+        if there { break; }
         s.readable(fd, crate::sync::FOREVER);
     }
     if peek(o + FD) != fd { return Err(PIPE_BROKEN); }
@@ -425,14 +431,22 @@ fn send<S: Sys>(s: &S, o: u64, from: u64, size: u64) -> Result<u64, u64> {
     let state = peek(o + P_STATE);
     if state & CONNECTED == 0 { return Err(if state & SERVER != 0 && fd == NONE_FD { PIPE_LISTENING } else { PIPE_CLOSING }); }
     let broken = |e: u64| if e == 32 || e == 57 { PIPE_CLOSING } else { from_host(e) };
-    if state & MESSAGES != 0 {
-        // The size and the message at once: what another thread or process writes comes before or after both.
-        let whole = with_size(from, size);
-        let r = s.write(fd, whole, size + 4, None);
-        give_back(whole);
-        r.map_err(broken)?;
-    } else if size != 0 { s.write(fd, from, size, None).map_err(broken)?; }
-    Ok(size)
+    while peek(o + P_STATE) & WRITING != 0 || writes_wait(o, 0) { crate::sync::pause(s, 1000, false).map_err(|_| PIPE_CLOSING)?; }
+    if peek(o + FD) != fd { return Err(PIPE_CLOSING); }
+    // The size and the message at once: what another thread or process writes comes before or after both.
+    let own = if state & MESSAGES != 0 { with_size(from, size) } else { 0 };
+    let (at, all) = if own != 0 { (own, size + 4) } else { (from, size) };
+    let r = match push(s, fd, scratch(s, 64), at, all) {
+        Ok(n) if n < all => {
+            poke(o + P_STATE, peek(o + P_STATE) | WRITING);
+            let r = s.write(fd, at + n, all - n, None).map_err(broken);
+            poke(o + P_STATE, peek(o + P_STATE) & !WRITING);
+            r
+        }
+        r => r,
+    };
+    if own != 0 { give_back(own); }
+    r.map(|_| size)
 }
 fn with_size(from: u64, size: u64) -> u64 {
     let whole = keep(size + 4);
@@ -449,8 +463,8 @@ fn push<S: Sys>(s: &S, fd: u64, m: u64, at: u64, size: u64) -> Result<u64, u64> 
         poke32(m + 24, 1);
         poke(m + 48, at + done);
         poke(m + 56, size - done);
-        // MSG_DONTWAIT
-        match s.net(crate::winsock::NET_SEND_MESSAGE, fd, m, 0x80, 0, 0, 0) {
+        // MSG_DONTWAIT, which the Mac doesn't keep to for a local socket that sends, and MSG_NBIO of its kernel, which it does.
+        match s.net(crate::winsock::NET_SEND_MESSAGE, fd, m, 0x20080, 0, 0, 0) {
             Ok(n) => done += n,
             Err(4) => {}
             Err(35) => break,
@@ -471,7 +485,7 @@ fn write_later<S: Sys>(s: &S, o: u64, from: u64, size: u64, asked: Asked) -> Res
     if state & CONNECTED == 0 { return Ok(if state & SERVER != 0 && peek(o + FD) == NONE_FD { PIPE_LISTENING } else { PIPE_CLOSING }); }
     let own = if state & MESSAGES != 0 { with_size(from, size) } else { 0 };
     let (at, all) = if own != 0 { (own, size + 4) } else { (from, size) };
-    let sent = if writes_wait(o, 0) { Ok(0) } else { push(s, peek(o + FD), scratch(s, 64), at, all) };
+    let sent = if state & WRITING != 0 || writes_wait(o, 0) { Ok(0) } else { push(s, peek(o + FD), scratch(s, 64), at, all) };
     let status = match sent {
         Ok(n) => if n == all { SUCCESS } else { return begin(s, o, DO_WRITE, at, all, asked, own, n); },
         Err(e) => e,
@@ -719,7 +733,7 @@ fn write_on(s: &Mac, o: u64, record: u64, from: u64, size: u64, fd: u64) -> u64 
         s.take_lock();
         if peek(record + W_STAGE) == GIVEN_UP { return CANCELLED; }
         // Writes go in their order.
-        let first = !writes_wait(o, record);
+        let first = peek(o + P_STATE) & WRITING == 0 && !writes_wait(o, record);
         let mut status = PENDING;
         if peek(o + FD) != fd { status = PIPE_CLOSING; } else if first {
             let done = peek(record + W_DONE);
@@ -744,7 +758,7 @@ fn write_on(s: &Mac, o: u64, record: u64, from: u64, size: u64, fd: u64) -> u64 
 /// What another process gets to know of a connected end: how it is, and what is left of a message.
 pub fn given(o: u64) -> (u64, u64) {
     if listening(o) != NONE_FD { return (peek(o + P_STATE) | LISTENS | peek(peek(o + P_SERVER) + R_MOST) << 32, peek(o + P_SIZES)); }
-    (peek(o + P_STATE) & !(SERVER | READING), peek(o + P_LEFT))
+    (peek(o + P_STATE) & !(SERVER | READING | WRITING), peek(o + P_LEFT))
 }
 /// The socket of a server's instance that waits for its client, for another process to serve the pipe with, or no descriptor.
 /// Crashpad starts its handler so: it makes the pipe, and the handler that inherits it asks for its name and goes on with it.
