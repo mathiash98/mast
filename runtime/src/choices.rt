@@ -297,8 +297,19 @@ fn rule<S: Sys>(s: &S, given: u64, resources: u64, program: u64, steam: u64) -> 
         if games == 0 { continue; }
         // What a game's own shop starts, as a launcher in Program Files, is told Steam's number too.
         if let Some(v) = value(l, b"steam") { if steam != 0 && common != 0 && alike(steam, v) { r.part = FIRST_GAME + games - 1; r.name = name; return r; } continue; }
-        if let Some(v) = value(l, b"program") { if r.part == HEAD && alike(file, v) { r.part = FIRST_GAME + games - 1; r.name = name; } }
+        let (named, any) = match value(l, b"program32") { Some(v) => (Some(v), false), None => (value(l, b"program"), true) };
+        if let Some(v) = named { if r.part == HEAD && alike(file, v) && (any || for_32_bits(s, program)) { r.part = FIRST_GAME + games - 1; r.name = name; } }
     }
+    r
+}
+/// Whether the program at this path is one of 32 bits, by the machine that its header names.
+fn for_32_bits<S: Sys>(s: &S, program: u64) -> bool {
+    let Ok(file) = s.open_granted(program, O_READ) else { return false; };
+    let b = scratch(s, 4096);
+    let n = s.read(file, b, 4096, Some(0)).unwrap_or(0);
+    let at = if n >= 64 && peek16(b) == 0x5A4D { peek32(b + 60) } else { n };
+    let r = at + 6 <= n && peek32(b + at) == 0x4550 && peek16(b + at + 4) == 0x14C;
+    s.close(file);
     r
 }
 /// The next part of a value whose parts have tabs between them.

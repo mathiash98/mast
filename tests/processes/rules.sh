@@ -13,6 +13,9 @@ x86_64-w64-mingw32-gcc -O2 -Wall -static tests/processes/rules.c -o "$out/start.
 common=$out/lib/steamapps/common
 for f in "Ring/Game/protected.exe" "Ring/Game/ring.exe" "Ring/Game/other.exe" "Other/alone.exe" "Other/plain.exe"; do cp "$out/start.exe" "$common/$f"; done
 cp "$out/start.exe" "$out/Program Files/Shop/shop.exe"
+# Two programs with one name, an old one for 32 bits and a new one.
+mkdir -p "$common/Old" "$common/New"
+i686-w64-mingw32-gcc -O2 -Wall -static tests/processes/rules.c -o "$common/Old/Twice.exe" && cp "$out/start.exe" "$common/New/Twice.exe" || exit 1
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches" MAST_AUDIO=null MAST_LOGS=none MAST_CHOICES="$out/app/choices.conf" MAST_RULES="$out/games.conf"
 unset MAST_BRIDGES MULLION_CONFIG
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast} last="$out/app/last-game.conf" bad=0
@@ -28,7 +31,7 @@ lacks() { ! grep -q "$2" "$last" 2>/dev/null || { echo "$1: a line with '$2'"; b
 file() { [ "$(cat "$common/Ring/settings.ini" 2>/dev/null | tr -d '\r' | tr '\n' '|')" = "$2" ] || { echo "$1: the game's file has $(cat "$common/Ring/settings.ini")"; bad=1; }; }
 start='D:\lib\steamapps\common'
 
-printf 'games 1\n# a remark\n\ngame The Ring\nsteam 77\ninstead protected.exe Game/ring.exe\ninstead other.exe Game/missing.exe\narguments -rule 1\nvariable SteamDeck=1\nset MULLION_CONFIG=a.b=1\nedit settings.ini\tLog=Off\tLog=Default\t[Settings]|Log=Default|\nedit ../out.ini\tA\tB\tC\n\ngame Alone\nprogram ALONE.exe\nvariable SteamDeck=2\n' > "$MAST_RULES"
+printf 'games 1\n# a remark\n\ngame The Ring\nsteam 77\ninstead protected.exe Game/ring.exe\ninstead other.exe Game/missing.exe\narguments -rule 1\nvariable SteamDeck=1\nset MULLION_CONFIG=a.b=1\nedit settings.ini\tLog=Off\tLog=Default\t[Settings]|Log=Default|\nedit ../out.ini\tA\tB\tC\n\ngame Alone\nprogram ALONE.exe\nvariable SteamDeck=2\n\ngame Twice\nprogram32 twice.exe\nvariable SteamDeck=3\n' > "$MAST_RULES"
 expect "by Steam's number" 77 "$start\\Ring\\Game\\protected.exe" "ring.exe|-own -rule 1|1"
 has "by Steam's number" "rule The Ring"; has "by Steam's number" "set MULLION_CONFIG=a.b=1"
 file "a file that wasn't there" "[Settings]|Log=Default|"
@@ -38,6 +41,8 @@ expect "what a rule names isn't there" 77 "$start\\Ring\\Game\\other.exe" "other
 file "one line changed" "[Settings]|A=1|Log=Default ; Off or Default|B=2"
 expect "another number" 78 "$start\\Ring\\Game\\protected.exe" "protected.exe|-own|none"
 expect "by its program" 0 "$start\\Other\\alone.exe" "alone.exe|-own|2"
+expect "by its program, one of 32 bits" 0 "$start\\Old\\Twice.exe" "Twice.exe|-own|3"
+expect "its newer version, which has the same name" 0 "$start\\New\\Twice.exe" "Twice.exe|-own|none"
 expect "a shop that a game started" 77 'D:\Program Files\Shop\shop.exe' "shop.exe|-own|none"
 
 printf 'choices 1\nlibrary %s\n\ngame\nset MULLION_CONFIG=c.d=2\narguments -all\n\ngame %s/Ring\narguments -mine\nvariable SteamDeck=9\n' "$common" "$common" > "$MAST_CHOICES"
@@ -57,7 +62,7 @@ awk 'function end() { if (name != "" && !how) { print "no steam or program: " na
   NR == 1 { if ($0 != "games 1") bad = 1; next } /^#/ || $0 == "" { next }
   $1 == "game" { end(); name = $0; how = 0; if (seen[$0]++) { print "twice: " $0; bad = 1 } next }
   $1 == "steam" { how = 1; if ($2 !~ /^[0-9]+$/ || number[$2]++) { print "number: " $0; bad = 1 } next }
-  $1 == "program" { how = 1; next }
+  $1 == "program" || $1 == "program32" { how = 1; next }
   $1 !~ /^(bridges|set|variable|without|override|arguments|windows|cores|priority|screen|display|retina|memory|instead|edit|offline|anticheat)$/ { print "word: " $0; bad = 1 }
   END { end(); exit bad }' resources/games.conf || bad=1
 [ $bad = 0 ] && echo "rules: passed" || { echo "rules: failed"; exit 1; }

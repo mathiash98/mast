@@ -14,7 +14,17 @@ import Testing
         let ring = try #require(all.first { $0.numbers.contains("1245620") })
         #expect(ring.offline && ring.changes && !ring.antiCheat)
         #expect(all.first { $0.numbers.contains("1888160") }?.engine == .dxvk)
-        #expect(all.allSatisfy { !$0.name.isEmpty && !($0.numbers.isEmpty && $0.programs.isEmpty) })
+        #expect(all.allSatisfy { !$0.name.isEmpty && !($0.numbers.isEmpty && $0.programs.isEmpty && $0.narrow.isEmpty) })
+    }
+
+    @Test func tellsAnOldGameFromTheNewOneOfTheSameName() throws {
+        let stand = try Stand()
+        try stand.file("Old/Twice.exe", Stand.windows(machine: 0x14C, library: false))
+        try stand.file("New/Twice.exe", Stand.windows(machine: 0x8664, library: false))
+        let rules = GameRule.read(LineFile(contentsOf: try stand.file("games.conf", Data("games 1\ngame Twice\nprogram32 twice.exe\nbridges DXVK,MetalVulkan\n".utf8))))
+        func game(_ folder: String) -> Game { Game(OwnGame(id: folder, name: folder, folder: stand.root.appending(path: folder).path, program: "Twice.exe")) }
+        #expect(GameRule.of(game("Old"), in: rules)?.engine == .dxvk)
+        #expect(GameRule.of(game("New"), in: rules) == nil)
     }
 
     @Test func readsTheAppsOfTheCommand() {

@@ -98,6 +98,7 @@ offline yes
 | `game NAME` | A new rule begins. The name is for people |
 | `steam NUMBER` | It is for the game with this number at Steam |
 | `program NAME.exe` | It is for a program with this name, wherever it is |
+| `program32 NAME.exe` | The same, if it is a 32-bit program: an old game whose newer version has the same name |
 | `instead NAME.exe PATH` | When NAME.exe is started, PATH is started in its place, from the game's folder on |
 | `offline yes` | It runs only without its servers, and the app says so |
 | `anticheat yes` | It can't run, because of its protection, and the app says so |

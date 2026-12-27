@@ -9,6 +9,8 @@ public struct GameRule: Sendable, Equatable {
     public let name: String
     public internal(set) var numbers: [String] = []
     public internal(set) var programs: [String] = []
+    /// Those that it is for if they are 32-bit ones.
+    public internal(set) var narrow: [String] = []
     /// It starts without what protects its servers from cheaters, so it plays offline only.
     public internal(set) var offline = false
     /// It needs a protection that only Windows' own kernel can load.
@@ -31,6 +33,7 @@ public struct GameRule: Sendable, Equatable {
             switch line.word {
             case "steam": all[last].numbers.append(line.value)
             case "program": all[last].programs.append(line.value.lowercased())
+            case "program32": all[last].narrow.append(line.value.lowercased())
             case "offline": all[last].offline = line.value == "yes"
             case "anticheat": all[last].antiCheat = line.value == "yes"
             default:
@@ -44,6 +47,10 @@ public struct GameRule: Sendable, Equatable {
     /// The first that is for a game, as the core has it.
     public static func of(_ game: Game, in all: [GameRule]) -> GameRule? {
         let program = game.program?.split(separator: "/").last.map { $0.lowercased() }
-        return all.first { game.isSteams ? $0.numbers.contains(game.app) : program.map($0.programs.contains) ?? false }
+        guard !game.isSteams else { return all.first { $0.numbers.contains(game.app) } }
+        guard let program else { return nil }
+        return all.first {
+            $0.programs.contains(program) || $0.narrow.contains(program) && LibraryKind.isNarrowProgram(game.folder.appending(path: game.program ?? ""))
+        }
     }
 }

@@ -9,23 +9,32 @@ public enum LibraryKind: Sendable, Equatable {
 
     public init(_ url: URL) {
         self = .other
-        guard let file = try? FileHandle(forReadingFrom: url), let start = try? file.read(upToCount: 4096), start.count >= 8 else { return }
-        defer { try? file.close() }
-        let magic = start.prefix(4).map { $0 }
-        let macs: [[UInt8]] = [[0xCF, 0xFA, 0xED, 0xFE], [0xCE, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xCA, 0xFE, 0xBA, 0xBF]]
-        if macs.contains(magic) { self = .mac; return }
-        guard magic[0] == 0x4D, magic[1] == 0x5A, start.count >= 64 else { return }
-        func number(_ data: Data, _ at: Int, _ size: Int) -> Int { (0..<size).reduce(0) { $0 | Int(data[data.startIndex + at + $1]) << (8 * $1) } }
-        let at = number(start, 60, 4)
-        guard at < 1 << 28, (try? file.seek(toOffset: UInt64(at))) != nil, let header = try? file.read(upToCount: 24), header.count == 24,
-              header.prefix(4).elementsEqual([0x50, 0x45, 0, 0]) else { return }
-        guard number(header, 22, 2) & 0x2000 != 0 else { self = .windowsProgram; return }
-        switch number(header, 4, 2) {
+        guard let head = Self.head(url) else { return }
+        if head.mac { self = .mac; return }
+        guard head.library else { self = .windowsProgram; return }
+        switch head.machine {
         case 0x8664: self = .windows64
         case 0x14C: self = .windows32
         case 0xAA64: self = .windowsARM
         default: break
         }
+    }
+
+    /// Whether the file is a Windows program for 32 bits.
+    static func isNarrowProgram(_ url: URL) -> Bool { head(url).map { !$0.mac && !$0.library && $0.machine == 0x14C } ?? false }
+
+    private static func head(_ url: URL) -> (mac: Bool, library: Bool, machine: Int)? {
+        guard let file = try? FileHandle(forReadingFrom: url), let start = try? file.read(upToCount: 4096), start.count >= 8 else { return nil }
+        defer { try? file.close() }
+        let magic = start.prefix(4).map { $0 }
+        let macs: [[UInt8]] = [[0xCF, 0xFA, 0xED, 0xFE], [0xCE, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xCA, 0xFE, 0xBA, 0xBF]]
+        if macs.contains(magic) { return (true, false, 0) }
+        guard magic[0] == 0x4D, magic[1] == 0x5A, start.count >= 64 else { return nil }
+        func number(_ data: Data, _ at: Int, _ size: Int) -> Int { (0..<size).reduce(0) { $0 | Int(data[data.startIndex + at + $1]) << (8 * $1) } }
+        let at = number(start, 60, 4)
+        guard at < 1 << 28, (try? file.seek(toOffset: UInt64(at))) != nil, let header = try? file.read(upToCount: 24), header.count == 24,
+              header.prefix(4).elementsEqual([0x50, 0x45, 0, 0]) else { return nil }
+        return (false, number(header, 22, 2) & 0x2000 != 0, number(header, 4, 2))
     }
 }
 
