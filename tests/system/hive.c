@@ -83,8 +83,8 @@ int main(int count, char **given) {
         DWORD listed = GetTickCount() - begun;
         printf("  12000 keys: written in %lu ms, listed in %lu, a program started in %lu\n", written, listed, best);
         CHECK(found == 12000);
-        // It was 5 seconds and more for a start; this leaves room for a busy Mac.
-        CHECK(best < 1500);
+        // It was a second and more for a start, and three for the keys; this leaves room for a busy Mac.
+        CHECK(best < 500 && written < 1500);
         CHECK(!RegDeleteTreeA(HKEY_LOCAL_MACHINE, "Software\\Mast many"));
     } else if (!strcmp(what, "nothing")) {
         return 0;

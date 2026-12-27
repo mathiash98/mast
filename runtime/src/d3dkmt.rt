@@ -225,5 +225,18 @@ pub fn D3DKMTSetVidPnSourceOwner<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SU
 pub fn D3DKMTGetScanLine<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTSetVidPnSourceOwner1<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
 pub fn D3DKMTInvalidateActiveVidPn<S: Sys>(_s: &S, _at: u64) -> Answer { Ok(NOT_SUPPORTED) }
-pub fn D3DKMTSetProcessSchedulingPriorityClass<S: Sys>(_s: &S, _process: u64, _class: u64) -> Answer { Ok(SUCCESS) }
-pub fn D3DKMTGetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, to: u64) -> Answer { if to == 0 { return Ok(INVALID_PARAMETER); } s.w32(to, 2)?; Ok(SUCCESS) }
+/// Among the settings of `k_process`: the scheduling class, from idle 0 to realtime 5, and 1; 0 for the normal one, 2. It is kept,
+/// as the Mac's GPU has no such classes.
+const CLASS: u64 = 2176;
+pub fn D3DKMTSetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, class: u64) -> Answer {
+    let class = class & 0xFFFFFFFF;
+    if class > 5 { return Ok(INVALID_PARAMETER); }
+    poke(crate::k_process::kept(s, CLASS), class + 1);
+    Ok(SUCCESS)
+}
+pub fn D3DKMTGetProcessSchedulingPriorityClass<S: Sys>(s: &S, _process: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(INVALID_PARAMETER); }
+    let had = peek(crate::k_process::kept(s, CLASS));
+    s.w32(to, if had == 0 { 2 } else { had - 1 })?;
+    Ok(SUCCESS)
+}

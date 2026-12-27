@@ -937,6 +937,13 @@ static void adapters() {
     IS(planes(of), 0); IS(of[2], 1); IS(of[3], 1); IS(of[4], 0); IS(of[5], 0); CHECK(((float *)of)[6] == 1 && ((float *)of)[7] == 1);
     of[0] = 1; IS(planes(of), (LONG)0xC000000D);
     FROM("gdi32.dll", BOOLEAN, D3DKMTCheckExclusiveOwnership, (void)) IS(pD3DKMTCheckExclusiveOwnership(), FALSE);
+    int level = 9;
+    FROM("gdi32.dll", LONG, D3DKMTGetProcessSchedulingPriorityClass, (HANDLE, int *)) {
+        HANDLE own = GetCurrentProcess();
+        IS(pD3DKMTGetProcessSchedulingPriorityClass(own, &level), 0); IS(level, 2);
+        FROM("gdi32.dll", LONG, D3DKMTSetProcessSchedulingPriorityClass, (HANDLE, int)) { IS(pD3DKMTSetProcessSchedulingPriorityClass(own, 4), 0); IS(pD3DKMTSetProcessSchedulingPriorityClass(own, 6), (LONG)0xC000000D); }
+        IS(pD3DKMTGetProcessSchedulingPriorityClass(own, &level), 0); IS(level, 4);
+    }
     // The memory is what the registry says.
     ULONG64 sizes[3] = {}, known = 0; DWORD n = sizeof known;
     struct { UINT handle, type; void *data; UINT size; } q = { one.handle, 3, sizes, sizeof sizes };
