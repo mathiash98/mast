@@ -31,6 +31,7 @@ pub mod k_memory;
 pub mod k_misc;
 pub mod k_more_files;
 pub mod k_normal;
+pub mod k_width;
 pub mod k_path;
 pub mod k_power;
 pub mod k_process;

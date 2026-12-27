@@ -270,6 +270,8 @@ pub trait Machine: Place {
     fn report(&self, _text: u64, _size: u64, _told: u64) {}
     fn id(&self) -> u64;
     fn processors(&self) -> u64;
+    /// The one that this thread runs on now, of the Mac's.
+    fn processor(&self) -> u64;
     fn memory(&self) -> u64;
     /// A number that the host's sysctl has by this name, or 0.
     fn fact(&self, name: &[u8]) -> u64;
@@ -389,7 +391,8 @@ pub trait Children: Place {
     /// A path of the host without links, written to `to`, which has room for 1025 bytes. False if there is none.
     fn real_path(&self, path: u64, to: u64) -> bool;
     /// Waits for a process that this one started and gives its status as waitpid has it.
-    fn wait_for_exit(&self, id: u64) -> u64;
+    /// At `used` it leaves how long the process ran its program and the system, in units of 100 ns.
+    fn wait_for_exit(&self, id: u64, used: u64) -> u64;
     /// Two ends of a stream of the host's that only this process has: what a pipe of Windows is here, as it can
     /// be read without taking and tells when its other end closes.
     fn stream_pair(&self) -> Result<(u64, u64), u64>;

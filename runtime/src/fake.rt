@@ -320,6 +320,7 @@ impl Machine for Fake {
     fn tell(&self, _text: u64, _size: u64) {}
     fn id(&self) -> u64 { 42 }
     fn processors(&self) -> u64 { 1 }
+    fn processor(&self) -> u64 { 0 }
     fn memory(&self) -> u64 { 1 << 30 }
     fn fact(&self, _name: &[u8]) -> u64 { 0 }
     fn screen(&self) -> (u64, u64) { (1440, 900) }
@@ -367,7 +368,7 @@ impl Threads for Fake {
 impl Children for Fake {
     fn own_path(&self) -> Done { Err(2) }
     fn real_path(&self, _path: u64, _to: u64) -> bool { false }
-    fn wait_for_exit(&self, _id: u64) -> u64 { 0 }
+    fn wait_for_exit(&self, _id: u64, _used: u64) -> u64 { 0 }
     fn spawn(&self, _program: u64, _arguments: u64, _environment: u64, _fds: u64, _count: u64) -> Done { Err(2) }
     fn pipe(&self) -> Result<(u64, u64), u64> { Err(24) }
     fn watch(&self, _record: u64) -> bool { false }

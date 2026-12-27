@@ -33,6 +33,7 @@
 #include <pthread.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdatomic.h>
 
 extern void mast_runtime_lock(void);
@@ -2266,7 +2267,17 @@ uint64_t mast_ui(uint64_t what, uint64_t a, uint64_t b, uint64_t c, uint64_t d, 
         return r;
     }
     case UI_AWAKE: {
-        // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does.
+        // SetThreadExecutionState: a: whether the system stays awake, b: whether the display does; or c: 1 to start the system's idle
+        // timer anew, 2 the display's too. Some programs do that for each picture, and the Mac's timers count minutes.
+        if (c) {
+            static _Atomic uint64_t last[2];
+            uint64_t at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), before = atomic_load(&last[c == 2]);
+            if ((before && at - before < 10 * NSEC_PER_SEC) || !atomic_compare_exchange_strong(&last[c == 2], &before, at)) return 1;
+            IOPMAssertionID one = kIOPMNullAssertionID;
+            if (c == 2) IOPMAssertionDeclareUserActivity(CFSTR("A Windows program asked for the display"), kIOPMUserActiveLocal, &one);
+            else IOPMAssertionCreateWithDescription(kIOPMAssertPreventUserIdleSystemSleep, CFSTR("A Windows program asked to stay awake"), NULL, NULL, NULL, 60, kIOPMAssertionTimeoutActionRelease, &one);
+            return 1;
+        }
         static id<NSObject> activity;
         static uint64_t now;
         uint64_t next = a | b << 1;

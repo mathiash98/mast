@@ -35,4 +35,4 @@ width() {
 ( width i686 ) > "$out/i686.log" 2>&1 & b=$!
 wait $a; x=$?; wait $b; y=$?
 cat "$out/x86_64.log" "$out/i686.log"
-[ $x = 0 ] && [ $y = 0 ] && echo "shaders: passed" || { echo "shaders: failed"; exit 1; }
+[ $x = 0 ] && [ $y = 0 ] && echo "shaders: passed$([ -d "${mast%/Helpers/mast}/Bridges/Mullion" ] || echo ", but nothing was drawn: the package has no Mullion")" || { echo "shaders: failed"; exit 1; }

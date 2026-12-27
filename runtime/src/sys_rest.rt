@@ -93,6 +93,27 @@ pub fn NetServerGetInfo<S: Sys>(s: &S, _server: u64, level: u64, to: u64) -> Ans
     s.wp(to, g)?;
     Ok(0)
 }
+/// NetStatisticsGet: STAT_WORKSTATION_0, or STAT_SERVER_0, of a computer that shares nothing and uses no other's folders: when it began
+/// to count, and zeros.
+pub fn NetStatisticsGet<S: Sys>(s: &S, _server: u64, service: u64, level: u64, options: u64, to: u64) -> Answer {
+    if to == 0 || service == 0 { return Ok(BAD_PARAMETER); }
+    s.wp(to, 0)?;
+    if level & 0xFFFFFFFF != 0 { return Ok(BAD_LEVEL); }
+    if options & 0xFFFFFFFF != 0 { return Ok(BAD_PARAMETER); }
+    let w = s.wide(service)?;
+    let named = |name: &[u8]| -> bool { crate::text::same(w, ascii(s, name)) };
+    let server = named(b"LanmanServer");
+    // NERR_ServiceNotInstalled.
+    if !server && !named(b"LanmanWorkstation") { return Ok(2185); }
+    // 17 numbers of 4 bytes; or 13 of 8 and 28 of 4.
+    let g = block(s, if server { 68 } else { 216 }, &[], false)?;
+    if g == 0 { return Ok(NO_MEMORY); }
+    // When the Mac started, in seconds since 1970.
+    let start = (s.now() - s.ticks() - 116444736000000000) / 10000000;
+    if server { s.w32(g, start)?; } else { s.w64(g, start)?; }
+    s.wp(to, g)?;
+    Ok(0)
+}
 /// NetWkstaUserGetInfo: the level 0, the user's name, and 1, with where they came in.
 pub fn NetWkstaUserGetInfo<S: Sys>(s: &S, reserved: u64, level: u64, to: u64) -> Answer {
     let level = level & 0xFFFFFFFF;

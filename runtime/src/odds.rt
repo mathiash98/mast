@@ -55,21 +55,36 @@ pub fn GetNumaNodeProcessorMask2<S: Sys>(s: &S, node: u64, to: u64, count: u64, 
     if to == 0 || count & 0xFFFF == 0 { return fail(s, 122); }
     crate::system::GetNumaNodeProcessorMaskEx(s, node, to)
 }
-/// No process or thread is bound to sets of processors.
-pub fn GetProcessDefaultCpuSetMasks<S: Sys>(s: &S, _h: u64, _to: u64, _count: u64, need: u64) -> Answer { if need == 0 { return fail(s, 87); } s.w16(need, 0)?; Ok(1) }
-pub fn GetThreadSelectedCpuSetMasks<S: Sys>(s: &S, h: u64, to: u64, count: u64, need: u64) -> Answer { GetProcessDefaultCpuSetMasks(s, h, to, count, need) }
-/// SetThreadSelectedCpuSetMasks: GROUP_AFFINITY structures of 16 bytes, or 12 of a 32-bit program, each with a mask and a group, of which there is one.
-pub fn SetThreadSelectedCpuSetMasks<S: Sys>(s: &S, h: u64, masks: u64, count: u64) -> Answer {
-    if let Err(e) = crate::object::get(s, h, crate::object::THREAD_OBJECT) { return crate::k_base::refuse(s, e); }
-    let count = if masks == 0 { 0 } else { count & 0xFFFF };
-    let size = 8 + s.word(masks);
-    let mut i = 0u64;
-    while i < count {
-        if s.rp(masks + size * i)? == 0 || s.r16(masks + size * i + s.word(masks))? != 0 { return fail(s, 87); }
-        i += 1;
-    }
+// The same sets as masks: GROUP_AFFINITY structures of 16 bytes, or 12 of a 32-bit program, each with a mask and a group, of which
+// there is one.
+fn sets_of<S: Sys>(s: &S, h: u64, kind: u64) -> Result<u64, u64> { crate::object::get(s, h, kind) }
+fn get_masks<S: Sys>(s: &S, o: u64, to: u64, count: u64, need: u64) -> Answer {
+    if need == 0 { return fail(s, 87); }
+    let mask = peek(o + crate::object::SETS);
+    s.w16(need, if mask == 0 { 0 } else { 1 })?;
+    if mask == 0 { return Ok(1); }
+    if to == 0 || count & 0xFFFF == 0 { return fail(s, 122); }
+    s.clear(to, 8 + s.word(to))?;
+    s.wp(to, mask)?;
     Ok(1)
 }
+fn set_masks<S: Sys>(s: &S, o: u64, masks: u64, count: u64) -> Answer {
+    let count = if masks == 0 { 0 } else { count & 0xFFFF };
+    let size = 8 + s.word(masks);
+    let (mut i, mut all) = (0u64, 0u64);
+    while i < count {
+        let mask = s.rp(masks + size * i)?;
+        if mask == 0 || mask & !crate::k_base::processors_mask(s) != 0 || s.r16(masks + size * i + s.word(masks))? != 0 { return fail(s, 87); }
+        all |= mask;
+        i += 1;
+    }
+    poke(o + crate::object::SETS, all);
+    Ok(1)
+}
+pub fn GetProcessDefaultCpuSetMasks<S: Sys>(s: &S, h: u64, to: u64, count: u64, need: u64) -> Answer { match sets_of(s, h, crate::object::PROCESS_OBJECT) { Ok(o) => get_masks(s, o, to, count, need), Err(e) => crate::k_base::refuse(s, e) } }
+pub fn SetProcessDefaultCpuSetMasks<S: Sys>(s: &S, h: u64, masks: u64, count: u64) -> Answer { match sets_of(s, h, crate::object::PROCESS_OBJECT) { Ok(o) => set_masks(s, o, masks, count), Err(e) => crate::k_base::refuse(s, e) } }
+pub fn GetThreadSelectedCpuSetMasks<S: Sys>(s: &S, h: u64, to: u64, count: u64, need: u64) -> Answer { match sets_of(s, h, crate::object::THREAD_OBJECT) { Ok(o) => get_masks(s, o, to, count, need), Err(e) => crate::k_base::refuse(s, e) } }
+pub fn SetThreadSelectedCpuSetMasks<S: Sys>(s: &S, h: u64, masks: u64, count: u64) -> Answer { match sets_of(s, h, crate::object::THREAD_OBJECT) { Ok(o) => set_masks(s, o, masks, count), Err(e) => crate::k_base::refuse(s, e) } }
 /// CheckTokenMembershipEx: CTMF_INCLUDE_APPCONTAINER changes nothing for a token that isn't of an app container.
 pub fn CheckTokenMembershipEx<S: Sys>(s: &S, token: u64, sid: u64, flags: u64, to: u64) -> Answer { if flags & 0xFFFFFFFE != 0 { return fail(s, 87); } crate::token::CheckTokenMembership(s, token, sid, to) }
 

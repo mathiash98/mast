@@ -82,8 +82,8 @@ fn keep_awake<S: Sys>(s: &S) {
     s.ui(UI_AWAKE, bool_of(system), bool_of(wanted & ES_DISPLAY_REQUIRED != 0), 0, 0, 0, 0);
 }
 
-/// SetThreadExecutionState: the state before, or 0 for flags that there aren't. Partial: a state set without
-/// ES_CONTINUOUS starts the Mac's idle timer anew on Windows; here it is taken and changes nothing.
+/// SetThreadExecutionState: the state before, or 0 for flags that there aren't. A state set without ES_CONTINUOUS starts the Mac's
+/// idle timers anew once.
 pub fn SetThreadExecutionState<S: Sys>(s: &S, flags: u64) -> Answer {
     let flags = flags & 0xFFFFFFFF;
     let known = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRESENT | ES_AWAYMODE_REQUIRED | ES_CONTINUOUS;
@@ -93,6 +93,8 @@ pub fn SetThreadExecutionState<S: Sys>(s: &S, flags: u64) -> Answer {
     if flags & ES_CONTINUOUS != 0 {
         s.set_t(EXECUTION_STATE, flags);
         keep_awake(s);
+    } else if flags & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) != 0 {
+        s.ui(UI_AWAKE, 0, 0, if flags & ES_DISPLAY_REQUIRED != 0 { 2 } else { 1 }, 0, 0, 0);
     }
     Ok(before)
 }

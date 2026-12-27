@@ -303,6 +303,11 @@ static void words() {
   is("a warning as an error", go(narrower, "ps_4_0", D3DCOMPILE_WARNINGS_ARE_ERRORS) == HRESULT(0x88760B59) && !code && ends("): error X3206: implicit truncation of vector type\n"), t);
   is("a warning that is turned off", go("#pragma warning(disable: 3206)\n" + narrower, "ps_4_0") == S_OK && t.empty(), t); taken(code);
   is("#error", go("a\n#error some text\n", "ps_4_0") == E_FAIL && ends("words.hlsl(2,2-6): error: some text\n"), t);
+  // What an #if says: `?:` binds weaker than all else and from the right, a character is its code, and what is left over is an error.
+  for (auto &c : std::vector<std::pair<const char *, int>>{ { "0?0:1", 1 }, { "1?0:1", 0 }, { "(0?0:1)", 1 }, { "0?1:0?0:1", 1 }, { "1||0?1:0", 1 }, { "2==1+1?1:0", 1 }, { "'a'==97", 1 }, { "'+'==43", 1 }, { "1 0", -1 }, { "1?1", -1 }, { "", -1 } }) {
+    HRESULT hr = go(std::string("#if ") + c.first + "\nfloat4 main() : SV_Target { return 1; }\n#else\nfloat4 main() : SV_Target { return no; }\n#endif\n", "ps_4_0");
+    is(c.first, c.second < 0 ? hr == E_FAIL && t.find("X3004") == t.npos : c.second ? hr == S_OK : hr == E_FAIL && t.find("X3004") != t.npos, t); taken(code);
+  }
   const std::string uses = "#include \"one\"\nfloat4 main() : SV_Target { return f(); }\n";
   is("included files", go(uses, "ps_4_0", 0, &files) == S_OK && files.opened == 2 && files.closed == 2, t); taken(code);
   is("no handler", go(uses, "ps_4_0") == E_FAIL && t.find("(1,10-14): error X1505: ") != t.npos, t);
