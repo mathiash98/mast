@@ -15,7 +15,8 @@
 //! the slot both have: whoever read the slot of a handle that was closed meanwhile finds that they differ, and asks the runtime.
 //! What the program writes there by mistake can spoil its own events, but not the runtime: no address is taken from there.
 //!
-//! An object that other processes have too has no cell, see `shared_object`, nor has any of an ARM64 program or of one that is traced.
+//! An object that other processes have too has no cell, see `shared_object`, nor has any of an ARM64 program or of one that is traced
+//! or recorded: a replay with a trace has to do what the program did without one.
 
 use crate::effects::*;
 use crate::object::{EVENT, LIMIT, MUTANT, ORPHANED, OWNER, SEMAPHORE, SIGNAL, TYPE};
@@ -53,7 +54,7 @@ fn sizes<S: Sys>(s: &S) -> (u64, u64) { if s.narrow() { (0x4000, 0x2000) } else 
 
 /// For a new process: the memory for both, and their place in the PEB.
 pub fn set_up<S: Sys>(s: &S) {
-    if s.arm() || s.p(TRACE) != 0 { return; }
+    if s.arm() || s.p(TRACE) != 0 || s.p(TAPED) != 0 { return; }
     let (slots, cells) = sizes(s);
     let Ok((at, _)) = vm::allocate(s, 0, 8 * slots + CELL_SIZE * cells, vm::MEM_COMMIT | vm::MEM_RESERVE | vm::MEM_TOP_DOWN, 4, 0) else { return; };
     s.set_p(CELLS, at);
