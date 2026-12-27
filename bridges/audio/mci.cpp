@@ -308,10 +308,11 @@ DWORD record(const Ref &d, std::optional<DWORD> from, std::optional<DWORD> to, b
     if (end <= at) return end == at ? 0 : ERR_RANGE;
     audio::Device in;
     auto inputs = audio::devices(true);
-    if (d->input != ALL && d->input < inputs.size()) in = inputs[d->input];
+    bool chosen = d->input != ALL && d->input < inputs.size();
+    if (chosen) in = inputs[d->input];
     else if (!audio::default_device(true, in)) return ERR_INPUT;
     auto r = std::make_unique<Recorder>();
-    r->in = audio::open(in, f, std::max(f.rate / 2, 256u), 0);
+    r->in = audio::open(in, f, std::max(f.rate / 2, 256u), 0, false, chosen ? audio::Route::chosen : audio::Route::standard);
     if (!r->in) return ERR_INPUT;
     r->frame = f.frame();
     r->at = at;

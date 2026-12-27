@@ -264,7 +264,8 @@ public:
     }
     void open() {
         format = device.mix();
-        stream = audio::open(device, format, format.rate / 100 * 4, 0);
+        // The stream goes on by itself when its device goes.
+        stream = audio::open(device, format, format.rate / 100 * 4, 0, false, follows ? audio::Route::standard : audio::Route::chosen);
         if (stream) stream->lenient();
         written = 0;
         if (stream) { stream->on_turn([this] { dispatch_semaphore_signal(bell); }); stream->start(); }
@@ -654,11 +655,13 @@ void Mixer::run() {
         dispatch_semaphore_wait(bell, dispatch_time(DISPATCH_TIME_NOW, 100000000));
         if (ending) return;
         Hold h(lock);
-        if (again.exchange(false) || (stream && stream->lost())) {
+        // The stream has moved to another default device by itself. One with other speakers gets a mix of its own.
+        audio::Device d;
+        if ((again.exchange(false) || !stream) && (follows ? audio::default_device(false, d) : audio::find_device(device.id, false, d)) && (!stream || d.channels != device.channels || d.mask != device.mask)) {
             for (auto *b : buffers) if (b->playing) { uint64_t at = b->mixed; bool d = b->done; b->rewind(at); b->done = d; }
-            audio::Device d;
             stream.reset();
-            if (follows ? audio::default_device(false, d) : audio::find_device(device.id, false, d)) { device = d; open(); }
+            device = d;
+            open();
         }
         if (!stream) continue;
         while (!ending && stream->waiting() < format.rate / 100 * 2) turn();
@@ -814,9 +817,14 @@ public:
 };
 class Capture final : public Object<IDirectSoundCapture> {
     audio::Device device;
-    bool ready = false;
+    bool ready = false, standard = false;
 public:
-    HRESULT Initialize(const GUID *g) override { if (ready) return DSERR_ALREADYINITIALIZED; if (!device_for(g, true, device)) return DSERR_NODRIVER; ready = true; return S_OK; }
+    HRESULT Initialize(const GUID *g) override {
+        if (ready) return DSERR_ALREADYINITIALIZED;
+        if (!device_for(g, true, device)) return DSERR_NODRIVER;
+        standard = !g || *g == GUID_NULL || *g == DEFAULT_CAPTURE || *g == DEFAULT_VOICE_CAPTURE;
+        return ready = true, S_OK;
+    }
     HRESULT GetCaps(DSCCAPS *c) override { if (!c || c->dwSize < sizeof *c) return E_INVALIDARG; if (!ready) return DSERR_UNINITIALIZED; c->dwFlags = 0; c->dwFormats = 0xFFFFF; c->dwChannels = device.channels; return S_OK; }
     HRESULT CreateCaptureBuffer(const DSCBUFFERDESC *d, IDirectSoundCaptureBuffer **out, IUnknown *outer) override {
         if (!out) return E_INVALIDARG;
@@ -826,7 +834,7 @@ public:
         if (!d || d->dwSize < 24 || !d->lpwfxFormat || !d->dwBufferBytes) return E_INVALIDARG;
         auto f = audio::read(d->lpwfxFormat);
         if (f.sample == Sample::none || d->dwBufferBytes < f.frame()) return DSERR_BADFORMAT;
-        auto s = audio::open(device, f, f.rate / 5, 0);
+        auto s = audio::open(device, f, f.rate / 5, 0, false, standard ? audio::Route::standard : audio::Route::chosen);
         if (!s) return DSERR_ALLOCATED;
         auto *b = new CaptureBuffer(std::move(s), f, *d);
         if (!b->there()) { b->Release(); return E_OUTOFMEMORY; }

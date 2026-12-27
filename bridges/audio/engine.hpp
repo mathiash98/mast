@@ -88,6 +88,8 @@ public:
     // Copies between the ring and the client; gives how many frames it took. NULL writes silence.
     virtual uint32_t write(const void *frames, uint32_t count) = 0;
     virtual uint32_t read(void *frames, uint32_t count) = 0;
+    // In: the frames that were lost, as nobody read, before what is read next. Told once.
+    virtual uint64_t missed() = 0;
     // The frames played or taken in since the start, at this moment, and when that is in units of 100 ns.
     virtual uint64_t position(uint64_t *when) const = 0;
     virtual void volume(uint32_t channel, float gain) = 0;
@@ -97,11 +99,16 @@ public:
     // Called on the engine's thread (not the device's own) after each turn of the device's.
     virtual void on_turn(std::function<void()> what) = 0;
     virtual bool lost() const = 0;              // the device is gone
+    virtual uint32_t device_rate() const = 0;
     virtual uint32_t turn() const = 0;          // the frames of the device's rate that each turn takes
     virtual uint32_t latency() const = 0;       // and those between the ring and the ear
 };
+// What becomes of a stream whose device goes or gets another rate. One that is `fixed` is lost then, and its client is told, as WASAPI's
+// are. The others go on without their client: one on the default device moves to whichever is the default, and one on a device of the
+// client's choice stays with that. While there is no such device, their time goes on and nothing is heard.
+enum class Route : uint8_t { fixed, chosen, standard };
 // `turn` is how many frames of the device's rate it should take at a time, or 0 for 10 ms.
-std::unique_ptr<Stream> open(const Device &device, const Format &format, uint32_t ring, uint32_t turn, bool loopback = false);
+std::unique_ptr<Stream> open(const Device &device, const Format &format, uint32_t ring, uint32_t turn, bool loopback = false, Route route = Route::fixed);
 // Units of 100 ns, of QueryPerformanceCounter's clock.
 uint64_t now();
 void leave();

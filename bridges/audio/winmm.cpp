@@ -85,6 +85,7 @@ public:
     std::unique_ptr<audio::Stream> stream;
     Teller teller;
     UINT id = 0;
+    audio::Route route = audio::Route::standard;
     bool input, started = false, closing = false;
     DWORD volume = 0xFFFFFFFF;
     struct Block { Header h; uint64_t end; bool sent; };
@@ -177,7 +178,7 @@ public:
     void set_volume() { if (!input) { stream->volume(0, static_cast<float>(volume & 0xFFFF) / 65535); stream->volume(1, static_cast<float>(volume >> 16) / 65535); } }
     // A stream whose position starts at 0.
     std::unique_ptr<audio::Stream> fresh() {
-        auto s = audio::open(device, format, std::max(format.rate / 10, 256u), 0);
+        auto s = audio::open(device, format, std::max(format.rate / 10, 256u), 0, false, route);
         if (s) s->lenient();
         if (s) s->on_turn([this] { turn(); });
         return s;
@@ -196,6 +197,7 @@ MMRESULT wave_open(bool input, mbi::out<HANDLE_MM> out, UINT id, const WAVEFORMA
     auto wave = std::make_shared<Wave>(input);
     wave->format = f;
     wave->device = d;
+    if (id != WAVE_MAPPER) wave->route = audio::Route::chosen;
     wave->id = id == WAVE_MAPPER ? 0 : id;
     if (!(wave->stream = wave->fresh())) return MMSYSERR_ALLOCATED;
     wave->set_volume();

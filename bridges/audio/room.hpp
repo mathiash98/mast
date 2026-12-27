@@ -50,6 +50,8 @@ struct Room {
     }
 };
 
+// The Qs of four Biquads that make a Butterworth filter of eight poles together: 1 / (2 cos((2k + 1) π / 16)).
+inline constexpr float STEEP[4] = { 0.50979558f, 0.60134489f, 0.89997622f, 2.56291545f };
 // A filter of two poles, for one channel.
 struct Biquad {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
@@ -64,8 +66,8 @@ struct Biquad {
         float w = 2 * static_cast<float>(M_PI) * std::clamp(hz, 10.0f, rate * 0.49f) / rate, alpha = std::sin(w) / (2 * std::max(hz / std::max(width, 1.0f), 0.05f)), d = 1 + alpha;
         b0 = alpha / d; b1 = 0; b2 = -b0; a1 = -2 * std::cos(w) / d; a2 = (1 - alpha) / d;
     }
-    void low(float hz, float rate) {
-        float w = 2 * static_cast<float>(M_PI) * std::clamp(hz, 10.0f, rate * 0.49f) / rate, c = std::cos(w), alpha = std::sin(w) * 0.70710678f, d = 1 + alpha;
+    void low(float hz, float rate, float q = 0.70710678f) {
+        float w = 2 * static_cast<float>(M_PI) * std::clamp(hz, 10.0f, rate * 0.49f) / rate, c = std::cos(w), alpha = std::sin(w) / (2 * q), d = 1 + alpha;
         b0 = b2 = (1 - c) / 2 / d; b1 = (1 - c) / d; a1 = -2 * c / d; a2 = (1 - alpha) / d;
     }
 };

@@ -193,7 +193,9 @@ public:
     bool fresh = true, started = false;
     std::vector<float> levels;          // IAudioStreamVolume's
 
-    explicit Client(const Device &d) : device(d), volume(volume_of(d)) { std::lock_guard g(state); clients.push_back(this); }
+    const audio::Route route;           // one that isn't fixed goes on by itself when the default device is another
+
+    explicit Client(const Device &d, audio::Route route = audio::Route::fixed) : device(d), volume(volume_of(d)), route(route) { std::lock_guard g(state); clients.push_back(this); }
     ~Client() override {
         if (started) running(-1);
         { std::lock_guard g(state); clients.erase(std::find(clients.begin(), clients.end(), this)); }
@@ -218,7 +220,7 @@ public:
         std::lock_guard g(state);
         // A ring of the program's buffer. In exclusive mode with events there are two, one played as the other fills.
         uint32_t ring = how == EXCLUSIVE && with & EVENTCALLBACK ? count * 2 : count;
-        stream = audio::open(device, f, ring, period, (with & LOOPBACK) != 0);
+        stream = audio::open(device, f, ring, period, (with & LOOPBACK) != 0, how == SHARED ? route : audio::Route::fixed);
         if (!stream) return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
         mode = how;
         flags = with;
@@ -271,7 +273,7 @@ public:
         return begin(how, with, to_frames(duration, f.rate), to_frames(period, device.rate), f, id);
     }
     HRESULT GetBufferSize(UINT *out) override { if (!out) return E_POINTER; if (!stream) return AUDCLNT_E_NOT_INITIALIZED; *out = frames; return S_OK; }
-    HRESULT GetStreamLatency(REFERENCE_TIME *out) override { if (!out) return E_POINTER; if (!stream) return AUDCLNT_E_NOT_INITIALIZED; *out = static_cast<REFERENCE_TIME>(stream->latency()) * 10000000 / device.rate; return S_OK; }
+    HRESULT GetStreamLatency(REFERENCE_TIME *out) override { if (!out) return E_POINTER; if (!stream) return AUDCLNT_E_NOT_INITIALIZED; *out = static_cast<REFERENCE_TIME>(stream->latency()) * 10000000 / stream->device_rate(); return S_OK; }
     HRESULT GetCurrentPadding(UINT *out) override {
         if (!out) return E_POINTER;
         if (!stream) return AUDCLNT_E_NOT_INITIALIZED;
@@ -351,7 +353,7 @@ public:
     }
     HRESULT GetCurrentSharedModeEnginePeriod(mbi::out<WAVEFORMATEX *> w, UINT *period) override {
         if (!w || !period) return E_POINTER;
-        *period = stream ? static_cast<UINT>(static_cast<uint64_t>(stream->turn()) * device.shown() / device.rate) : turn();
+        *period = stream ? static_cast<UINT>(static_cast<uint64_t>(stream->turn()) * device.shown() / stream->device_rate()) : turn();
         return give_format(w, device.mix());
     }
     HRESULT InitializeSharedAudioStream(DWORD with, UINT period, const WAVEFORMATEX *w, const GUID *id) override {
@@ -396,7 +398,8 @@ class Capture final : public Object<IAudioCaptureClient> {
     // A packet is what one turn of the device's gave, or all there is if that is less.
     uint32_t packet() const {
         if (c->lent) return c->lent;
-        auto each = static_cast<uint32_t>((static_cast<uint64_t>(c->stream->turn()) * c->format.rate + c->device.rate - 1) / c->device.rate);
+        uint32_t hz = c->stream->device_rate();
+        auto each = static_cast<uint32_t>((static_cast<uint64_t>(c->stream->turn()) * c->format.rate + hz - 1) / hz);
         return std::min(c->stream->waiting(), each);
     }
     bool out = false;
@@ -412,7 +415,12 @@ public:
         uint32_t n = packet();
         *flags = 0;
         if (!n) return AUDCLNT_S_BUFFER_EMPTY;
-        if (!c->lent) { c->stream->read(c->staging.data(), n); c->lent = n; }
+        if (!c->lent) {
+            // Frames that were lost, as the program came too late, count in the positions.
+            if (uint64_t gap = c->stream->missed()) { c->taken += gap; c->fresh = true; }
+            c->stream->read(c->staging.data(), n);
+            c->lent = n;
+        }
         out = true;
         if (c->fresh) { *flags = 1; c->fresh = false; }         // the first follows nothing
         *data = c->staging.data();
@@ -1013,7 +1021,9 @@ static HRESULT ActivateAudioInterfaceAsync(const WCHAR *path, const GUID &iid, m
     bool found = name == "{E6327CAD-DCEC-4949-AE8A-991E976A79D2}" ? audio::default_device(false, d) : name == "{2EEF81BE-33FA-4800-9670-1CD474972C3F}" ? audio::default_device(true, d) : device_of(path, d);
     auto *a = new Activation;
     void *made = nullptr;
-    a->result = found ? AudioDevice(d).Activate(iid, 0, parameters, { &made }) : E_NOTFOUND;
+    // A stream on the default device by its class's name is moved along with it, as "Automatic Stream Routing" says.
+    bool moves = found && name.front() == '{' && name.size() == 38 && (iid == mbi::iid<IAudioClient> || iid == mbi::iid<IAudioClient2> || iid == mbi::iid<IAudioClient3>);
+    a->result = !found ? E_NOTFOUND : moves ? answer(new Client(d, audio::Route::standard), iid, { &made }) : AudioDevice(d).Activate(iid, 0, parameters, { &made });
     if (made) {
         // What the program gets is known by its IID, not as the IUnknown that the operation gives.
         for (auto *i : { &mbi::interface<IAudioClient>, &mbi::interface<IAudioClient2>, &mbi::interface<IAudioClient3>, &mbi::interface<IAudioEndpointVolume>, &mbi::interface<ISpatialAudioClient> })

@@ -74,7 +74,7 @@ public:
         AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &f, sizeof f);
         AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &most, sizeof most);
         if (AudioUnitInitialize(unit)) return false;
-        stream = audio::open(d, { Sample::f32, 2, rate, 3 }, rate / 100 * 3, 0);
+        stream = audio::open(d, { Sample::f32, 2, rate, 3 }, rate / 100 * 3, 0, false, audio::Route::standard);
         if (!stream) return false;
         stream->on_turn([this] { dispatch_semaphore_signal(bell); });
         stream->start();
@@ -409,7 +409,7 @@ public:
     bool open() {
         audio::Device d;
         if (!audio::default_device(false, d)) return false;
-        stream = audio::open(d, clip->format, std::max(clip->format.rate / 10, 256u), 0);
+        stream = audio::open(d, clip->format, std::max(clip->format.rate / 10, 256u), 0, false, audio::Route::standard);
         if (!stream) return false;
         stream->on_turn([this] { turn(); });
         return true;

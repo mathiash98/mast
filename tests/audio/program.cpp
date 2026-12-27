@@ -16,6 +16,7 @@
 #include <xapo.h>
 #include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <objidl.h>
 #include <initializer_list>
 #include <math.h>
 #include <stdio.h>
@@ -816,6 +817,120 @@ static DWORD WINAPI resetting(void *) {
     }
     return waveOutClose(h);
 }
+// The outputs come, go and change while everything plays: MAST_AUDIO_DEVICES names the file that this writes.
+static void outputs(const char *lines) {
+    HANDLE f = CreateFileA("devices.new", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n;
+    WriteFile(f, lines, (DWORD)strlen(lines), &n, NULL); CloseHandle(f);
+    CHECK(MoveFileExA("devices.new", "devices", MOVEFILE_REPLACE_EXISTING));
+}
+struct Activated final : IActivateAudioInterfaceCompletionHandler, IAgileObject {
+    HANDLE done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **o) override { *o = (IActivateAudioInterfaceCompletionHandler *)this; return S_OK; }
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation *) override { SetEvent(done); return S_OK; }
+};
+// A client that is written to by a thread of its own, until it says that its device is gone.
+struct Player { IAudioClient *c; IAudioRenderClient *r; WAVEFORMATEX *mix; double hz; volatile long stop; volatile HRESULT ended; UINT64 done; HANDLE thread; };
+static DWORD WINAPI player(void *a) {
+    auto *p = (Player *)a; UINT32 size = 0, waiting; BYTE *b; HRESULT r = p->c->GetBufferSize(&size);
+    while (SUCCEEDED(r) && !p->stop) {
+        if (FAILED(r = p->c->GetCurrentPadding(&waiting))) break;
+        UINT32 n = size - waiting;
+        if (n) {
+            if (FAILED(r = p->r->GetBuffer(n, &b))) break;
+            for (UINT32 i = 0; i < n; i++, p->done++) for (int k = 0; k < p->mix->nChannels; k++) ((float *)b)[i * p->mix->nChannels + k] = (float)(0.1 * sin(2 * PI * p->hz * p->done / p->mix->nSamplesPerSec));
+            r = p->r->ReleaseBuffer(n, 0);
+        }
+        Sleep(10);
+    }
+    p->ended = r;
+    return 0;
+}
+static bool begin(Player *p, IAudioClient *c, double hz) {
+    memset(p, 0, sizeof *p); p->c = c; p->hz = hz;
+    HRESULT r = c->GetMixFormat(&p->mix);
+    if (SUCCEEDED(r)) r = c->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1000000, 0, p->mix, NULL);
+    if (SUCCEEDED(r)) r = c->GetService(IID_IAudioRenderClient, (void **)&p->r);
+    if (SUCCEEDED(r)) r = c->Start();
+    if (FAILED(r)) { fail("begin", __LINE__, r); return false; }
+    p->thread = CreateThread(NULL, 0, player, p, 0, NULL);
+    return true;
+}
+// How strong each of the tones is in what the default output plays for half a second.
+static const double route_tones[] = { 500, 900, 1300, 1700, 2100, 2500 };
+static const char *const route_names[] = { "waveOut", "DirectSound", "XAudio2", "WASAPI by the class's name", "WASAPI on a device", "PlaySound" };
+static bool heard(IMMDeviceEnumerator *e, double *levels) {
+    IMMDevice *d; IAudioClient *c; IAudioCaptureClient *r; WAVEFORMATEX *mix; double re[6] = {}, im[6] = {}; int frames = 0;
+    if (FAILED(e->GetDefaultAudioEndpoint(eRender, eConsole, &d))) { fail("no default output", __LINE__, 0); return false; }
+    HRESULT h = d->Activate(IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&c);
+    if (SUCCEEDED(h)) h = c->GetMixFormat(&mix);
+    if (SUCCEEDED(h)) h = c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 5000000, 0, mix, NULL);
+    if (SUCCEEDED(h)) h = c->GetService(IID_IAudioCaptureClient, (void **)&r);
+    if (SUCCEEDED(h)) h = c->Start();
+    if (FAILED(h)) { fail("loopback", __LINE__, h); return false; }
+    int want = mix->nSamplesPerSec / 2; DWORD from = GetTickCount();
+    while (frames < want && GetTickCount() - from < 3000) {
+        UINT32 n; DWORD flags; BYTE *p; Sleep(5);
+        while (frames < want && r->GetBuffer(&p, &n, &flags, NULL, NULL) == S_OK) {
+            for (UINT32 i = 0; i < n && frames < want; i++, frames++) for (int t = 0; t < 6; t++) {
+                double a = 2 * PI * route_tones[t] * frames / mix->nSamplesPerSec, v = ((float *)p)[i * mix->nChannels];
+                re[t] += v * cos(a); im[t] += v * sin(a);
+            }
+            r->ReleaseBuffer(n);
+        }
+    }
+    CHECK(frames == want);
+    for (int t = 0; t < 6; t++) levels[t] = 2 * hypot(re[t], im[t]) / (frames ? frames : 1);
+    c->Stop(); r->Release(); c->Release(); d->Release(); CoTaskMemFree(mix);
+    return true;
+}
+static void routes() {
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    outputs("1 48000 2\n");
+    IMMDeviceEnumerator *e; IMMDevice *d; IAudioClient *c;
+    OK(CoCreateInstance(CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **)&e));
+    WAVEFORMATEX f = pcm(1, 48000, 16);
+    // Each has its own tone, over and over.
+    HWAVEOUT wave; WAVEHDR w = {}; ZERO(waveOutOpen(&wave, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL));
+    w.lpData = (char *)tone(48000, route_tones[0], 0.1, 48000, 1); w.dwBufferLength = 96000; w.dwFlags = WHDR_BEGINLOOP | WHDR_ENDLOOP; w.dwLoops = 100;
+    ZERO(waveOutPrepareHeader(wave, &w, sizeof w)); w.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP; ZERO(waveOutWrite(wave, &w, sizeof w));
+    IDirectSound8 *ds; IDirectSoundBuffer *b; void *p, *q; DWORD n, k; OK(DirectSoundCreate8(NULL, &ds, NULL)); OK(ds->SetCooperativeLevel(GetDesktopWindow(), DSSCL_PRIORITY));
+    DSBUFFERDESC desc = { sizeof desc, DSBCAPS_GLOBALFOCUS | DSBCAPS_GETCURRENTPOSITION2, 96000, 0, &f, {} };
+    OK(ds->CreateSoundBuffer(&desc, &b, NULL)); OK(b->Lock(0, 0, &p, &n, &q, &k, DSBLOCK_ENTIREBUFFER)); memcpy(p, tone(48000, route_tones[1], 0.1, 48000, 1), n); OK(b->Unlock(p, n, q, k)); OK(b->Play(0, 0, DSBPLAY_LOOPING));
+    IXAudio2 *x; IXAudio2MasteringVoice *m; IXAudio2SourceVoice *s; OK(XAudio2Create(&x, 0, XAUDIO2_DEFAULT_PROCESSOR)); OK(x->CreateMasteringVoice(&m)); OK(x->CreateSourceVoice(&s, &f));
+    XAUDIO2_BUFFER xb = {}; xb.pAudioData = (BYTE *)tone(48000, route_tones[2], 0.1, 48000, 1); xb.AudioBytes = 96000; xb.LoopCount = XAUDIO2_LOOP_INFINITE; OK(s->SubmitSourceBuffer(&xb)); OK(s->Start());
+    // By the name of the class of outputs a client is moved along with the default device; on a device it ends with it.
+    auto activate = (HRESULT(WINAPI *)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *, IActivateAudioInterfaceAsyncOperation **))(void *)GetProcAddress(LoadLibraryW(L"mmdevapi.dll"), "ActivateAudioInterfaceAsync");
+    CHECK(activate); if (!activate) return;
+    static Activated told; IActivateAudioInterfaceAsyncOperation *o; IUnknown *u; HRESULT made; static Player moved, fixed;
+    OK(activate(L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", IID_IAudioClient, NULL, &told, &o)); CHECK(!WaitForSingleObject(told.done, 3000)); OK(o->GetActivateResult(&made, &u)); OK(made); OK(u->QueryInterface(IID_IAudioClient, (void **)&c)); u->Release(); o->Release();
+    if (!begin(&moved, c, route_tones[3])) return;
+    OK(e->GetDefaultAudioEndpoint(eRender, eConsole, &d)); OK(d->Activate(IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&c)); d->Release();
+    if (!begin(&fixed, c, route_tones[4])) return;
+    // PlaySound's, from memory.
+    static BYTE file[44 + 96000]; DWORD head[] = { 0x46464952, 36 + 96000, 0x45564157, 0x20746D66, 16 }, data[] = { 0x61746164, 96000 }; memcpy(file, head, 20); memcpy(file + 20, &f, 16); memcpy(file + 36, data, 8); memcpy(file + 44, tone(48000, route_tones[5], 0.1, 48000, 1), 96000);
+    CHECK(PlaySoundA((char *)file, NULL, SND_MEMORY | SND_ASYNC | SND_LOOP));
+    static const struct { const char *lines, *what; } steps[] = { { NULL, "at the begin" }, { "2 44100 2\n", "the device went, another is there" }, { "2 96000 2\n", "it has another rate" }, { "1 48000 6\n2 96000 2\n", "another with six channels became the default" }, { "", NULL }, { "1 48000 2\n", "after a while without any" } };
+    bool lost = false;
+    for (auto &step : steps) {
+        if (step.lines) { outputs(step.lines); Sleep(400); lost = true; }
+        if (!step.what) {       // time goes on without a device
+            DWORD a, z; OK(b->GetCurrentPosition(&a, NULL)); UINT64 was = moved.done; Sleep(300); OK(b->GetCurrentPosition(&z, NULL)); DWORD went = (z + 96000 - a) % 96000;
+            printf("routes: without a device %lu ms of 300 went by for DirectSound, %u for WASAPI\n", went / 96, (unsigned)((moved.done - was) * 1000 / moved.mix->nSamplesPerSec)); CHECK(went > 96 * 200 && went < 96 * 500); CHECK(moved.done > was);
+            continue;
+        }
+        double l[6]; if (!heard(e, l)) break;
+        printf("routes: %s:", step.what); for (double v : l) printf(" %.3f", v); printf("\n");
+        for (int t = 0; t < 6; t++) { bool on = !(lost && t == 4); if ((l[t] > 0.05) != on) { printf("  %s: %s\n", route_names[t], on ? "not heard" : "still heard"); fail(step.what, __LINE__, t); } }
+    }
+    WaitForSingleObject(fixed.thread, 1000); CHECK(fixed.ended == AUDCLNT_E_DEVICE_INVALIDATED);
+    moved.stop = 1; WaitForSingleObject(moved.thread, 1000); OK(moved.ended);
+    for (Player *a : { &moved, &fixed }) { a->c->Stop(); a->r->Release(); a->c->Release(); }
+    PlaySoundA(NULL, NULL, 0); s->DestroyVoice(); m->DestroyVoice(); x->Release(); b->Release(); ds->Release(); waveOutReset(wave); ZERO(waveOutClose(wave)); e->Release();
+}
+// A looping buffer that is told to play once more ends with that round, a timer is killed under a lock that its function waits
+// for, and a program writes the primary buffer itself.
 static void resets() {
     HANDLE t[4]; DWORD began = GetTickCount();
     for (auto &h : t) h = CreateThread(nullptr, 0, resetting, nullptr, 0, nullptr);
@@ -825,7 +940,7 @@ static void resets() {
     CHECK(resets_now == 6000);
 }
 int main(int count, char **names) {
-    static const struct { const char *name; void (*run)(); } all[] = { { "wasapi", wasapi }, { "spatial", spatial }, { "late", late }, { "device", device }, { "capture", capture }, { "xaudio2", xaudio2 }, { "xaudio27", xaudio27 }, { "unconverted", unconverted }, { "dsound", dsound }, { "waveout", waveout }, { "resets", resets }, { "timers", timers }, { "midi", midi }, { "files", files }, { "effects", effects }, { "more", more } };
+    static const struct { const char *name; void (*run)(); } all[] = { { "wasapi", wasapi }, { "spatial", spatial }, { "late", late }, { "device", device }, { "capture", capture }, { "xaudio2", xaudio2 }, { "xaudio27", xaudio27 }, { "unconverted", unconverted }, { "dsound", dsound }, { "waveout", waveout }, { "resets", resets }, { "timers", timers }, { "midi", midi }, { "files", files }, { "effects", effects }, { "more", more }, { "routes", routes } };
     for (int i = 1; i < count; i++) for (auto &t : all) if (!strcmp(names[i], t.name)) { t.run(); printf("%s: done\n", t.name); }
     return failures != 0;
 }
