@@ -17,5 +17,19 @@ static void sets() {
     PROPSPEC none = {PRSPEC_PROPID, {99}}; IS(p->ReadMultiple(1, &none, r), S_FALSE); IS(p->WriteMultiple(1, s, v, 2), STG_E_ACCESSDENIED); STATPROPSETSTG t; IS(p->Stat(&t), S_OK); CHECK(IsEqualGUID(t.fmtid, FMTID_SummaryInformation)); p->Release();
     IEnumSTATPROPSETSTG *e; STATPROPSETSTG one; ULONG n; IS(a->Enum(&e), S_OK); IS(e->Next(1, &one, &n), S_OK); CHECK(IsEqualGUID(one.fmtid, FMTID_SummaryInformation)); IS(e->Next(1, &one, &n), S_FALSE); e->Release(); IS(a->Open(FMTID_DocSummaryInformation, STGM_READ | STGM_SHARE_EXCLUSIVE, &p), STG_E_FILENOTFOUND); a->Release(); CHECK(g->Release() == 0);
 }
-static const Test tests[] = { { "sets", sets } };
-int main(int n, char **v) { CoInitialize(NULL); return run_all(tests, 1, n, v); }
+// A set of a broken file whose variants are in each other, without a vector, writes nothing past its own.
+static void broken() {
+    const unsigned deep = 150, body = 4 * deep + 8, section = 16 + body, all = 48 + section; std::vector<char> m(all); unsigned *u = (unsigned *)m.data(), *q = u + 12;
+    u[0] = 0xFFFE; u[1] = 0x2000A; u[6] = 1; memcpy(m.data() + 28, &FMTID_SummaryInformation, 16); u[11] = 48; *q++ = section; *q++ = 1; *q++ = 2; *q++ = 16;
+    for (unsigned i = 0; i < deep; i++) *q++ = VT_VARIANT;
+    *q++ = VT_I4; *q++ = 0x41414141;
+    IStream *s; IS(CreateStreamOnHGlobal(NULL, TRUE, &s), S_OK); s->Write(m.data(), all, NULL); LARGE_INTEGER zero = {}; s->Seek(zero, STREAM_SEEK_SET, NULL);
+    // Blocks of a PROPVARIANT's size on both sides of any that the reading takes.
+    const int n = 4000; static unsigned char *b[n]; const size_t size = sizeof(PROPVARIANT); for (int i = 0; i < n; i++) { b[i] = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, size); memset(b[i], 0xEE, size); }
+    for (int i = 0; i < n; i += 2) HeapFree(GetProcessHeap(), 0, b[i]);
+    IPropertyStorage *p = NULL; if (SUCCEEDED(StgOpenPropStg(s, FMTID_SummaryInformation, 0, 0, &p)) && p) { PROPSPEC w = {PRSPEC_PROPID, {2}}; PROPVARIANT v; IS(p->ReadMultiple(1, &w, &v), S_FALSE); p->Release(); }
+    int bad = 0; for (int i = 1; i < n; i += 2) { for (size_t k = 0; k < size; k++) bad += b[i][k] != 0xEE; HeapFree(GetProcessHeap(), 0, b[i]); }
+    IS(bad, 0); s->Release();
+}
+static const Test tests[] = { { "sets", sets }, { "broken", broken } };
+int main(int n, char **v) { CoInitialize(NULL); return run_all(tests, 2, n, v); }

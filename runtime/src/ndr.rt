@@ -229,10 +229,10 @@ fn measure<S: Sys>(s: &S, n: &mut Ndr, f: u64, c: &mut u64) -> Answer {
         0x1E | 0x20 => s.r32(f + 2)?,
         0x17 | 0x18 | 0x19 => s.r16(f + 2)? + measure(s, n, follow(s, f + 4)?, c)?,
         0x1A => s.r16(f + 2)? + if s.r16(f + 4)? == 0 { 0 } else { measure(s, n, follow(s, f + 4)?, c)? },
-        0x1B | 0x1C => taken(n, c) * s.r16(f + 2)?,
-        0x21 => { let k = if s.r32(f + 4)? != 0xFFFFFFFF { taken(n, c) } else { s.r16(f + 2)? }; let e = element(s, n, f)?; k * measure(s, n, e, c)? }
+        0x1B | 0x1C => { let k = taken(n, c); times(n, k, s.r16(f + 2)?) }
+        0x21 => { let k = if s.r32(f + 4)? != 0xFFFFFFFF { taken(n, c) } else { s.r16(f + 2)? }; let e = element(s, n, f)?; let each = measure(s, n, e, c)?; times(n, k, each) }
         0x22 => taken(n, c),
-        0x25 => 2 * taken(n, c),
+        0x25 => { let k = taken(n, c); times(n, 2, k) }
         0x26 | 0xB1 => s.r16(f + 2)?,
         0x29 => 2 * s.r16(f + 2)?,
         0x2A => (s.r8(f + 1)? >> 4) + s.r16(f + 2)?,
@@ -241,6 +241,11 @@ fn measure<S: Sys>(s: &S, n: &mut Ndr, f: u64, c: &mut u64) -> Answer {
         0xB7 => simple(s.r8(f + 1)? & 15).0,
         _ => { n.fail(CANNOT); 0 }
     })
+}
+/// A number of elements by their size. What another process sent may claim more than memory has.
+fn times(n: &mut Ndr, count: u64, each: u64) -> u64 {
+    if each != 0 && count > 0x7FFFFFFF / each { n.fail(BAD_DATA); return 0; }
+    count * each
 }
 fn taken(n: &mut Ndr, c: &mut u64) -> u64 { if *c >= n.counted { n.fail(CANNOT); return 0; } *c += 1; peek(n.counts + 8 * (*c - 1)) }
 

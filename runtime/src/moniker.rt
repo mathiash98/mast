@@ -749,7 +749,7 @@ pub fn MastMoniker_Load<S: Sys>(s: &S, o: u64, stream: u64) -> Answer {
             let w = match read_text(s, stream)? { Ok(w) => w, Err(e) => return Ok(e) };
             put_text(s, o, M_TEXT, w)?;
         }
-        ANTI => { let n = match read(s, stream, 4)? { Ok(p) => peek32(p), Err(e) => return Ok(e) }; s.w64(o + M_COUNT, n)?; }
+        ANTI => { let n = match read(s, stream, 4)? { Ok(p) => peek32(p), Err(e) => return Ok(e) }; if n > 0x10000 { return Ok(E_FAIL); } s.w64(o + M_COUNT, n)?; }
         CLASS => {
             let p = match read(s, stream, 20)? { Ok(p) => p, Err(e) => return Ok(e) };
             put_guid(s, o + M_CLASS, (peek(p), peek(p + 8)))?;

@@ -118,7 +118,7 @@ fn page_text<S: Sys>(s: &S, b: &mut Buffer<S>, w: Wide, page: u64) {
     else { let n = crate::text::narrow(s, page, w, 63); b.u32(n.1 + 1); b.bytes(n.0, n.1); b.byte(0); }
 }
 /// Writes the value of a type that is at `at` as an element is. False for one that a set can't have.
-fn put_value<S: Sys>(s: &S, b: &mut Buffer<S>, kind: u64, at: u64, page: u64) -> Result<bool, Fault> {
+fn put_value<S: Sys>(s: &S, b: &mut Buffer<S>, kind: u64, at: u64, page: u64, depth: u64) -> Result<bool, Fault> {
     let n = plain(kind);
     if n != 0 { b.bytes(s.span(at, n, READ)?, n); return Ok(true); }
     match kind {
@@ -140,21 +140,27 @@ fn put_value<S: Sys>(s: &S, b: &mut Buffer<S>, kind: u64, at: u64, page: u64) ->
             b.u32(s.r32(c + 4)?);
             if n > 4 { b.bytes(s.span(word(s, c + 8)?, n - 4, READ)?, n - 4); }
         }
-        12 => return put_variant(s, b, at, page),
+        12 => return put_within(s, b, at, page, depth + 1),
         _ => return Ok(false),
     }
     align(b);
     Ok(true)
 }
+/// How deep vectors of variants may be in each other, read or written.
+const DEEPEST: u64 = 16;
 /// Writes a whole PROPVARIANT: its type and its value.
-pub fn put_variant<S: Sys>(s: &S, b: &mut Buffer<S>, v: u64, page: u64) -> Result<bool, Fault> {
+pub fn put_variant<S: Sys>(s: &S, b: &mut Buffer<S>, v: u64, page: u64) -> Result<bool, Fault> { put_within(s, b, v, page, 0) }
+fn put_within<S: Sys>(s: &S, b: &mut Buffer<S>, v: u64, page: u64, depth: u64) -> Result<bool, Fault> {
+    if depth > DEEPEST { return Ok(false); }
     let kind = s.r16(v)?;
     b.u32(kind);
     if kind < 2 { return Ok(true); }
     if kind == 14 { let p = s.span(v, 16, READ)?; b.unit(0); b.bytes(p + 2, 14); return Ok(true); }
+    // A variant is only in a vector: one alone would have no room for the type of what is in it.
+    if kind == 12 { return Ok(false); }
     if kind & 0xF000 == 0 {
         // A CLSID alone is behind a pointer.
-        let good = put_value(s, b, kind, if kind == 72 { word(s, v + 8)? } else { v + 8 }, page)?;
+        let good = put_value(s, b, kind, if kind == 72 { word(s, v + 8)? } else { v + 8 }, page, depth)?;
         align(b);
         return Ok(good);
     }
@@ -163,13 +169,13 @@ pub fn put_variant<S: Sys>(s: &S, b: &mut Buffer<S>, v: u64, page: u64) -> Resul
     let each = crate::classes::element_in(s, of);
     if each == 0 { return Ok(false); }
     b.u32(count);
-    for i in 0..count { if !put_value(s, b, of, list + each * i, page)? { return Ok(false); } }
+    for i in 0..count { if !put_value(s, b, of, list + each * i, page, depth)? { return Ok(false); } }
     align(b);
     Ok(true)
 }
 
-/// The bytes that values are read from: where, how many, and the place in them.
-struct Reader { at: u64, size: u64, now: u64 }
+/// The bytes that values are read from: where, how many, the place in them, and how many variants that is within.
+struct Reader { at: u64, size: u64, now: u64, depth: u64 }
 fn take(r: &mut Reader, n: u64) -> Option<u64> { if n > r.size || r.now > r.size - n { return None; } let p = r.at + r.now; r.now += n; Some(p) }
 fn take32(r: &mut Reader) -> Option<u64> { match take(r, 4) { Some(p) => Some(peek32(p)), None => None } }
 fn skip(r: &mut Reader) { r.now = round_up(r.now, 4); }
@@ -221,10 +227,19 @@ fn get_value<S: Sys>(s: &S, r: &mut Reader, kind: u64, to: u64, page: u64) -> Re
 }
 /// Reads a whole PROPVARIANT into `v`, of zeros; one that can't be read is left empty.
 pub fn get_variant<S: Sys>(s: &S, r: &mut Reader, v: u64, page: u64) -> Result<bool, Fault> {
+    if r.depth > DEEPEST { return Ok(false); }
+    r.depth += 1;
+    let good = get_within(s, r, v, page)?;
+    r.depth -= 1;
+    Ok(good)
+}
+fn get_within<S: Sys>(s: &S, r: &mut Reader, v: u64, page: u64) -> Result<bool, Fault> {
     let Some(kind) = take32(r) else { return Ok(false); };
     let kind = kind & 0xFFFF;
     if kind < 2 { s.w16(v, kind)?; return Ok(true); }
     if kind == 14 { let Some(p) = take(r, 16) else { return Ok(false); }; s.give(v, p, 16)?; s.w16(v, 14)?; return Ok(true); }
+    // A variant is only in a vector: one alone would be written past the end of `v`.
+    if kind == 12 { return Ok(false); }
     if kind & 0xF000 == 0 {
         let good = if kind == 72 { let Some(p) = take(r, 16) else { return Ok(false); }; put_word(s, v + 8, guest_bytes(s, p, 16)?)?; true } else { get_value(s, r, kind, v + 8, page)? };
         if good { s.w16(v, kind)?; }
@@ -249,7 +264,7 @@ pub fn get_variant<S: Sys>(s: &S, r: &mut Reader, v: u64, page: u64) -> Result<b
 }
 /// The same of bytes that are elsewhere: how many it took, or None.
 pub fn from_bytes<S: Sys>(s: &S, at: u64, size: u64, v: u64) -> Result<Option<u64>, Fault> {
-    let mut r = Reader { at, size, now: 0 };
+    let mut r = Reader { at, size, now: 0, depth: 0 };
     Ok(if get_variant(s, &mut r, v, UNICODE_PAGE)? { Some(r.now) } else { None })
 }
 
@@ -396,7 +411,7 @@ fn load<S: Sys>(s: &S, o: u64) -> Answer {
     for i in 0..count {
         let (id, off) = (peek32(p + 8 + 8 * i), peek32(p + 12 + 8 * i));
         if off > n || n - off < 4 { continue; }
-        let mut r = Reader { at: p, size: n, now: off };
+        let mut r = Reader { at: p, size: n, now: off, depth: 0 };
         if id == 0 { load_names(s, o, &mut r, page)?; }
         else if id >= 2 && id < 0x80000000 {
             let v = room(s, variant_size(s));
