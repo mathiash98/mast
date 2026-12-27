@@ -151,7 +151,7 @@ static uint32_t vtable_of(const mbi_interface *of, Scope *scope) {
     // What stands before the setters of a Direct3D 11 context takes room too.
     size_t size = 16 * (size_t)of->method_count;
     calls_ahead();
-    for (uint32_t i = 0; i < of->method_count; i++) { Native n = { .call = calls_kind(of->name, of->methods[i].name) }; size += (calls_before_stub(NULL, &n) + 15) & ~(size_t)15; }
+    for (uint32_t i = 0; i < of->method_count; i++) { Native n = { .call = calls_kind(of->name, of->methods[i].name) }; size += (calls_before_stub(NULL, &n, 0) + 15) & ~(size_t)15; }
     stubs = stays(size, CODE);
     if (!block || !stubs) return 0;
     bridge_lock();
@@ -160,8 +160,8 @@ static uint32_t vtable_of(const mbi_interface *of, Scope *scope) {
         for (uint32_t i = 0; i < of->method_count; i++) {
             uint8_t *stub = stubs;
             uint32_t number = m->types[i] ? bridge_native(NULL, m->types[i], of->name, of->methods[i].name, i) : 0;
-            Native n = { .call = number ? calls_kind(of->name, of->methods[i].name) : 0 };
-            size_t before = calls_before_stub(stub, &n);
+            Native n = { .call = number ? calls_kind(of->name, of->methods[i].name) : 0, .types = m->types[i] };
+            size_t before = calls_before_stub(stub, &n, number - 1);
             narrow_stub(stub + before, number ? number - 1 : 0x3FFFFFFF, m->types[i]);
             stubs += (before + 16 + 15) & ~(size_t)15;
             ((uint32_t *)(block + VTABLE_HEAD))[i] = (uint32_t)(uint64_t)stub;
@@ -590,6 +590,7 @@ uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked) {
     }
     if (locked) mast_runtime_unlock();
     bridge_current = t;
+    calls_drawn(n, types->slots ? *(const uint32_t *)(uint64_t)at : 0);
     Room room, *outer = room_now;
     room_begin(&room);
     room_now = &room;

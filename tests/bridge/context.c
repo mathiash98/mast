@@ -73,7 +73,21 @@ static void IAGetVertexBuffers(Context *c, uint32_t start, uint32_t count, Thing
     memcpy(offsets, NOW.offsets + start, 4 * count);
 }
 static uint32_t GetType(Context *c) { return c->type; }
-static void Draw(Context *c, uint32_t count, uint32_t start) { (void)c, (void)count, (void)start; arrived++; }
+// The draws, with what they were given and the topology that was set, in one number that their order changes too.
+static uint32_t drawn;
+static void drew(Context *c, uint32_t kind, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f) {
+    uint32_t all[] = { kind, a, b, d, e, f, NOW.topology };
+    for (int i = 0; i < 7; i++) drawn = drawn * 31 + all[i];
+    arrived++;
+}
+static void Draw(Context *c, uint32_t count, uint32_t start) { drew(c, 0, count, start, 0, 0, 0); }
+static void DrawIndexed(Context *c, uint32_t count, uint32_t start, int32_t base) { drew(c, 1, count, start, base, 0, 0); }
+static void DrawInstanced(Context *c, uint32_t count, uint32_t instances, uint32_t start, uint32_t first) { drew(c, 2, count, instances, start, first, 0); }
+static void DrawIndexedInstanced(Context *c, uint32_t count, uint32_t instances, uint32_t start, int32_t base, uint32_t first) { drew(c, 3, count, instances, start, base, first); }
+static void Dispatch(Context *c, uint32_t x, uint32_t y, uint32_t z) { drew(c, 4, x, y, z, 0, 0); }
+static void GetDevice(Context *c, Thing **device);
+static uint32_t Drawn(void) { uint32_t n = drawn; drawn = 0; return n; }
+static const int *Counter(void) { return &arrived; }
 static void OMSetRenderTargets(Context *c, uint32_t count, void *list, void *depth) { (void)count, (void)list, (void)depth; arrived++; memset(NOW.views, 0, sizeof NOW.views); }
 static void ClearState(Context *c) { arrived++; memset(&NOW, 0, sizeof NOW); }
 static void VSSetConstantBuffers1(Context *c, uint32_t start, uint32_t count, Thing *const *list, const uint32_t *first, const uint32_t *constants) { (void)first, (void)constants; puts_all(NOW.buffers[0], start, count, list); }
@@ -84,7 +98,7 @@ static uint32_t thing_more(Thing *a) { return ++a->count; }
 static uint32_t thing_less(Thing *a) { return --a->count; }
 static const void *const thing_table[] = { thing_query, thing_more, thing_less };
 static const mbi_function thing_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 } };
-static const mbi_interface interfaces[3];
+static const mbi_interface interfaces[4];
 #define thing interfaces[0]
 #define context interfaces[1]
 #define lock interfaces[2]
@@ -104,6 +118,13 @@ static Thing lock_object = { lock_table, 1 };
 static const mbi_function lock_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 }, { "SetMultithreadProtected", "ipi", 0 } };
 static const void *const to_lock[] = { &lock };
 
+// Its device, which only says that several threads may use it.
+static uint32_t GetCreationFlags(void *self) { (void)self; return 0; }
+static const void *const device_table[] = { thing_query, thing_more, thing_less, GetCreationFlags };
+static Thing device_object = { device_table, 1 };
+static void GetDevice(Context *c, Thing **device) { (void)c; device_object.count++; *device = &device_object; }
+static const mbi_function device_methods[] = { { "QueryInterface", "ipqQ", 0 }, { "AddRef", "Ip", 0 }, { "Release", "Ip", 0 }, { "GetCreationFlags", "Ip", 0 } };
+
 static Context contexts[2] = { { table, 0 }, { table, 1 } };
 static Context *TheContext(uint32_t type) { return &contexts[type]; }
 static Thing *TheThing(uint32_t i) { things[i].v = thing_table; things[i].count++; return &things[i]; }
@@ -122,13 +143,15 @@ static const void *const callback[] = { "v" };
 static const mbi_export exports[] = {
     { "TheContext", (void *)TheContext, "OI", to_context, 0 }, { "TheThing", (void *)TheThing, "OI", to_thing, 0 }, { "TheLock", (void *)TheLock, "O", to_lock, 0 },
     { "Refuse", (void *)Refuse, "vO", to_thing, 0 }, { "Between", (void *)Between, "vc", callback, 0 }, { "Nothing", (void *)Nothing, "i", 0, 0 }, { "Arrived", (void *)Arrived, "i", 0, 0 },
+    { "Drawn", (void *)Drawn, "I", 0, 0 }, { "Counter", (void *)Counter, "L", 0, 0 },
 };
 static const mbi_module modules[] = { { "mbicontext.dll", exports, sizeof exports / sizeof *exports, 0 } };
-static const mbi_interface interfaces[3] = {
+static const mbi_interface interfaces[4] = {
     { { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Buffer", thing_methods, 3 },
     { { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11DeviceContext", methods, sizeof methods / sizeof *methods },
     { { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Multithread", lock_methods, 4 },
+    { { 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x72 }, "ID3D11Device", device_methods, 4 },
 };
 static mbi_status attach(const mbi_host *host) { (void)host; return MBI_OK; }
-static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "context", "1", "AGPL-3.0-only", modules, 1, interfaces, 3, attach, 0 };
+static const mbi_bridge bridge = { MBI_ABI_VERSION, sizeof(mbi_bridge), "context", "1", "AGPL-3.0-only", modules, 1, interfaces, 4, attach, 0 };
 __attribute__((visibility("default"))) const mbi_bridge *mbi_bridge_entry(void) { return &bridge; }

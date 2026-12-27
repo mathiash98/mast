@@ -41,4 +41,9 @@
     M(void, OMSetRenderTargets, "vpIpp", (Context *c, uint32_t count, void *list, void *depth)) \
     M(void, ClearState, "vp", (Context *c)) \
     M(void, VSSetConstantBuffers1, "vpII{in:ID3D11Buffer*2}pp", (Context *c, uint32_t start, uint32_t count, Thing *const *list, const uint32_t *first, const uint32_t *constants)) \
-    M(void, SomethingNew, "vp", (Context *c))
+    M(void, SomethingNew, "vp", (Context *c)) \
+    M(void, DrawIndexed, "vpIIi", (Context *c, uint32_t count, uint32_t start, int32_t base)) \
+    M(void, DrawInstanced, "vpIIII", (Context *c, uint32_t count, uint32_t instances, uint32_t start, uint32_t first)) \
+    M(void, DrawIndexedInstanced, "vpIIIiI", (Context *c, uint32_t count, uint32_t instances, uint32_t start, int32_t base, uint32_t first)) \
+    M(void, Dispatch, "vpIII", (Context *c, uint32_t x, uint32_t y, uint32_t z)) \
+    M(void, GetDevice, "vpo", (Context *c, Thing **device))

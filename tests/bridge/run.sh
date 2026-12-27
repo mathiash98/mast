@@ -53,8 +53,8 @@ clang -target "${TARGET:-arm64-apple-macos27.0}" -dynamiclib -O2 -Wall -Werror -
 codesign --force --timestamp=none --sign "${signer:--}" "$out/bridges/context/libcontext.dylib"
 printf 'library libcontext.dylib\ndll mbicontext.dll\norder 30\nnarrow yes\n' > "$out/bridges/context/bridge.conf"
 printf 'LIBRARY mbicontext.dll\nEXPORTS\n' > "$out/context.def"
-{ cat "$out/context.def"; printf 'TheContext\nTheThing\nTheLock\nRefuse\nBetween\nNothing\nArrived\n'; } > "$out/context64.def"
-{ cat "$out/context.def"; printf 'TheContext@4\nTheThing@4\nTheLock@0\nRefuse@4\nBetween@4\nNothing@0\nArrived@0\n'; } > "$out/context32.def"
+{ cat "$out/context.def"; printf 'TheContext\nTheThing\nTheLock\nRefuse\nBetween\nNothing\nArrived\nDrawn\nCounter\n'; } > "$out/context64.def"
+{ cat "$out/context.def"; printf 'TheContext@4\nTheThing@4\nTheLock@0\nRefuse@4\nBetween@4\nNothing@0\nArrived@0\nDrawn@0\nCounter@0\n'; } > "$out/context32.def"
 x86_64-w64-mingw32-dlltool -d "$out/context64.def" -l "$out/libcontext64.a"
 i686-w64-mingw32-dlltool -k -d "$out/context32.def" -l "$out/libcontext32.a"
 x86_64-w64-mingw32-gcc -O2 -Wall -static "$here/calls.c" -L"$out" -lcontext64 -o "$out/program/calls64.exe"
@@ -62,6 +62,7 @@ i686-w64-mingw32-gcc -O2 -Wall -static "$here/calls.c" -L"$out" -lcontext32 -o "
 for bits in 64 32; do
   check "calls that change nothing, $bits bits" in_folder "$out/program" "$mast" run calls$bits.exe
   check "all calls, $bits bits" in_folder "$out/program" env MAST_CALLS=all "$mast" run calls$bits.exe all
+  check "each draw by itself, $bits bits" in_folder "$out/program" env MAST_CALLS=draws "$mast" run calls$bits.exe draws
 done
 sed -i '' '/^narrow/d' "$out/bridges/echo/bridge.conf"
 not_narrow() { in_folder "$out/program" "$mast" run narrow32.exe > /dev/null 2>&1; [ $? = 2 ]; }

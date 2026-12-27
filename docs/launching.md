@@ -109,7 +109,8 @@ Other lines: `arguments -windowed`, `variable NAME=value` for the game's environ
 `sandbox on`, `keys windows`, and `set` for the engines' own switches. In Terminal, `MAST_BRIDGES=DXVK mast run game.exe` does it for one start.
 
 A game's Direct3D 11 calls that set again what is set already don't go to the engine, which saves a game with many draws much of its time. If you suspect
-that of a wrong picture, `set MAST_CALLS=all` in the game's entry sends every call.
+that of a wrong picture, `set MAST_CALLS=all` in the game's entry sends every call. Draws also wait for the next call that isn't one and go to the engine
+together; `set MAST_CALLS=draws` ends only that.
 
 ## ReShade and other mod loaders
 

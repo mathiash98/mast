@@ -30,6 +30,8 @@ They are arm64 code, so nothing of them is translated. Most cost 20 to 60 billio
 
 - **The first start is the slowest.** Code and shaders are translated then, and kept.
 - **What limits a game** is mostly its own main thread, and then the graphics. [Games](games.md) has the frame rates that were seen.
+- **Direct3D 11 calls** that set again what is set already stay in the program, and draws go to the engine together. A draw with three settings, of which 95 in 100
+  are repeated, costs a quarter to a half of what it did. `tests/speed/draws.c` measures it, and [Launching](launching.md) has the switch that turns it off for a game.
 
 Measure it yourself, on a quiet Mac:
 

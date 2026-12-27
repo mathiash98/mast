@@ -231,7 +231,7 @@ def guest_code(clang, name='guest', target='x86_64'):
 
 
 def setters(clang):
-    """What stands before the stubs of a Direct3D 11 context's setters, of calls.s and calls32.s, for host/calls.c."""
+    """What stands before the stubs of a Direct3D 11 context's setters and draws, of calls.s and calls32.s, for host/calls.c."""
     lines = []
     for name, target in (('calls', 'x86_64'), ('calls32', 'i686')):
         rows = guest_code(clang, name, target)

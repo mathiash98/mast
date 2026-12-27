@@ -547,6 +547,7 @@ wrong:
 }
 
 static Native *native(uint32_t number) { return number < native_count ? &natives[number / CHUNK][number % CHUNK] : NULL; }
+Native *bridge_numbered(uint32_t number) { return native(number); }
 
 // A native function's number, plus 1, or 0. `tables` is held.
 uint32_t bridge_native(void *function, const Types *types, const char *module, const char *name, uint32_t slot) {
@@ -559,6 +560,7 @@ uint32_t bridge_native(void *function, const Types *types, const char *module, c
     n->name = name;
     n->slot = slot;
     n->call = calls_kind(module, name);
+    n->sight = calls_sight(module, name);
     return __atomic_add_fetch(&native_count, 1, __ATOMIC_RELEASE);
 }
 const Types *bridge_types(const char *text, const void *const *refs, Scope *scope) { return types_of(text, refs, scope); }
@@ -870,9 +872,9 @@ static void see_object(uint64_t object, const mbi_interface *of, Scope *scope) {
             if (is_door((uint64_t)function) || guests((uint64_t)function)) continue;
             uint32_t number = add_reached(function, m->types, m->refs, scope, of->name, m->name);
             uint64_t stub = DOORED && number ? arm_stub(number - 1) : 0;
-            // A setter that the program calls again and again has some code before it.
+            // A setter or a draw, which the program calls again and again, has some code before it.
             uint8_t *room = stub ? calls_room(native(number - 1)) : NULL;
-            if (room) { arm_stub_at(room + calls_before_stub(room, native(number - 1)), number - 1); stub = (uint64_t)room; }
+            if (room) { arm_stub_at(room + calls_before_stub(room, native(number - 1), number - 1), number - 1); stub = (uint64_t)room; }
             if (stub && *slot == function) __atomic_store_n(slot, (void *)door((uint64_t)function, (uint64_t)function, stub), __ATOMIC_RELEASE);
         }
         table_put(&by_vtable, key, 1);
@@ -1144,6 +1146,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
     }
     if (locked) mast_runtime_unlock();
     bridge_current = t;
+    calls_drawn(n, types->count ? slot_of(t, types, stack, 0) : 0);
 #if defined(__x86_64__)
     Lent lent;
     lent.count = 0;
@@ -1276,6 +1279,7 @@ static inline __attribute__((always_inline)) uint64_t call_direct(uint64_t t, Na
         for (uint32_t k = 0; k < many; k++) if (guests(((uint64_t *)v[i])[k])) return 1;
     }
     bridge_current = t;
+    calls_drawn(n, v[0]);
     Crossing crossing;
     int matters = calls_matter(n->call);
     if (matters) calls_begin(&crossing, n, v);
@@ -1333,7 +1337,7 @@ static uint64_t stub_of(uint64_t t, uint32_t number) {
         mast_runtime_lock();
         if (n->stub) return n->stub;
         uint8_t *room = calls_room(n);
-        if (room) { stub_at(room + calls_before_stub(room, n), number); n->stub = (uint64_t)room; return n->stub; }
+        if (room) { stub_at(room + calls_before_stub(room, n, number), number); n->stub = (uint64_t)room; return n->stub; }
     }
 #endif
     if (!block || used == 0x10000) {

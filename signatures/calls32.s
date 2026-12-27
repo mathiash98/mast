@@ -10,6 +10,7 @@
 .set RECORD, 0x5AA50000
 .set CONTEXT, 0
 .set HITS, 4
+.set RING, 1
 .set TOPOLOGY, 40
 .set LAYOUT, 41
 .set RASTER, 42
@@ -202,3 +203,46 @@ BEGIN IASetVertexBuffers, 32
     ret 24
 8:  pop esi
 9:
+
+// The same list as in calls.s.
+.macro DRAW name, count
+.globl \name
+\name:
+    mov edx, ds:[RECORD + 4 * RING]
+    mov eax, [esp + 4]
+    cmp [edx], eax
+    jne 9f
+    mov ecx, [edx + 8]
+    mov eax, ecx
+    sub eax, [edx + 16]
+    cmp eax, 64
+    jae 9f
+    and ecx, 63
+    shl ecx, 5
+    add ecx, edx
+    mov dword ptr [ecx + 64], 0xC35AC35A
+    mov eax, [esp + 8]
+    mov [ecx + 68], eax
+    mov eax, [esp + 12]
+    mov [ecx + 72], eax
+.if \count > 2
+    mov eax, [esp + 16]
+    mov [ecx + 76], eax
+.endif
+.if \count > 3
+    mov eax, [esp + 20]
+    mov [ecx + 80], eax
+.endif
+.if \count > 4
+    mov eax, [esp + 24]
+    mov [ecx + 84], eax
+.endif
+    add dword ptr [edx + 8], 1
+    ret 4 * (\count + 1)
+9:
+.endm
+DRAW Draw, 2
+DRAW DrawIndexed, 3
+DRAW DrawInstanced, 4
+DRAW DrawIndexedInstanced, 5
+DRAW Dispatch, 3

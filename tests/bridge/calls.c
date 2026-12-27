@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Which calls of a Direct3D 11 context reach the engine, see host/calls.c: with context.c, which counts them. A call that changes nothing
-// may stay away after the first few, and with the word "all" as argument none does. All others have to arrive, and in the end each getter
-// says what was set last.
+// may stay away after the first few, and with the word "all" as argument none does. Draws may wait for the next call, and with "all" or "draws"
+// none does. All others have to arrive, and in the end each getter says what was set last.
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,11 +21,13 @@ struct Context { struct {
 __declspec(dllimport) Context *WINAPI TheContext(uint32_t type);
 __declspec(dllimport) Thing *WINAPI TheThing(uint32_t i), *WINAPI TheLock(void);
 __declspec(dllimport) int32_t WINAPI Arrived(void), WINAPI Nothing(void);
+__declspec(dllimport) uint32_t WINAPI Drawn(void);
+__declspec(dllimport) uint64_t WINAPI Counter(void);
 __declspec(dllimport) void WINAPI Refuse(Thing *a), WINAPI Between(void (WINAPI *f)(void));
 
 static Context *c;
 static Thing *t[8];
-static int wrong, all;
+static int wrong, all, each;
 static void check(int right, const char *what, int a, int b) { if (!right) { wrong++; printf("wrong: %s (%d, %d)\n", what, a, b); fflush(stdout); } }
 // How many of 100 equal calls arrive: all, or a few.
 static void few(int n, const char *what) { check(all ? n == 100 : n >= 1 && n <= 2, what, n, 0); }
@@ -96,8 +98,87 @@ static void WINAPI hook(Context *c, uint32_t start, uint32_t count, Thing *const
 static void WINAPI in_the_middle(void) { set(c, 24, 1); set(c, 0, 1); }
 static void WINAPI same_place(void) { for (int i = 0; i < 3; i++) set(c, 0, 0); }
 
+// Draws of every kind, and what context.c makes of them.
+static uint32_t expected, topology;
+static void draw(int i) {
+    uint32_t a = i * 7 + 1, b = i & 15, d = i * 3, e = i & 63, f = i;
+    uint32_t it[5][6] = { { 0, a, b }, { 1, a, b, (uint32_t)-i }, { 2, a, b, d, e }, { 3, a, b, d, (uint32_t)-i, f }, { 4, a, b, d } }, *of = it[i % 5];
+    switch (i % 5) {
+    case 0: c->v->Draw(c, a, b); break;
+    case 1: c->v->DrawIndexed(c, a, b, -i); break;
+    case 2: c->v->DrawInstanced(c, a, b, d, e); break;
+    case 3: c->v->DrawIndexedInstanced(c, a, b, d, -i, f); break;
+    case 4: c->v->Dispatch(c, a, b, d); break;
+    }
+    for (int k = 0; k < 6; k++) expected = expected * 31 + of[k];
+    expected = expected * 31 + topology;
+}
+static void topologies(uint32_t t) { topology = t; c->v->IASetPrimitiveTopology(c, t); }
+static void same_draws(const char *what, int n) { uint32_t got = Drawn(); check(got == expected, what, n, 0); expected = 0; }
+static volatile LONG stop;
+static HANDLE go, done;
+// Lets objects go and asks for things, as a loader's thread does.
+static DWORD WINAPI another(void *p) { (void)p; while (!stop) { t[7]->v->AddRef(t[7]); t[7]->v->Release(t[7]); Nothing(); } return 0; }
+// The engine's own count, which a 64-bit program can read without a call.
+static volatile const int *counter;
+static DWORD WINAPI lets_go(void *p) { WaitForSingleObject(go, INFINITE); t[6]->v->Release(t[6]); *(int *)p = counter ? *counter : 0; SetEvent(done); return 0; }
+static void draws(void) {
+    if (sizeof(void *) == 8) counter = (const int *)(uintptr_t)Counter();
+    wake(26);
+    topologies(4);
+    Arrived(), Drawn();
+    for (int i = 0; i < 40; i++) draw(i);
+    if (counter) check(*counter == (each ? 40 : 0), "draws that wait", *counter, 0);
+    every(Arrived(), 40, "draws");
+    same_draws("40 draws", 0);
+    // More than there is room for, with everything else in between.
+    for (int i = 0; i < 1000; i++) draw(i);
+    same_draws("1000 draws", 0);
+    for (int i = 0; i < 3000; i++) { if (i % 7 == 0) topologies(1 + i % 5); if (i % 11 == 0) topologies(topology); if (i % 13 == 0) c->v->OMSetRenderTargets(c, 0, NULL, NULL); draw(i); }
+    same_draws("draws and settings", 0);
+    // Another thread lets something go: the draws are made before that.
+    int there = 0;
+    go = CreateEventW(NULL, FALSE, FALSE, NULL), done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE thread = CreateThread(NULL, 0, lets_go, &there, 0, NULL);
+    t[6]->v->AddRef(t[6]);
+    Arrived();
+    for (int i = 0; i < 10; i++) draw(i);
+    SetEvent(go);
+    WaitForSingleObject(done, INFINITE);
+    if (counter) check(there == 10, "draws before another thread's Release", there, 10);
+    WaitForSingleObject(thread, INFINITE);
+    same_draws("draws beside another thread", 0);
+    HANDLE threads[2];
+    for (int k = 0; k < 2; k++) threads[k] = CreateThread(NULL, 0, another, NULL, 0, NULL);
+    for (int i = 0; i < 200000; i++) { if (i % 9 == 0) topologies(1 + i % 5); draw(i); }
+    same_draws("draws while other threads call", 0);
+    stop = 1;
+    WaitForMultipleObjects(2, threads, TRUE, INFINITE);
+    // A deferred context doesn't wait, and its draws aren't the other's.
+    Context *deferred = TheContext(1);
+    Arrived();
+    for (int i = 0; i < 10; i++) deferred->v->Draw(deferred, 1, 2);
+    if (counter) check(*counter == 10, "a deferred context's draws", *counter, 10);
+    Drawn(), expected = 0;
+    // Several threads may have the context.
+    Thing *lock = TheLock();
+    lock->v->SetMultithreadProtected(lock, 1);
+    Arrived();
+    for (int i = 0; i < 10; i++) draw(i);
+    if (counter) check(*counter == 10, "draws while several threads may have the context", *counter, 10);
+    lock->v->SetMultithreadProtected(lock, 0);
+    same_draws("and their order", 0);
+    wake(26), wake(0);
+    topologies(4);
+    Arrived();
+    for (int i = 0; i < 10; i++) draw(i);
+    if (counter) check(*counter == (each ? 10 : 0), "draws when that is over", *counter, 0);
+    same_draws("and the order of these", 0);
+}
+
 int main(int count, char **given) {
     all = count > 1 && !strcmp(given[1], "all");
+    each = count > 1;
     c = TheContext(0);
     for (int i = 0; i < 8; i++) t[i] = TheThing(i);
     char what[80];
@@ -201,6 +282,7 @@ int main(int count, char **given) {
     Arrived();
     for (int i = 0; i < 100; i++) set(c, 0, 0);
     few(Arrived(), "calls when that is over");
+    draws();
     // Counts and places that no context has go to it as they are, and none of them is read here.
     c->v->PSSetShaderResources(c, 0, 0, NULL);
     c->v->PSSetShaderResources(c, 5, 0, NULL);

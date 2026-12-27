@@ -4,7 +4,8 @@
 // calls.s: what a program runs in front of the setters of a Direct3D 11 context, see host/calls.c. Each compares the arguments with what
 // the context has, in Mast's record of it, and returns if nothing would change. Else it runs into the method's stub at its end, with all
 // registers and the stack as they came. tools/signatures.py makes build/calls.h of it, and host/calls.c puts the record's address where
-// 0x5AA55AA55AA55AA5 is.
+// 0x5AA55AA55AA55AA5 is. The draws at the end write themselves down instead of going to the engine, and the method's number is where
+// 0xC35AC35A is.
 //
 // They are leaves without unwind data: only rax, r10, r11, xmm4 and xmm5 change, and the stack doesn't.
 
@@ -15,6 +16,7 @@
 // argument is equal to it.
 .set CONTEXT, 0             // the context that all this is of, or 0 while nothing is known
 .set HITS, 4                // how many calls each kind saved
+.set RING, 1                // the address of the list of draws, see DRAW
 .set TOPOLOGY, 40
 .set LAYOUT, 41
 .set RASTER, 42
@@ -239,3 +241,44 @@ BEGIN IASetVertexBuffers, 32
     ret
 8:  movq r9, xmm4
 9:
+
+// (context, numbers): a line of the list, if there is room. The list has its context, how many lines were ever written, how many of these the
+// engine has had, each on 8 bytes, and from 64 on 64 lines of 32 bytes: the method's number and what it was given. The count goes up last, so
+// that who reads the list on another thread sees whole lines.
+.macro DRAW name, count
+.globl \name
+\name:
+    movabs r10, 0x5AA55AA55AA55AA5
+    mov r10, [r10 + 8 * RING]
+    cmp [r10], rcx
+    jne 9f
+    mov r11d, [r10 + 8]
+    mov eax, r11d
+    sub eax, [r10 + 16]
+    cmp eax, 64
+    jae 9f
+    and r11d, 63
+    shl r11d, 5
+    mov dword ptr [r10 + r11 + 64], 0xC35AC35A
+    mov [r10 + r11 + 68], edx
+    mov [r10 + r11 + 72], r8d
+.if \count > 2
+    mov [r10 + r11 + 76], r9d
+.endif
+.if \count > 3
+    mov eax, [rsp + 0x28]
+    mov [r10 + r11 + 80], eax
+.endif
+.if \count > 4
+    mov eax, [rsp + 0x30]
+    mov [r10 + r11 + 84], eax
+.endif
+    add dword ptr [r10 + 8], 1
+    ret
+9:
+.endm
+DRAW Draw, 2
+DRAW DrawIndexed, 3
+DRAW DrawInstanced, 4
+DRAW DrawIndexedInstanced, 5
+DRAW Dispatch, 3
