@@ -425,6 +425,10 @@ static void times(void) {
     // A struct tm with a time alone, whose day is 0.
     struct tm alone = {.tm_hour = 1, .tm_min = 2};
     CHECK(strftime(b, 80, "%H:%M:%S", &alone) == 8 && !strcmp(b, "01:02:00"));
+    // The long forms of the date.
+    CHECK(strftime(b, 80, "%#x", t) == 26 && !strcmp(b, "Sunday, September 09, 2001"));
+    CHECK(strftime(b, 80, "%#c", t) == 36 && !strcmp(b, "Sunday, September 09, 2001, 01:46:40"));
+    CHECK(strftime(b, 80, "%x", t) == 8 && !strcmp(b, "09/09/01"));
     wchar_t w[80];
     CHECK(wcsftime(w, 80, L"%j", t) == 3 && !wcscmp(w, L"252"));
     CHECK(!strcmp(asctime(t), "Sun Sep 09 01:46:40 2001\n") || !strcmp(asctime(t), "Sun Sep  9 01:46:40 2001\n"));

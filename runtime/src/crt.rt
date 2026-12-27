@@ -963,10 +963,21 @@ fn publish_to<S: Sys>(s: &S, m: u64) {
     number(s, m, b"__lc_collate_cp", code);
     number(s, m, b"__mb_cur_max", if code == text::UTF8 { 4 } else { 1 });
 }
-fn publish<S: Sys>(s: &S) {
+/// The time zone, which _tzset may change.
+fn zone_to<S: Sys>(s: &S, m: u64) {
+    let zone = shared(s) + ZONE;
+    number(s, m, b"_timezone", peek32(zone));
+    number(s, m, b"_daylight", peek32(zone + 4));
+    number(s, m, b"_dstbias", peek32(zone + 8));
+    let at = crate::module::own(s, m, b"_tzname");
+    if at != 0 { copy(at, shared(s) + ZONE_NAMES, 2 * word(s)); }
+}
+fn publish<S: Sys>(s: &S) { each_old(s, false); }
+pub fn publish_zone<S: Sys>(s: &S) { each_old(s, true); }
+fn each_old<S: Sys>(s: &S, zone: bool) {
     let mut i = 0usize;
     while i < OLD_RUNTIMES.len() {
-        match crate::module::loaded(s, ascii(s, OLD_RUNTIMES[i])) { Some(m) => publish_to(s, m), None => {} }
+        match crate::module::loaded(s, ascii(s, OLD_RUNTIMES[i])) { Some(m) => if zone { zone_to(s, m) } else { publish_to(s, m) }, None => {} }
         i += 1;
     }
 }
@@ -1003,14 +1014,7 @@ pub fn prepare<S: Sys>(s: &S, m: u64) {
     // The errors' messages, which are a list here and not a pointer to one.
     if let Ok(list) = __sys_errlist(s) { let at = crate::module::own(s, m, b"_sys_errlist"); if at != 0 { copy(at, list, 44 * word(s)); } }
     number(s, m, b"_sys_nerr", 43);
-    // The time zone.
-    if let Ok(zone) = crate::crt_time::__timezone(s) {
-        number(s, m, b"_timezone", peek32(zone));
-        number(s, m, b"_daylight", peek32(zone + 4));
-        number(s, m, b"_dstbias", peek32(zone + 8));
-        let at = crate::module::own(s, m, b"_tzname");
-        if at != 0 { copy(at, shared(s) + ZONE_NAMES, 2 * word(s)); }
-    }
+    if let Ok(_) = crate::crt_time::__timezone(s) { zone_to(s, m); }
     // What each character is: a pointer to character 0, and a table from -1 on.
     let kinds = shared(s) + KINDS;
     point(s, m, b"_pctype", kinds + 256);

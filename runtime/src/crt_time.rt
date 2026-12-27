@@ -191,7 +191,7 @@ fn expand<S: Sys>(s: &S, b: &mut Buffer<S>, f: Wide, p: u64) -> bool {
             65 => b.ascii(day_name(v(6) % 7)),
             98 | 104 => b.wide(three(s, month_name(v(4)))),
             66 => b.ascii(month_name(v(4))),
-            99 => { let w = if page(s) == 0 { ascii(s, b"%a %b %e %H:%M:%S %Y") } else if short { ascii(s, b"%A, %B %#d, %Y %#I:%M:%S %p") } else { ascii(s, b"%#m/%#d/%Y %#I:%M:%S %p") }; if !expand(s, b, w, p) { return false; } }
+            99 => { let w = if page(s) == 0 { if short { ascii(s, b"%A, %B %d, %Y, %H:%M:%S") } else { ascii(s, b"%a %b %e %H:%M:%S %Y") } } else if short { ascii(s, b"%A, %B %#d, %Y %#I:%M:%S %p") } else { ascii(s, b"%#m/%#d/%Y %#I:%M:%S %p") }; if !expand(s, b, w, p) { return false; } }
             67 => number(b, year / 100, two, 48),
             100 => number(b, v(3), two, 48),
             68 => if !expand(s, b, ascii(s, b"%m/%d/%y"), p) { return false; },
@@ -216,7 +216,7 @@ fn expand<S: Sys>(s: &S, b: &mut Buffer<S>, f: Wide, p: u64) -> bool {
             86 => number(b, iso(year, v(7), v(6)).0, two, 48),
             119 => number(b, v(6), 1, 48),
             87 => number(b, (v(7) + 7 - (v(6) + 6) % 7) / 7, two, 48),
-            120 => { let w = if page(s) == 0 { ascii(s, b"%m/%d/%y") } else if short { ascii(s, b"%A, %B %#d, %Y") } else { ascii(s, b"%#m/%#d/%Y") }; if !expand(s, b, w, p) { return false; } }
+            120 => { let w = if page(s) == 0 { if short { ascii(s, b"%A, %B %d, %Y") } else { ascii(s, b"%m/%d/%y") } } else if short { ascii(s, b"%A, %B %#d, %Y") } else { ascii(s, b"%#m/%#d/%Y") }; if !expand(s, b, w, p) { return false; } }
             88 => { let w = if page(s) == 0 { ascii(s, b"%H:%M:%S") } else { ascii(s, b"%#I:%M:%S %p") }; if !expand(s, b, w, p) { return false; } }
             121 => number(b, year % 100, two, 48),
             89 => number(b, year, if short { 1 } else { 4 }, 48),
@@ -353,7 +353,7 @@ fn ahead<S: Sys>(s: &S, t: u64) -> (u64, bool) {
     if here >= from && here < to { (by.wrapping_add(3600), true) } else { (by, false) }
 }
 /// Reads the zone again: the program may have set TZ.
-pub fn _tzset<S: Sys>(s: &S) -> Answer { settle_zone(s); Ok(0) }
+pub fn _tzset<S: Sys>(s: &S) -> Answer { settle_zone(s); crt::publish_zone(s); Ok(0) }
 pub fn __timezone<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE) }
 pub fn __daylight<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE + 4) }
 pub fn __dstbias<S: Sys>(s: &S) -> Answer { Ok(zone(s) + ZONE + 8) }
