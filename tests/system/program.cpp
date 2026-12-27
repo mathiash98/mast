@@ -1739,6 +1739,7 @@ static void sets() {
         IS(pNetStatisticsGet(NULL, L"LanmanWorkstation", 1, 0, &at), 124);
         IS(pNetStatisticsGet(NULL, L"Nobody", 0, 0, &at), 2185);
     } }
+}
 
 // What windows are told and by whom: message-only windows and ones that are never shown.
 static int menus, commands, told_times, held, old_ones, busy_ones, texts_told;
