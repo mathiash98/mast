@@ -95,6 +95,9 @@ pub fn set_feature<S: Sys>(s: &S, code: Wide, name: Wide, state: u64, parent: Wi
     let k = made(s, PRODUCTS, code, b"Parents");
     set_text(s, k, name, parent);
 }
+/// Where a folder of the package's table Directory is, by its key there.
+pub fn folder<S: Sys>(s: &S, code: Wide, name: Wide) -> Option<Wide> { if !is_code(code) { return None; } told(s, key(s, PRODUCTS, code, b"Folders"), name) }
+pub fn set_folder<S: Sys>(s: &S, code: Wide, name: Wide, path: Wide) { let k = made(s, PRODUCTS, code, b"Folders"); set_text(s, k, name, path); }
 pub fn set_upgrade<S: Sys>(s: &S, upgrade: Wide, code: Wide) { let k = made(s, UPGRADES, upgrade, b""); set_text(s, k, code, NOTHING); }
 /// Forgets a product. Its components are given up one by one.
 pub fn forget<S: Sys>(s: &S, code: Wide) {
@@ -103,7 +106,7 @@ pub fn forget<S: Sys>(s: &S, code: Wide) {
         let k = key(s, UPGRADES, upgrade, b"");
         if k != 0 { let _ = registry::unset(s, k, code); if nth_value(s, k, 0) == None { let _ = registry::delete(s, k); } }
     }
-    for part in [&b"Features"[..], &b"Parents"[..], &b""[..]].iter() { let k = key(s, PRODUCTS, code, part); if k != 0 { let _ = registry::delete(s, k); } }
+    for part in [&b"Features"[..], &b"Parents"[..], &b"Folders"[..], &b""[..]].iter() { let k = key(s, PRODUCTS, code, part); if k != 0 { let _ = registry::delete(s, k); } }
 }
 
 // Of a component.

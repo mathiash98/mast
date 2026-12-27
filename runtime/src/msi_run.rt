@@ -172,6 +172,8 @@ pub fn begin<S: Sys>(s: &S, d: u64, line: Wide) -> Result<Result<u64, u64>, Faul
         put_ascii(s, x, b"ProductState", b"5");
     } else { put_ascii(s, x, b"ProductState", b"-1"); }
     command_line(x, line);
+    // One that is there stays what it is, for everybody or for this user, by which its shortcuts are found again.
+    if let Some(w) = product::value(s, code, ascii(s, b"AssignmentType")) { put(s, x, b"ALLUSERS", if w.is(b"1") { w } else { NOTHING }); }
     put_number(s, x, b"UILevel", peek(x + X_LEVEL));
     context(s, x);
     Ok(Ok(x))
@@ -658,6 +660,50 @@ fn resolve<S: Sys>(s: &S, x: u64, name: Wide, depth: u64) -> Wide {
     b.unit(92);
     b.done()
 }
+/// The folders of a product that is there are those which its installation chose, whatever the package or the command line say
+/// now: only so are its files found again. What Mast installed before it kept them is told by where its components are.
+fn folders_there<S: Sys>(s: &S, x: u64) {
+    let code = of(s, x, b"ProductCode");
+    if !product::installed(s, code) { return; }
+    let own = |name: Wide| -> bool { name.count != 0 && (name.is(b"TARGETDIR") || !crate::msi_script::of_system(name)) };
+    let t = table(s, x, b"Directory");
+    let mut kept = false;
+    for i in 0..count(t) {
+        let r = row(t, i);
+        if r == 0 || !own(cell_text(r, 0)) { continue; }
+        let mark = s.t(crate::own::SCRATCH);
+        if let Some(w) = product::folder(s, code, cell_text(r, 0)) { if w.count != 0 { set(x, cell_text(r, 0), w); kept = true; } }
+        s.set_t(crate::own::SCRATCH, mark);
+    }
+    if kept { return; }
+    let tc = table(s, x, b"Component");
+    let (ci, cd, ca, ck) = (column(s, tc, b"ComponentId"), column(s, tc, b"Directory_"), column(s, tc, b"Attributes"), column(s, tc, b"KeyPath"));
+    for i in 0..count(tc) {
+        let r = row(tc, i);
+        // A key path in the registry or of ODBC says nothing of folders.
+        if r == 0 || cell_number(r, ca) & 36 != 0 { continue; }
+        let mark = s.t(crate::own::SCRATCH);
+        let mut path = product::component(s, cell_text(r, ci), code).unwrap_or(NOTHING);
+        if cell_text(r, ck).count != 0 { path = path.first(path.after_last(92)); }
+        let mut name = cell_text(r, cd);
+        // The folder's own, and those above it for as long as the names are the package's.
+        for _ in 0..64u64 {
+            if !own(name) || path.count < 4 || path.get(1) != 58 { break; }
+            set(x, name, slashed(s, path));
+            let q = find(x, t, name);
+            let part = long_name(cell_text(q, 2).first(cell_text(q, 2).find(58)));
+            if part.count == 0 { break; }
+            if !part.is(b".") {
+                let bare = if path.get(path.count - 1) == 92 { path.first(path.count - 1) } else { path };
+                let k = bare.after_last(92);
+                if !text::same(bare.from(k), part) { break; }
+                path = path.first(k);
+            }
+            name = cell_text(q, 1);
+        }
+        s.set_t(crate::own::SCRATCH, mark);
+    }
+}
 /// The first name of a package that would lead out of the folder which the package gives for it, or nothing. Names have no
 /// separators and no drive, says Microsoft's page "Filename".
 fn astray<S: Sys>(s: &S, x: u64) -> Wide {
@@ -683,6 +729,7 @@ fn cost_finalize<S: Sys>(s: &S, x: u64) -> Answer {
     if peek(x + X_FEATURES) == 0 { cost_initialize(s, x); }
     let w = astray(s, x);
     if w.count != 0 { error(s, x, 1324, w, NOTHING)?; return Ok(FAILURE); }
+    if peek(x + X_COSTED) == 0 { folders_there(s, x); }
     // The folders become properties.
     let t = table(s, x, b"Directory");
     let first = resolve(s, x, ascii(s, b"TARGETDIR"), 0);

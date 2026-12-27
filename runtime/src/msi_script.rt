@@ -608,7 +608,7 @@ fn unpack<S: Sys>(s: &S, x: u64, c: u64, name: Wide, m: u64) -> Answer {
 fn drop_file<S: Sys>(s: &S, x: u64, path: Wide) { if exists(s, path) && !is_folder(s, path) && !put_aside(s, x, path) { let _ = files::delete_file(s, path); } }
 fn drop_folder<S: Sys>(s: &S, x: u64, path: Wide) { let w = if path.count > 3 && path.get(path.count - 1) == 92 { path.first(path.count - 1) } else { path }; if files::folder_exists(s, w) && files::remove_folder(s, w) == Ok(1) { undo(x, U_NO_FOLDER, 0, 0, &[w]); } }
 /// Whether a folder of the table is one of the computer's own, which stays.
-fn of_system(name: Wide) -> bool {
+pub fn of_system(name: Wide) -> bool {
     let list: [&[u8]; 29] = [b"TARGETDIR", b"ProgramFilesFolder", b"ProgramFiles64Folder", b"CommonFilesFolder", b"CommonFiles64Folder", b"SystemFolder", b"System64Folder", b"System16Folder", b"WindowsFolder", b"WindowsVolume",
         b"TempFolder", b"AppDataFolder", b"LocalAppDataFolder", b"CommonAppDataFolder", b"StartMenuFolder", b"ProgramMenuFolder", b"StartupFolder", b"DesktopFolder", b"FavoritesFolder", b"SendToFolder", b"TemplateFolder",
         b"PersonalFolder", b"MyPicturesFolder", b"FontsFolder", b"AdminToolsFolder", b"NetHoodFolder", b"PrintHoodFolder", b"RecentFolder", b"RemoteAdminTS"];
@@ -1163,6 +1163,12 @@ fn register<S: Sys>(s: &S, x: u64) -> Result<(), Fault> {
         let f = peek(x + X_FEATURES) + F_SIZE * i;
         let state = if peek(f + F_ACTION) != NO_STATE { peek(f + F_ACTION) } else { peek(f + F_INSTALLED) };
         product::set_feature(s, code, cell_text(r, 0), state, cell_text(r, 1));
+    }
+    let t = table(s, x, b"Directory");
+    for i in 0..count(t) {
+        let r = row(t, i);
+        if r == 0 || of_system(cell_text(r, 0)) && !cell_text(r, 0).is(b"TARGETDIR") { continue; }
+        product::set_folder(s, code, cell_text(r, 0), get(x, cell_text(r, 0)));
     }
     // The components that went with a feature.
     drop_components(s, x, false);
