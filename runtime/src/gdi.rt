@@ -54,6 +54,8 @@ pub const OBJ_EXTPEN: u64 = 11;
 pub const O_TYPE: u64 = 0;
 const O_STOCK: u64 = 8;
 const O_USED: u64 = 16;
+/// With that number: DeleteObject was asked for it meanwhile, and it goes with the last DC that has it.
+const O_LEAVES: u64 = 1 << 32;
 // A pen: its style without the bits of ExtCreatePen, its width and colour; then for an extended pen all of the style, a brush
 // object of its own for a pattern or 0, and the style, the hatch and the lengths of dashes that the program gave.
 pub const P_STYLE: u64 = 24;
@@ -210,7 +212,7 @@ pub fn object<S: Sys>(s: &S, h: u64) -> u64 {
     let h = h & 0xFFFFFFFF;
     if h < HANDLE_BASE || h & 3 != 0 { return 0; }
     let i = (h - HANDLE_BASE) / 4;
-    if i >= s.p(GDI_ROOM) { return 0; }
+    if i == 0 || i >= s.p(GDI_ROOM) { return 0; }
     peek(s.p(GDI_OBJECTS) + 8 * i)
 }
 pub fn of_type<S: Sys>(s: &S, h: u64, kind: u64) -> u64 {
@@ -226,20 +228,29 @@ pub fn new_object<S: Sys>(s: &S, kind: u64, size: u64) -> (u64, u64) {
     poke(o + O_TYPE, kind);
     (insert(s, o), o)
 }
+/// A handle for an object. The search goes on from the one before, whose number the table's first entry has, so that the handle
+/// of an object that is gone isn't another's at once: programs do delete one twice.
 fn insert<S: Sys>(s: &S, o: u64) -> u64 {
     let mut room = s.p(GDI_ROOM);
     let mut table = s.p(GDI_OBJECTS);
-    let mut i = 1u64;
+    let last = most(peek(table), STOCK_COUNT);
+    let mut i = last + 1;
     while i < room && peek(table + 8 * i) != 0 { i += 1; }
     if i >= room {
-        let more = if room == 0 { 1024 } else { 2 * room };
-        let t = keep(8 * more);
-        if table != 0 { copy(t, table, 8 * room); give_back(table); }
-        table = t;
-        room = more;
-        s.set_p(GDI_OBJECTS, table);
-        s.set_p(GDI_ROOM, room);
+        i = STOCK_COUNT + 1;
+        while i <= last && peek(table + 8 * i) != 0 { i += 1; }
+        if i > last {
+            i = room;
+            let t = keep(16 * room);
+            copy(t, table, 8 * room);
+            give_back(table);
+            table = t;
+            room = 2 * room;
+            s.set_p(GDI_OBJECTS, table);
+            s.set_p(GDI_ROOM, room);
+        }
     }
+    poke(table, i);
     poke(table + 8 * i, o);
     HANDLE_BASE + 4 * i
 }
@@ -404,7 +415,10 @@ pub fn window_dc<S: Sys>(s: &S, w: u64, whole: bool, clip_children: bool) -> u64
     poke(d + D_FLAGS, f);
     // A class's own DC keeps its objects; this one starts as Windows' do.
     let cls = window::class_of_window(w);
-    let font = if cls != 0 && window::builtin_of(w) != 0 && peek(w + window::W_FONT) != 0 { peek(w + window::W_FONT) } else { stock_handle(13) };
+    let own = if cls != 0 && window::builtin_of(w) != 0 { peek(w + window::W_FONT) } else { 0 };
+    // The program may have deleted a control's font.
+    let font = if of_type(s, own, OBJ_FONT) != 0 { own } else { stock_handle(13) };
+    chosen(s, font);
     poke(d + D_FONT, font);
     h
 }
@@ -455,26 +469,36 @@ pub fn release<S: Sys>(s: &S, h: u64) -> bool {
 }
 fn free_dc<S: Sys>(s: &S, h: u64, d: u64) {
     if peek(d + D_PRINTER) != 0 { drop_page(s, h); printing::gone(s, peek(d + D_PRINTER)); }
-    for f in [D_PEN, D_BRUSH, D_FONT, D_BITMAP, D_PALETTE].iter() { unselect(s, peek(d + *f)); }
+    for f in CHOICES.iter() { unselect(s, peek(d + *f)); }
     if peek(d + D_CLIP) != 0 { region::free(peek(d + D_CLIP)); }
     if peek(d + D_META) != 0 { region::free(peek(d + D_META)); }
     if peek(d + D_EFFECTIVE) != 0 { region::free(peek(d + D_EFFECTIVE)); }
     region::free(peek(d + D_META_CLIP));
     gdi_shapes::free_path(peek(d + D_PATH));
     let mut saved = peek(d + D_SAVED);
-    while saved != 0 { let next = peek(saved); end_saved(saved); saved = next; }
+    while saved != 0 { let next = peek(saved); end_saved(s, saved); saved = next; }
     remove(s, h);
     give_back(d);
 }
 /// A saved state with its regions and its path.
-fn end_saved(saved: u64) {
+fn end_saved<S: Sys>(s: &S, saved: u64) {
     let d = saved + 8;
+    for f in CHOICES.iter() { unselect(s, peek(d + *f)); }
     region::free(peek(d + D_CLIP));
     region::free(peek(d + D_META_CLIP));
     gdi_shapes::free_path(peek(d + D_PATH));
     give_back(saved);
 }
-fn unselect<S: Sys>(s: &S, h: u64) { let o = object(s, h); if o != 0 && peek(o + O_USED) > 0 { poke(o + O_USED, peek(o + O_USED) - 1); } }
+/// One more DC, or saved state of one, has the object, and one fewer: then it goes if DeleteObject was called meanwhile.
+fn chosen<S: Sys>(s: &S, h: u64) { let o = object(s, h); if o != 0 { poke(o + O_USED, peek(o + O_USED) + 1); } }
+fn unselect<S: Sys>(s: &S, h: u64) {
+    let o = object(s, h);
+    if o == 0 || peek(o + O_USED) & 0xFFFFFFFF == 0 { return; }
+    let left = peek(o + O_USED) - 1;
+    poke(o + O_USED, left);
+    if left == O_LEAVES { poke(o + O_USED, 0); let _ = DeleteObject(s, h); }
+}
+const CHOICES: [u64; 5] = [D_PEN, D_BRUSH, D_FONT, D_BITMAP, D_PALETTE];
 /// The DCs of a window that is gone draw nowhere.
 pub fn window_gone<S: Sys>(s: &S, w: u64) {
     let room = s.p(GDI_ROOM);
@@ -958,9 +982,9 @@ pub fn SelectObject<S: Sys>(s: &S, dc: u64, h: u64) -> Answer {
         // The clip goes back to the whole bitmap.
         poke(d + D_CLIP_VERSION, peek(d + D_CLIP_VERSION) + 1);
     }
-    unselect(s, old);
-    poke(o + O_USED, peek(o + O_USED) + 1);
+    chosen(s, h);
     poke(d + field, h);
+    unselect(s, old);
     Ok(old)
 }
 pub fn GetCurrentObject<S: Sys>(s: &S, dc: u64, kind: u64) -> Answer {
@@ -974,8 +998,8 @@ pub fn DeleteObject<S: Sys>(s: &S, h: u64) -> Answer {
     if peek(o + O_STOCK) != 0 { return Ok(1); }
     let kind = peek(o + O_TYPE);
     if kind == OBJ_DC || kind == OBJ_MEMDC { return Ok(0); }
-    // An object that a DC has selected stays until it is unselected, as Windows' does: it is only marked.
-    if peek(o + O_USED) != 0 && kind != OBJ_REGION { return Ok(1); }
+    // An object that a DC has selected, or had when SaveDC was called, is only marked: it stays until the last of them lets it go.
+    if peek(o + O_USED) & 0xFFFFFFFF != 0 && kind != OBJ_REGION { poke(o + O_USED, peek(o + O_USED) | O_LEAVES); return Ok(1); }
     match kind {
         OBJ_EXTPEN => {
             if peek(o + P_STYLES) != 0 { give_back(peek(o + P_STYLES)); }
@@ -1117,6 +1141,8 @@ pub fn SaveDC<S: Sys>(s: &S, h: u64) -> Answer {
     poke(copy_at + 8 + D_PATH, gdi_shapes::copied_path(peek(d + D_PATH)));
     poke(copy_at + 8 + D_EFFECTIVE, 0);
     poke(copy_at + 8 + D_META, 0);
+    // What is selected now is needed again by RestoreDC, whatever the program does meanwhile.
+    for f in CHOICES.iter() { chosen(s, peek(d + *f)); }
     poke(copy_at, peek(d + D_SAVED));
     poke(d + D_SAVED, copy_at);
     let level = peek(d + D_SAVE_LEVEL) + 1;
@@ -1138,7 +1164,17 @@ pub fn RestoreDC<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
         if n == wanted {
             let (meta, eff, kind, window) = (peek(d + D_META), peek(d + D_EFFECTIVE), peek(d + D_KIND), peek(d + D_WINDOW));
             // A page that began or ended since stays as it is.
-            let page = if peek(d + D_PRINTER) != 0 { peek(d + D_BITMAP) } else { peek(saved + 8 + D_BITMAP) };
+            let (now, kept) = (peek(d + D_BITMAP), peek(saved + 8 + D_BITMAP));
+            let page = if peek(d + D_PRINTER) != 0 { now } else { kept };
+            // Each choice's use goes from the saved state to the DC, and what the DC had since is let go.
+            for f in [D_PEN, D_BRUSH, D_FONT, D_PALETTE].iter() { unselect(s, peek(d + *f)); }
+            if now != page {
+                let b = object(s, now);
+                if b != 0 && peek(b + M_DC) == d { poke(b + M_DC, 0); }
+                let b = object(s, page);
+                if b != 0 && peek(b + O_STOCK) == 0 && peek(b + M_DC) == 0 { poke(b + M_DC, d); }
+            }
+            unselect(s, if page == now { kept } else { now });
             region::free(peek(d + D_CLIP));
             region::free(peek(d + D_META_CLIP));
             gdi_shapes::free_path(peek(d + D_PATH));
@@ -1149,7 +1185,7 @@ pub fn RestoreDC<S: Sys>(s: &S, h: u64, level: u64) -> Answer {
             poke(d + D_BITMAP, page);
             poke(d + D_CLIP_VERSION, peek(d + D_CLIP_VERSION) + 1000);
             give_back(saved);
-        } else { end_saved(saved); }
+        } else { end_saved(s, saved); }
         n -= 1;
     }
     poke(d + D_SAVE_LEVEL, (wanted - 1) as u64);
@@ -3205,7 +3241,9 @@ pub fn SelectPalette<S: Sys>(s: &S, h: u64, pal: u64, _background: u64) -> Answe
     let d = dc_of(s, h);
     if d == 0 || of_type(s, pal, OBJ_PAL) == 0 { return Ok(0); }
     let old = peek(d + D_PALETTE);
+    chosen(s, pal);
     poke(d + D_PALETTE, pal);
+    unselect(s, old);
     Ok(old)
 }
 pub fn RealizePalette<S: Sys>(_s: &S, _h: u64) -> Answer { Ok(0) }

@@ -2151,6 +2151,45 @@ static void sections() {
     }
     DeleteDC(dc); VirtualFree(guard, 0, MEM_RELEASE);
 }
+/// What DCs hold, and what goes when they let go of it.
+static void selections() {
+    HDC dc = CreateCompatibleDC(NULL), other = CreateCompatibleDC(NULL);
+    HPEN p = CreatePen(PS_SOLID, 1, 255);
+    HGDIOBJ old = SelectObject(dc, p); DeleteObject(p); IS(GetObjectType(p), OBJ_PEN);
+    SelectObject(dc, old); IS(GetObjectType(p), 0);
+    // Selected between SaveDC and RestoreDC.
+    p = CreatePen(PS_SOLID, 1, 255);
+    IS(SaveDC(dc), 1); SelectObject(dc, p); CHECK(RestoreDC(dc, -1)); CHECK(DeleteObject(p)); IS(GetObjectType(p), 0);
+    // Selected before, and deleted while the saved state alone has it.
+    p = CreatePen(PS_SOLID, 1, 255);
+    SelectObject(dc, p); SaveDC(dc); SelectObject(dc, old); DeleteObject(p); IS(GetObjectType(p), OBJ_PEN);
+    RestoreDC(dc, -1); CHECK(GetCurrentObject(dc, OBJ_PEN) == p); IS(GetObjectType(p), OBJ_PEN);
+    SelectObject(dc, old); IS(GetObjectType(p), 0);
+    // Two states thrown away at once, and a DC that goes with one.
+    p = CreatePen(PS_SOLID, 1, 255);
+    SaveDC(dc); SelectObject(dc, p); SaveDC(dc); SaveDC(dc); RestoreDC(dc, 1); DeleteObject(p); IS(GetObjectType(p), 0);
+    p = CreatePen(PS_SOLID, 1, 255);
+    HDC third = CreateCompatibleDC(NULL); SelectObject(third, p); SaveDC(third); DeleteObject(p); DeleteDC(third); IS(GetObjectType(p), 0);
+    // A bitmap is in one DC at a time.
+    HBITMAP b = CreateBitmap(10, 10, 1, 32, NULL);
+    SaveDC(dc); SelectObject(dc, b); CHECK(!SelectObject(other, b)); RestoreDC(dc, -1);
+    HGDIOBJ was = SelectObject(other, b); CHECK(was); SelectObject(other, was);
+    HGDIOBJ first = SelectObject(dc, b); SaveDC(dc); SelectObject(dc, first); RestoreDC(dc, -1); CHECK(GetCurrentObject(dc, OBJ_BITMAP) == b); CHECK(!SelectObject(other, b));
+    SelectObject(dc, first); CHECK(DeleteObject(b)); IS(GetObjectType(b), 0);
+    // The handle of what is gone isn't the next one's.
+    p = CreatePen(PS_SOLID, 1, 255); DeleteObject(p); HPEN q = CreatePen(PS_SOLID, 1, 255); CHECK(p != q); DeleteObject(p); IS(GetObjectType(q), OBJ_PEN); DeleteObject(q);
+    // Many rounds, none of which leaves anything.
+    PROCESS_MEMORY_COUNTERS before = {}, after = {};
+    for (int round = 0; round < 2; round++) {
+        for (int k = 0; k < 3000; k++) {
+            HBITMAP m = CreateBitmap(100, 100, 1, 32, NULL); HFONT f = CreateFontA(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Arial");
+            SaveDC(dc); SelectObject(dc, m); SelectObject(dc, f); PatBlt(dc, 0, 0, 100, 100, WHITENESS); RestoreDC(dc, -1); DeleteObject(m); DeleteObject(f);
+        }
+        GetProcessMemoryInfo(GetCurrentProcess(), round ? &after : &before, sizeof before);
+    }
+    if (after.WorkingSetSize > before.WorkingSetSize + (30 << 20)) fail("bytes that selected objects left", __LINE__, (long)(after.WorkingSetSize - before.WorkingSetSize));
+    DeleteDC(dc); DeleteDC(other);
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) return 2;
@@ -2167,7 +2206,7 @@ int main(int argc, char **argv) {
         { "trustees", trustees }, { "services", services }, { "credentials", credentials }, { "registry", registry },
         { "images", images }, { "shell", shell }, { "network", network }, { "windows", windows }, { "drawing", drawing }, { "glyphs", glyphs },
         { "old_metafiles", old_metafiles }, { "dde", dde }, { "barriers", barriers }, { "shown", shown }, { "small", small }, { "processors", processors }, { "sets", sets }, { "messages", messages }, { "settings", settings },
-        { "sections", sections },
+        { "sections", sections }, { "selections", selections },
     };
     for (auto &p : parts) if (what == p.name) { p.run(); printf("%s: done, %d failed\n", p.name, failures); return failures != 0; }
     return 2;
