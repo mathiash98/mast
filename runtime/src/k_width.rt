@@ -1,0 +1,91 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The forms that Japanese text has besides letters' case: hiragana and katakana, and characters of half and full width, for
+//! LCMapString and CompareString. The pairs are Unicode's, whose block "Halfwidth and Fullwidth Forms" says of each what it stands for.
+
+use crate::effects::*;
+use crate::own::{Buffer, Wide};
+
+pub const HIRAGANA: u64 = 0x100000;
+pub const KATAKANA: u64 = 0x200000;
+pub const HALF: u64 = 0x400000;
+pub const FULL: u64 = 0x800000;
+
+/// What U+FF61 to U+FF9F stand for, from U+3000 on.
+const KANA: [u8; 63] = [
+    0x02, 0x0C, 0x0D, 0x01, 0xFB, 0xF2, 0xA1, 0xA3, 0xA5, 0xA7, 0xA9, 0xE3, 0xE5, 0xE7, 0xC3, 0xFC, 0xA2, 0xA4, 0xA6, 0xA8, 0xAA, 0xAB, 0xAD, 0xAF, 0xB1, 0xB3, 0xB5, 0xB7, 0xB9, 0xBB, 0xBD, 0xBF,
+    0xC1, 0xC4, 0xC6, 0xC8, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD2, 0xD5, 0xD8, 0xDB, 0xDE, 0xDF, 0xE0, 0xE1, 0xE2, 0xE4, 0xE6, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEF, 0xF3, 0x9B, 0x9C,
+];
+/// Signs outside those rows, of half width and of full.
+const SIGNS: [(u64, u64); 14] = [
+    (0x20, 0x3000), (0xA2, 0xFFE0), (0xA3, 0xFFE1), (0xAC, 0xFFE2), (0xAF, 0xFFE3), (0xA6, 0xFFE4), (0xA5, 0xFFE5), (0x20A9, 0xFFE6),
+    (0xFFE8, 0x2502), (0xFFE9, 0x2190), (0xFFEA, 0x2191), (0xFFEB, 0x2192), (0xFFEC, 0x2193), (0xFFED, 0x25A0),
+];
+
+fn full(c: u64) -> u64 {
+    if c > 0x20 && c < 0x7F { return c + 0xFEE0; }
+    if c >= 0xFF61 && c < 0xFFA0 { return 0x3000 + KANA[(c - 0xFF61) as usize] as u64; }
+    for (half, full) in SIGNS.iter() { if *half == c { return *full; } }
+    c
+}
+fn half(c: u64) -> u64 {
+    if c > 0xFF00 && c < 0xFF5F { return c - 0xFEE0; }
+    if c > 0x3000 && c < 0x3100 {
+        let mut i = 0u64;
+        while i < 63 { if KANA[i as usize] as u64 == c - 0x3000 { return 0xFF61 + i; } i += 1; }
+    }
+    for (half, full) in SIGNS.iter() { if *full == c { return *half; } }
+    c
+}
+/// The katakana with a mark, U+309B for the voiced one and U+309C for the half voiced, that this one and the mark make, or 0. It goes by
+/// their order in Unicode: a plain one, its voiced one, and for the row of ha its half voiced one.
+fn marked(c: u64, mark: u64) -> u64 {
+    let voiced = mark == 0x309B;
+    match c {
+        0x30AB..=0x30C1 if c & 1 == 1 && voiced => c + 1,
+        0x30C4 | 0x30C6 | 0x30C8 if voiced => c + 1,
+        0x30CF..=0x30DB if (c - 0x30CF) % 3 == 0 => c + if voiced { 1 } else { 2 },
+        0x30A6 if voiced => 0x30F4,
+        0x30EF..=0x30F2 if voiced => c + 8,
+        _ => 0,
+    }
+}
+/// The other way: the plain one and the mark, of half width.
+fn parted(c: u64) -> Option<(u64, u64)> {
+    if c < 0x30AC || c > 0x30FA { return None; }
+    for mark in [0x309Bu64, 0x309C].iter() {
+        for back in [1u64, 2, 8].iter() { if marked(c - *back, *mark) == c { return Some((half(c - *back), half(*mark))); } }
+        if marked(0x30A6, *mark) == c { return Some((half(0x30A6), half(*mark))); }
+    }
+    None
+}
+
+/// Whether the flags contradict each other.
+pub fn contradict(flags: u64) -> bool { flags & (HIRAGANA | KATAKANA) == HIRAGANA | KATAKANA || flags & (HALF | FULL) == HALF | FULL }
+
+/// The text in the forms that the flags name. Full width comes before the kana and half width after, since only katakana has both.
+pub fn map<S: Sys>(s: &S, w: Wide, flags: u64) -> Wide {
+    let mut b = Buffer::new(s);
+    let mut i = 0u64;
+    while i < w.count {
+        let mut c = w.get(i);
+        i += 1;
+        if flags & FULL != 0 {
+            let kana = c >= 0xFF66 && c < 0xFF9E;
+            c = full(c);
+            if kana && i < w.count && (w.get(i) == 0xFF9E || w.get(i) == 0xFF9F) {
+                let both = marked(c, full(w.get(i)));
+                if both != 0 { c = both; i += 1; }
+            }
+        }
+        if flags & KATAKANA != 0 && (c >= 0x3041 && c < 0x3097 || c == 0x309D || c == 0x309E) { c += 0x60; }
+        if flags & HIRAGANA != 0 && (c >= 0x30A1 && c < 0x30F7 || c == 0x30FD || c == 0x30FE) { c -= 0x60; }
+        if flags & HALF != 0 {
+            if let Some((plain, mark)) = parted(c) { if plain >= 0xFF61 { b.unit(plain); b.unit(mark); continue; } }
+            c = half(c);
+        }
+        b.unit(c);
+    }
+    b.done()
+}
