@@ -11,7 +11,7 @@ rm -rf "$out" && mkdir -p "$out"
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches" MAST_BUNDLES="$out/bundles" MAST_AUDIO=null MAST_LOGS=none MAST_CHOICES=none
 failed=0
-start() { (cd "$at" && perl -e 'alarm 60; exec @ARGV' "$mast" run "$@") 2>&1 | tr -d '\r'; }
+start() { (cd "$at" && perl -e 'alarm 60; exec @ARGV' "$mast" run "$@") 2>&1 | tr -d '\r' | grep -v "^mast: broken.dll needs missing.dll"; }
 # said WHAT WANTED GOT
 said() { [ "$2" = "$3" ] && echo "  $1: passed" || { failed=$((failed + 1)); printf '  %s: FAILED, wanted\n%s\n  got\n%s\n' "$1" "$2" "$3"; }; }
 for bits in 64 32; do

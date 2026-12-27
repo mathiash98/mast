@@ -574,7 +574,7 @@ fn bring_in<S: Sys>(s: &S, wanted: Wide, from: Wide, depth: u64) -> Result<u64, 
         }
     };
     poke(m + REFERENCES, 1);
-    if peek(m + STATE) & SYSTEM != 0 && (name(m).is(b"ucrtbase.dll") || name(m).is(b"msvcrt.dll")) {
+    if peek(m + STATE) & SYSTEM != 0 && (name(m).is(b"ucrtbase.dll") || name(m).starts(b"msvcr")) {
         let (get, free) = (own(s, m, b"malloc"), own(s, m, b"free"));
         if get != 0 && free != 0 { poke(m + MALLOC, get); poke(m + MALLOC + 8, peek(get)); poke(m + FREE, free); poke(m + FREE + 8, peek(free)); }
     }
