@@ -268,7 +268,11 @@ pub fn standard<S: Sys>(s: &S, x: u64, name: Wide) -> Answer {
         let code = run_script(s, x)?;
         poke(x + X_COLLECTS, 0);
         if code != 0 { return Ok(code); }
+        // The programs that install other packages in this one's name have to get their turn.
+        let chained = count(table(s, x, b"MsiEmbeddedChainer")) != 0;
+        if chained { end_turn(s, x)?; }
         let code = crate::msi_custom::chainers(s, x)?;
+        if chained { take_turn(s, x)?; }
         if code != 0 { return Ok(code); }
         commit(s, x)?;
         return Ok(0);
