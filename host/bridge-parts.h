@@ -157,7 +157,7 @@ uint32_t narrow_pointer_out(uint64_t at);                   // a window, if it n
 uint32_t narrow_text_out(uint64_t at, int unit);            // a copy that stays
 uint32_t narrow_function_out(uint64_t function, const char *types, const void *const *refs, Scope *scope);
 // The calls, and what mbi_host has for 32-bit programs.
-uint64_t mast_native_narrow(uint64_t t, const Native *n);
+uint64_t mast_native_narrow(uint64_t t, const Native *n, int locked);
 void narrow_stub(uint8_t *to, uint32_t number, const Types *types);
 void *narrow_low(const void *at, size_t size);
 void *narrow_structures_in(const Structure *s, uint64_t at, uint32_t count);

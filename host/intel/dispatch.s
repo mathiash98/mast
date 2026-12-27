@@ -20,6 +20,8 @@
 #define RECORD_RSP 8
 #define RECORD_SCRATCH 16
 #define RECORD 40
+// How far above where a function of a 32-bit program's began its own arguments reach.
+#define NARROW_REACH 64
 
 // The guest's general registers but for rbx and rsp.
 .macro general
@@ -330,19 +332,34 @@ _mast_intel_left:
 .globl _mast_intel_end
 _mast_intel_end:
     mov r12d, eax
-    // A function of a bridge's, of a 64-bit program: a game makes a million such calls a second from a dozen threads, so they go without
+    // A function of a bridge's: a game makes a million such calls a second from a dozen threads, so they go without
     // the runtime's lock, as from Lfree in host/dispatch.s. Whoever stops a thread asks first, with SAFEPOINT, and looks at IN_GUEST after
     // that; this says first that it is in guest code again, and looks at SAFEPOINT after that, at `_mast_intel_enters`.
     cmp eax, STOP_SYSCALL
     jne Llocked
     mov r14d, [rbx + RAX]
+    mov r13, [rbx + CPU_NARROW]
     mov ecx, r14d
     shr ecx, 30
     cmp ecx, 1
+    je 1f
+    jb Llocked
+    // An export of Mast's that needs no lock either has bit 62 in its row, and 1 to 3 for what it is, but in a 32-bit program its
+    // arguments are on the stack.
+    test r13, r13
+    jnz Llocked
+    mov eax, r14d
+    and eax, 0x7FFFFFFF
+    cmp rax, [rip + _mast_export_limit]
+    jae Llocked
+    shl rax, 5
+    lea r15, [rip + _mast_exports]
+    add r15, rax
+    mov rax, [r15 + 24]
+    shr rax, 62
+    cmp eax, 1
     jne Llocked
-    cmp qword ptr [rbx + CPU_NARROW], 0
-    jne Llocked
-    mov rax, [rbx + THREAD_PROCESS]
+1:  mov rax, [rbx + THREAD_PROCESS]
     cmp qword ptr [rax + PROCESS_TRACE], 0
     jne Llocked
     // With a tape the thread has the lock already.
@@ -350,8 +367,26 @@ _mast_intel_end:
     dec eax
     cmp eax, 1
     jbe Llocked
+    // If the innermost run began below on this stack, its function was left by a jump: Labandoned ends it, on the long way. One that
+    // began on another fiber's stack says nothing.
+    mov rdx, [rbx + THREAD_FRAME]
+    mov rdx, [rdx + RECORD_RSP]
+    mov ecx, NARROW_REACH
+    mov eax, 8
+    test r13, r13
+    cmovz ecx, eax
+    add rcx, rdx
+    mov rax, [rbx + RSP]
+    cmp rax, rcx
+    jbe 2f
+    cmp rdx, [rbx + THREAD_STACK]
+    jb 2f
+    cmp rax, [rbx + THREAD_STACK + 8]
+    jbe Llocked
+2:  test r13, r13
+    jnz 3f
     cmp dword ptr [rip + _mast_intel_shares], 0
-    je 1f
+    je 3f
     // Another thread that still saw the program's words here is done with this one, or it isn't and has the lock, see mast_intel_array.
     mfence
     cmp dword ptr [rip + _mast_intel_arraying], 0
@@ -359,18 +394,50 @@ _mast_intel_end:
     mov rax, [rbx + I_IMAGE]
     mov rax, [rax + W_OWN + 0x58]
     mov gs:[0x58], rax
-1:  mov [rbx + THREAD_EXPORT], r14
+3:  mov [rbx + THREAD_EXPORT], r14
     mov qword ptr [rbx + THREAD_IN_GUEST], 0
+    test r14d, r14d
+    js Lpure
     mov rdi, rbx
     mov esi, r14d
     and esi, 0x3FFFFFFF
     call _mast_native_free
     test rax, rax
     jnz Llocked
+Lfreed:
     mov [rbx + I_HOST], rsp
     mov qword ptr [rbx + THREAD_IN_GUEST], 1
     mfence
     jmp Lunlocked
+// Mathematics, which only has registers to do with, and SwitchToThread, see host/dispatch.s.
+Lpure:
+    mov r13d, [r15 + 24]
+    cmp r13d, 3
+    je 2f
+    mov r12, [r15 + 8]
+    movsd xmm0, qword ptr [rbx + XMM0]
+    movsd xmm1, qword ptr [rbx + XMM0 + 16]
+    call _mast_call_host
+    // The function is called again for a result that isn't finite.
+    mov r12d, STOP_SYSCALL
+    movq rax, xmm0
+    cmp r13d, 1
+    jne 1f
+    shr rax, 52
+    and eax, 0x7FF
+    cmp eax, 0x7FF
+    je Llocked
+    movups [rbx + XMM0], xmm0
+    jmp Lfreed
+1:  shr eax, 23
+    and eax, 0xFF
+    cmp eax, 0xFF
+    je Llocked
+    movups [rbx + XMM0], xmm0
+    jmp Lfreed
+2:  call _sched_yield
+    mov qword ptr [rbx + RAX], 1
+    jmp Lfreed
 Llocked:
     // 2: it runs no guest code while it waits for the lock, see host/dispatch.s.
     mov qword ptr [rbx + THREAD_IN_GUEST], 2
@@ -428,21 +495,20 @@ _mast_returned:
 
 // A 32-bit program's call: its arguments are on its stack, and all that it gets is in its registers afterwards.
 Lnarrow:
-    mov eax, [rbx + RSP]
-    mov ecx, 64
-    call Lleft
-    cmp rax, [rbx + THREAD_FRAME]
-    je 1f
-    call Lover
-1:  mov rdi, rbx
+    call Lnarrow_left
+    mov rdi, rbx
     mov rsi, r14
     call _mast_enter_narrow
     jmp _mast_returned
 
 // A function of a bridge's: the number has bit 30. mast_native lets the lock go while it runs.
 Lnative:
+    cmp qword ptr [rbx + CPU_NARROW], 0
+    jne 1f
     call Labandoned
-    mov rdi, rbx
+    jmp 2f
+1:  call Lnarrow_left
+2:  mov rdi, rbx
     mov esi, r14d
     and esi, 0x3FFFFFFF
     call _mast_native
@@ -505,6 +571,15 @@ Labandoned:
     cmp rax, [rbx + THREAD_FRAME]
     jne Lover
 1:  ret
+
+// The same for 32-bit code, see host/dispatch.s.
+Lnarrow_left:
+    mov eax, [rbx + RSP]
+    mov ecx, NARROW_REACH
+    call Lleft
+    cmp rax, [rbx + THREAD_FRAME]
+    jne Lover
+    ret
 
 // Finds the innermost run that isn't over, if the guest goes on at the stack pointer rax: its record is the result. Those that
 // began rcx or more below it on the same stack are, and what they called with them. Runs that began on the stacks of other

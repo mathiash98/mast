@@ -1237,14 +1237,15 @@ uint64_t mast_native(uint64_t t, uint32_t number) {
     Native *n = native(number);
     if (!n) { FIELD(t, RAX) = 0; return 0; }
     if (__builtin_expect(mast_tape, 0)) mast_tape_engine(n->name);
-    if (__builtin_expect(bridge_narrow, 0)) return mast_native_narrow(t, n);
+    if (__builtin_expect(bridge_narrow, 0)) return mast_native_narrow(t, n, 1);
     return call_native(t, n, 1);
 }
 // The same without the lock, for mast_direct: all that a call needs is the thread's own, the tables', which have a lock, or a
 // native that never changes once it has a number. Not 0 if `mast_native` is to do it, and nothing was done.
 uint64_t mast_native_free(uint64_t t, uint32_t number) {
     Native *n = native(number);
-    return !n || bridge_narrow ? 1 : call_native(t, n, 0);
+    if (!n) return 1;
+    return __builtin_expect(bridge_narrow, 0) ? mast_native_narrow(t, n, 0) : call_native(t, n, 0);
 }
 
 // The guest's stub of a native function: mov r10, rcx; mov eax, number; syscall; ret. The runtime's lock is held.
