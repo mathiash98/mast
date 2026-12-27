@@ -116,18 +116,21 @@ pub fn check(pages: u64, at: u64, size: u64, need: u64) -> Result<(), Fault> {
 
 /// Whether all of these pages can be read and written, and are nothing else: no guard, no code, no copy.
 pub fn plain(pages: u64, at: u64, size: u64) -> bool {
-    let mut here = at & !0xFFF;
-    while here < at + size {
-        if here & 0x7FFF == 0 && at + size - here > 0x7000 {
-            // Eight at a time.
-            let part = if here >> 47 == 0 { peek(pages + (here >> 32) * 8) } else { 0 };
-            if part == 0 || peek(part + ((here >> 12) & 0xFFFFF)) != (READ | WRITE | COMMITTED_PAGE) * 0x0101010101010101 { return false; }
-            here += 0x8000;
-            continue;
+    let first = at >> 12;
+    let count = ((at + size - 1) >> 12) - first + 1;
+    let mut i = 0u64;
+    // Eight at a time, the last ones with some of those before. Each 4 GB have a table of their own.
+    if count >= 8 && (first + count - 1) >> 20 == first >> 20 {
+        let part = if at >> 47 == 0 { peek(pages + (at >> 32) * 8) } else { 0 };
+        if part == 0 { return false; }
+        let from = part + (first & 0xFFFFF);
+        while i < count {
+            if peek(from + least(i, count - 8)) != (READ | WRITE | COMMITTED_PAGE) * 0x0101010101010101 { return false; }
+            i += 8;
         }
-        if page(pages, here) != READ | WRITE | COMMITTED_PAGE { return false; }
-        here += 4096;
+        return true;
     }
+    while i < count { if page(pages, (first + i) << 12) != READ | WRITE | COMMITTED_PAGE { return false; } i += 1; }
     true
 }
 

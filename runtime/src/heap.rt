@@ -656,10 +656,13 @@ fn use_pages(heap: u64, r: u64, pages: u64, zero: bool) -> bool {
     if peek(p + P_FREE) == peek(p + P_PAGES) { poke(heap + EMPTY, peek(heap + EMPTY) - 1); }
     poke(p + P_FREE, peek(p + P_FREE) - pages);
     poke(heap + TAKEN, peek(heap + TAKEN) + pages);
-    let (mut i, mut held) = (first, 0u64);
-    while i < first + pages {
-        // Eight at a time, each 0 or 1.
-        if !zero && first + pages - i >= 8 { held += peek(dirt(p, i)).wrapping_mul(0x0101010101010101) >> 56; i += 8; continue; }
+    let (mut i, mut held, end) = (first, 0u64, first + pages);
+    // Eight at a time, each 0 or 1. Of the last eight only those count that weren't among the ones before.
+    if !zero && pages >= 8 {
+        while i + 8 <= end { held += peek(dirt(p, i)).wrapping_mul(0x0101010101010101) >> 56; i += 8; }
+        if i < end { held += (peek(dirt(p, end - 8)) >> (8 * (i + 8 - end))).wrapping_mul(0x0101010101010101) >> 56; i = end; }
+    }
+    while i < end {
         if peek8(dirt(p, i)) != 0 { held += 1; if zero { fill(peek(p + P_BASE) + PAGE * i, 0, PAGE); } }
         i += 1;
     }
