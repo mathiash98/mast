@@ -2120,6 +2120,7 @@ dll netapi32.dll
 NetApiBufferAllocate = shared
 NetApiBufferReallocate = shared
 NetWkstaGetInfo = shared
+NetStatisticsGet = shared
 NetWkstaUserGetInfo = shared
 NetServerGetInfo = shared
 NetUserEnum = shared
@@ -2287,6 +2288,7 @@ SetupInstallServicesFromInfSectionExA = shared
 
 dll kernelbase.dll
 SetThreadSelectedCpuSetMasks = shared
+SetProcessDefaultCpuSetMasks = shared
 
 # D3D_SHADER_MACRO, ID3DInclude and what the pointers hold are in the program's own layout.
 dll d3dcompiler_47.dll
