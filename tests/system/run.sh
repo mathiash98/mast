@@ -19,13 +19,18 @@ parts=("$@")
 [ $# != 0 ] || parts=(power atoms contexts resources volumes memory process texts paths pool crypto trustees services credentials registry images shell network windows drawing glyphs old_metafiles dde barriers shown small messages)
 failed=0
 for name in "${parts[@]}"; do
-  [ "$name" != sdl ] && [ "$name" != zones ] && [ "$name" != remap ] && [ "$name" != exports ] || continue
+  [ "$name" != sdl ] && [ "$name" != controls ] && [ "$name" != zones ] && [ "$name" != remap ] && [ "$name" != exports ] || continue
   echo "$name"
   if timeout 60 "$mast" run "$out/program.exe" "$name" . | tee "$out/$name.txt" && grep -q "^$name: done, 0 failed" "$out/$name.txt"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
 done
 if [ $# = 0 ] || [[ " $* " = *" sdl "* ]]; then
   echo sdl
   if timeout 60 "$mast" run "$out/sdl.exe" | tee "$out/sdl.txt" && grep -q "^sdl: done, 0 failed" "$out/sdl.txt"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
+fi
+if [ $# = 0 ] || [[ " $* " = *" controls "* ]]; then
+  echo controls
+  ${KIND:-x86_64}-w64-mingw32-g++ -s -O2 -Wall -static "$here/controls.cpp" -o "$out/controls.exe" -lcomctl32 -lgdi32
+  if timeout 60 "$mast" run "$out/controls.exe" | tee "$out/controls.txt" && grep -q "^controls: done, 0 failed" "$out/controls.txt"; then echo "  ok"; else echo "  FAILED"; failed=$((failed + 1)); fi
 fi
 if [ $# = 0 ] || [[ " $* " = *" zones "* ]]; then
   echo zones
