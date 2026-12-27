@@ -220,5 +220,32 @@ static void test_icons() {
     WORD i = 0; HICON a = ExtractAssociatedIconW(NULL, wcscpy(self, at(L"text.txt").c_str()), &i); CHECK(a && a != (HICON)1);
 }
 
-static const Test tests[] = { { "folders", test_folders }, { "items", test_items }, { "operations", test_operations }, { "lists", test_lists }, { "icons", test_icons }, { "small", test_small } };
+// A shortcut's properties and other data, in its file and in a stream.
+static void test_links() {
+    CreateDirectoryW(ROOT, NULL); std::wstring file = at(L"app.lnk"); const wchar_t *program = L"C:\\Windows\\System32\\cmd.exe";
+    P<IShellLinkW> l; OK(make(CLSID_ShellLink, l)); if (!l) return; OK(l->SetPath(program)); OK(l->SetArguments(L"/c exit")); OK(l->SetIconLocation(L"C:\\a.dll", -3));
+    P<IPropertyStore> s; OK(l->QueryInterface(IID_IPropertyStore, s.any())); if (!s) return;
+    PROPVARIANT v; PropVariantInit(&v); v.vt = VT_LPWSTR; v.pwszVal = (LPWSTR)L"Mast.Test.Program"; OK(s->SetValue(PKEY_AppUserModel_ID, v)); v.pwszVal = (LPWSTR)L"A title"; OK(s->SetValue(PKEY_Title, v));
+    PROPVARIANT b; PropVariantInit(&b); b.vt = VT_BOOL; b.boolVal = VARIANT_TRUE; OK(s->SetValue(PKEY_AppUserModel_PreventPinning, b)); OK(s->Commit()); DWORD n = 0; OK(s->GetCount(&n)); IS(n, 3);
+    P<IUnknown> x, y; OK(s->QueryInterface(IID_IUnknown, x.any())); OK(l->QueryInterface(IID_IUnknown, y.any())); CHECK(x.p == y.p);
+    // Extra data: a block of the program's own, and the flag for "as administrator".
+    P<IShellLinkDataList> d; OK(l->QueryInterface(IID_IShellLinkDataList, d.any())); DWORD own[3] = { 12, 0xA0001234, 77 }, flags = 0; OK(d->AddDataBlock(own)); OK(d->GetFlags(&flags)); CHECK(flags & 0x20); OK(d->SetFlags(flags | 0x2000));
+    P<IPersistFile> f; OK(l->QueryInterface(IID_IPersistFile, f.any())); IS(f->IsDirty(), S_OK); OK(f->Save(file.c_str(), TRUE)); IS(f->IsDirty(), S_FALSE);
+    // The bytes are those of the format: the block's signature, then the size of the first kind and "1SPS", and at the end nothing more.
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); std::vector<BYTE> bytes(GetFileSize(h, NULL)); ReadFile(h, bytes.data(), bytes.size(), &n, NULL); CloseHandle(h);
+    DWORD mark = 0xA0000009; size_t found = 0; for (size_t i = 4; i + 16 < bytes.size(); i++) if (!memcmp(&bytes[i], &mark, 4)) found = i;
+    CHECK(found); if (found) { DWORD size, first; memcpy(&size, &bytes[found - 4], 4); memcpy(&first, &bytes[found + 4], 4); CHECK(!memcmp(&bytes[found + 8], "1SPS", 4)); CHECK(first >= 28 && first < size); IS(found - 4 + size + 4, bytes.size()); }
+    // Another object reads them.
+    P<IShellLinkW> m; OK(make(CLSID_ShellLink, m)); P<IPersistFile> g; OK(m->QueryInterface(IID_IPersistFile, g.any())); OK(g->Load(file.c_str(), STGM_READ));
+    P<IPropertyStore> r; OK(m->QueryInterface(IID_IPropertyStore, r.any())); OK(r->GetCount(&n)); IS(n, 3); PROPVARIANT w; OK(r->GetValue(PKEY_AppUserModel_ID, &w)); IS(w.vt, VT_LPWSTR); if (w.vt == VT_LPWSTR) NAMED(w.pwszVal, L"Mast.Test.Program"); PropVariantClear(&w);
+    OK(r->GetValue(PKEY_AppUserModel_PreventPinning, &w)); IS(w.vt, VT_BOOL); IS(w.boolVal, VARIANT_TRUE); wchar_t t[MAX_PATH]; int i = 0; OK(m->GetIconLocation(t, MAX_PATH, &i)); IS(i, -3); OK(m->GetPath(t, MAX_PATH, NULL, 0)); NAMED(t, program);
+    P<IShellLinkDataList> e; OK(m->QueryInterface(IID_IShellLinkDataList, e.any())); OK(e->GetFlags(&flags)); CHECK(flags & 0x2000); DWORD *copy = NULL; OK(e->CopyDataBlock(0xA0001234, (void **)&copy)); CHECK(copy && copy[0] == 12 && copy[2] == 77); LocalFree(copy);
+    OK(e->RemoveDataBlock(0xA0001234)); CHECK(FAILED(e->CopyDataBlock(0xA0001234, (void **)&copy)) && !copy);
+    // In a stream it is one thing among others.
+    P<IStream> st; OK(CreateStreamOnHGlobal(NULL, TRUE, st.to())); P<IPersistStream> ps; OK(l->QueryInterface(IID_IPersistStream, ps.any())); OK(st->Write("before", 6, NULL)); OK(ps->Save(st, TRUE)); OK(st->Write("after", 5, NULL)); LARGE_INTEGER six; six.QuadPart = 6; OK(st->Seek(six, STREAM_SEEK_SET, NULL));
+    P<IShellLinkW> k; OK(make(CLSID_ShellLink, k)); P<IPersistStream> pk; OK(k->QueryInterface(IID_IPersistStream, pk.any())); OK(pk->Load(st)); char rest[6] = {}; OK(st->Read(rest, 5, NULL)); CHECK(!strcmp(rest, "after")); OK(k->GetArguments(t, MAX_PATH)); NAMED(t, L"/c exit");
+    ULARGE_INTEGER most; OK(pk->GetSizeMax(&most)); IS(most.QuadPart, bytes.size());
+}
+
+static const Test tests[] = { { "folders", test_folders }, { "items", test_items }, { "operations", test_operations }, { "lists", test_lists }, { "icons", test_icons }, { "links", test_links }, { "small", test_small } };
 int main(int n, char **v) { CoInitialize(NULL); int r = run_all(tests, sizeof tests / sizeof *tests, n, v); CoUninitialize(); return r; }

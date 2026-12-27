@@ -245,6 +245,30 @@ MastLinkFile_Load i32(ptr,u64,u64) implemented -
 MastLinkFile_Save i32(ptr,u64,u64) implemented -
 MastLinkFile_SaveCompleted i32(ptr,u64) implemented -
 MastLinkFile_GetCurFile i32(ptr,u64) implemented -
+MastLinkStore_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkStore_AddRef u32(ptr) implemented -
+MastLinkStore_Release u32(ptr) implemented -
+MastLinkStore_GetCount i32(ptr,ptr) implemented -
+MastLinkStore_GetAt i32(ptr,u32,ptr) implemented -
+MastLinkStore_GetValue i32(ptr,ptr,ptr) implemented -
+MastLinkStore_SetValue i32(ptr,ptr,ptr) implemented -
+MastLinkStore_Commit i32(ptr) implemented -
+MastLinkStream_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkStream_AddRef u32(ptr) implemented -
+MastLinkStream_Release u32(ptr) implemented -
+MastLinkStream_GetClassID i32(ptr,ptr) implemented -
+MastLinkStream_IsDirty i32(ptr) implemented -
+MastLinkStream_Load i32(ptr,ptr) implemented -
+MastLinkStream_Save i32(ptr,ptr,bool) implemented -
+MastLinkStream_GetSizeMax i32(ptr,ptr) implemented -
+MastLinkData_QueryInterface i32(ptr,ptr,ptr) implemented -
+MastLinkData_AddRef u32(ptr) implemented -
+MastLinkData_Release u32(ptr) implemented -
+MastLinkData_AddDataBlock i32(ptr,ptr) implemented -
+MastLinkData_CopyDataBlock i32(ptr,u32,ptr) implemented -
+MastLinkData_RemoveDataBlock i32(ptr,u32) implemented -
+MastLinkData_GetFlags i32(ptr,ptr) implemented -
+MastLinkData_SetFlags i32(ptr,u32) implemented -
 module com shobjidl_core
 # IShellItem2 and IShellItemImageFactory.
 MastShellItem_GetPropertyStore i32(ptr,u32,ptr,ptr) partial -
@@ -264,7 +288,7 @@ MastItemImage_QueryInterface i32(ptr,ptr,ptr) implemented -
 MastItemImage_AddRef u32(ptr) implemented -
 MastItemImage_Release u32(ptr) implemented -
 MastItemImage_GetImage i32(ptr,u64,u32,ptr) partial -
-data MastComTables 6408
+data MastComTables 7040
 module shellobjects
 # The methods of the objects there; those of IUnknown are the same for all.
 same ole32.dll MastObject_QueryInterface MastObject_AddRef MastObject_Release

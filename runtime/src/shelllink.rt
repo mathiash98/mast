@@ -9,12 +9,16 @@
 //! what that format allows for the target: LinkInfo's local path and suffix, an ID list of Mast's own kind, or the
 //! relative path from the link's folder. The shortcuts that installers make become the Mac's launchers, see
 //! `bundles`.
+//!
+//! What a link says beyond that is kept: its properties, of which System.AppUserModel.ID is the one that programs set, as an IPropertyStore,
+//! and the other blocks of extra data as they are. Their identifiers and the order of the methods are from Microsoft's metadata.
 
 use crate::effects::*;
 use crate::state::*;
 use crate::own::*;
+use crate::narrow_tables::{CALL_STREAM_SEEK, CALL_STREAM_STAT};
 use crate::text;
-use crate::com::{IUNKNOWN, LINK_A, LINK_PERSIST, LINK_W, PART, add_ref, drop_kept, fill_table, guest_free, is_iid,
+use crate::com::{IUNKNOWN, LINK_A, LINK_PERSIST, LINK_W, PART, LINK_DATA, LINK_STORE, LINK_STREAM, add_ref, drop_kept, fill_table, guest_free, is_iid,
     new_object, release_count, set_text_field, text_field};
 
 const S_OK: u64 = 0;
@@ -32,6 +36,20 @@ const ISHELLLINKW: (u64, u64) = (0x00000000000214F9, 0x46000000000000C0);
 const ISHELLLINKA: (u64, u64) = (0x00000000000214EE, 0x46000000000000C0);
 const IPERSISTFILE: (u64, u64) = (0x000000000000010B, 0x46000000000000C0);
 const IPERSIST: (u64, u64) = (0x000000000000010C, 0x46000000000000C0);
+const IPERSISTSTREAM: (u64, u64) = (0x0000000000000109, 0x46000000000000C0);
+const IDATALIST: (u64, u64) = (0x11D0B1C345E2B4AE, 0xE11203C9A0002FB9);
+const STORE_METHODS: [&[u8]; 8] = [
+    b"MastLinkStore_QueryInterface", b"MastLinkStore_AddRef", b"MastLinkStore_Release", b"MastLinkStore_GetCount", b"MastLinkStore_GetAt",
+    b"MastLinkStore_GetValue", b"MastLinkStore_SetValue", b"MastLinkStore_Commit",
+];
+const STREAM_METHODS: [&[u8]; 8] = [
+    b"MastLinkStream_QueryInterface", b"MastLinkStream_AddRef", b"MastLinkStream_Release", b"MastLinkStream_GetClassID", b"MastLinkStream_IsDirty",
+    b"MastLinkStream_Load", b"MastLinkStream_Save", b"MastLinkStream_GetSizeMax",
+];
+const DATA_METHODS: [&[u8]; 8] = [
+    b"MastLinkData_QueryInterface", b"MastLinkData_AddRef", b"MastLinkData_Release", b"MastLinkData_AddDataBlock", b"MastLinkData_CopyDataBlock",
+    b"MastLinkData_RemoveDataBlock", b"MastLinkData_GetFlags", b"MastLinkData_SetFlags",
+];
 
 const LINK_METHODS_W: [&[u8]; 21] = [
     b"MastLinkW_QueryInterface", b"MastLinkW_AddRef", b"MastLinkW_Release", b"MastLinkW_GetPath", b"MastLinkW_GetIDList",
@@ -57,11 +75,15 @@ pub fn prepare<S: Sys>(s: &S, m: u64, block: u64) {
     fill_table(s, m, block + PART * LINK_W, &LINK_METHODS_W);
     fill_table(s, m, block + PART * LINK_A, &LINK_METHODS_A);
     fill_table(s, m, block + PART * LINK_PERSIST, &PERSIST_METHODS);
+    fill_table(s, m, block + PART * LINK_STORE, &STORE_METHODS);
+    fill_table(s, m, block + PART * LINK_STREAM, &STREAM_METHODS);
+    fill_table(s, m, block + PART * LINK_DATA, &DATA_METHODS);
 }
 
 // The object: IShellLinkW's vtable 0, references 8, IPersistFile's vtable 16, IShellLinkA's 24; then kept texts
 // with their units: the target 32, arguments 48, working folder 64, description 80, icon's file 96; the icon's
-// index 112, the show command 120, the hot key 128, the file it was loaded from or saved to 136, dirty 152.
+// index 112, the show command 120, the hot key 128, the file it was loaded from or saved to 136, dirty 152; then the property
+// store or 0, the other blocks of extra data, kept, with their size, the flags beyond what says which parts there are, and three more vtables.
 const PERSIST_AT: u64 = 16;
 const A_AT: u64 = 24;
 const F_PATH: u64 = 32;
@@ -74,7 +96,14 @@ const F_SHOW: u64 = 120;
 const F_HOTKEY: u64 = 128;
 const F_FILE: u64 = 136;
 const F_DIRTY: u64 = 152;
-const SIZE: u64 = 160;
+const F_STORE: u64 = 160;
+const F_EXTRA: u64 = 168;
+const F_EXTRA_SIZE: u64 = 176;
+const F_FLAGS: u64 = 184;
+const STORE_AT: u64 = 192;
+const STREAM_AT: u64 = 200;
+const DATA_AT: u64 = 208;
+const SIZE: u64 = 216;
 
 pub fn create<S: Sys>(s: &S, iid: u64, to: u64) -> Answer {
     let o = new_object(s, LINK_W, SIZE);
@@ -82,6 +111,9 @@ pub fn create<S: Sys>(s: &S, iid: u64, to: u64) -> Answer {
     let t = crate::com::tables(s);
     s.w64(o + PERSIST_AT, t + PART * LINK_PERSIST)?;
     s.w64(o + A_AT, t + PART * LINK_A)?;
+    s.w64(o + STORE_AT, t + PART * LINK_STORE)?;
+    s.w64(o + STREAM_AT, t + PART * LINK_STREAM)?;
+    s.w64(o + DATA_AT, t + PART * LINK_DATA)?;
     s.w64(o + F_SHOW, 1)?;
     let r = query(s, o, iid, to)?;
     let _ = release(s, o)?;
@@ -93,6 +125,9 @@ fn query<S: Sys>(s: &S, o: u64, iid: u64, to: u64) -> Answer {
     let at = if is_iid(s, iid, IUNKNOWN)? || is_iid(s, iid, ISHELLLINKW)? { o }
         else if is_iid(s, iid, ISHELLLINKA)? { o + A_AT }
         else if is_iid(s, iid, IPERSISTFILE)? || is_iid(s, iid, IPERSIST)? { o + PERSIST_AT }
+        else if is_iid(s, iid, crate::propsys::IPROPERTYSTORE)? { o + STORE_AT }
+        else if is_iid(s, iid, IPERSISTSTREAM)? { o + STREAM_AT }
+        else if is_iid(s, iid, IDATALIST)? { o + DATA_AT }
         else { 0 };
     s.w64(to, at)?;
     if at == 0 { return Ok(E_NOINTERFACE); }
@@ -105,6 +140,8 @@ fn release<S: Sys>(s: &S, o: u64) -> Answer {
         let mut f = F_PATH;
         while f <= F_ICON { drop_kept(s.r64(o + f)?); f += 16; }
         drop_kept(s.r64(o + F_FILE)?);
+        drop_kept(s.r64(o + F_EXTRA)?);
+        crate::comobj::release(s, s.r64(o + F_STORE)?)?;
         guest_free(s, o);
     }
     Ok(n)
@@ -157,6 +194,8 @@ fn set_path<S: Sys>(s: &S, o: u64, at: u64, narrow: bool) -> Answer {
     let mut w = given(s, at, narrow)?;
     if w.count >= 2 && w.get(0) == 34 && w.get(w.count - 1) == 34 { w = w.from(1).first(w.count - 2); }
     let full = if w.count == 0 { w } else { crate::path::full(s, w) };
+    // What an installer or Windows wrote of the place before is no longer so.
+    if full.count != text_field(s, o, F_PATH)?.count || !text::same(full, text_field(s, o, F_PATH)?) { forget_place(s, o)?; }
     set_text_field(s, o, F_PATH, full)?;
     s.w64(o + F_DIRTY, 1)?;
     Ok(S_OK)
@@ -169,6 +208,8 @@ fn get_icon<S: Sys>(s: &S, o: u64, to: u64, room: u64, index: u64, narrow: bool)
 }
 fn set_icon<S: Sys>(s: &S, o: u64, at: u64, index: u64, narrow: bool) -> Answer {
     set_field(s, o, F_ICON, at, narrow)?;
+    remove_block(s, o, ICON_ENVIRONMENT)?;
+    s.w64(o + F_FLAGS, s.r64(o + F_FLAGS)? & !0x4000)?;
     s.w64(o + F_ICON_INDEX, index & 0xFFFFFFFF)?;
     Ok(S_OK)
 }
@@ -275,6 +316,154 @@ pub fn MastLinkFile_GetCurFile<S: Sys>(s: &S, p: u64, to: u64) -> Answer {
     Ok(if file.count == 0 { S_FALSE } else { S_OK })
 }
 
+// The properties, whose store is made when somebody asks.
+fn store_of<S: Sys>(s: &S, o: u64) -> Answer {
+    let p = s.r64(o + F_STORE)?;
+    if p != 0 { return Ok(p); }
+    let p = crate::propsys::in_memory(s);
+    s.w64(o + F_STORE, p)?;
+    Ok(p)
+}
+pub fn MastLinkStore_QueryInterface<S: Sys>(s: &S, p: u64, iid: u64, to: u64) -> Answer { query(s, p - STORE_AT, iid, to) }
+pub fn MastLinkStore_AddRef<S: Sys>(s: &S, p: u64) -> Answer { add_ref(s, p - STORE_AT) }
+pub fn MastLinkStore_Release<S: Sys>(s: &S, p: u64) -> Answer { release(s, p - STORE_AT) }
+pub fn MastLinkStore_GetCount<S: Sys>(s: &S, p: u64, to: u64) -> Answer { let k = store_of(s, p - STORE_AT)?; if k == 0 { return Ok(E_OUTOFMEMORY); } crate::propsys::MastStore_GetCount(s, k, to) }
+pub fn MastLinkStore_GetAt<S: Sys>(s: &S, p: u64, i: u64, to: u64) -> Answer { let k = store_of(s, p - STORE_AT)?; if k == 0 { return Ok(E_OUTOFMEMORY); } crate::propsys::MastStore_GetAt(s, k, i, to) }
+pub fn MastLinkStore_GetValue<S: Sys>(s: &S, p: u64, key: u64, to: u64) -> Answer { let k = store_of(s, p - STORE_AT)?; if k == 0 { return Ok(E_OUTOFMEMORY); } crate::propsys::MastStore_GetValue(s, k, key, to) }
+pub fn MastLinkStore_SetValue<S: Sys>(s: &S, p: u64, key: u64, v: u64) -> Answer {
+    let k = store_of(s, p - STORE_AT)?;
+    if k == 0 { return Ok(E_OUTOFMEMORY); }
+    s.w64(p - STORE_AT + F_DIRTY, 1)?;
+    crate::propsys::MastStore_SetValue(s, k, key, v)
+}
+/// They are written when the link is saved.
+pub fn MastLinkStore_Commit<S: Sys>(_s: &S, _p: u64) -> Answer { Ok(S_OK) }
+
+// IPersistStream: a link among other things, which begins where the stream is.
+pub fn MastLinkStream_QueryInterface<S: Sys>(s: &S, p: u64, iid: u64, to: u64) -> Answer { query(s, p - STREAM_AT, iid, to) }
+pub fn MastLinkStream_AddRef<S: Sys>(s: &S, p: u64) -> Answer { add_ref(s, p - STREAM_AT) }
+pub fn MastLinkStream_Release<S: Sys>(s: &S, p: u64) -> Answer { release(s, p - STREAM_AT) }
+pub fn MastLinkStream_GetClassID<S: Sys>(s: &S, p: u64, to: u64) -> Answer { MastLinkFile_GetClassID(s, p, to) }
+pub fn MastLinkStream_IsDirty<S: Sys>(s: &S, p: u64) -> Answer { Ok(if s.r64(p - STREAM_AT + F_DIRTY)? != 0 { S_OK } else { S_FALSE }) }
+pub fn MastLinkStream_Load<S: Sys>(s: &S, p: u64, stream: u64) -> Answer {
+    if stream == 0 { return Ok(E_POINTER); }
+    let o = p - STREAM_AT;
+    let (r, mark) = crate::comobj::structure(s, 80);
+    let mut e = crate::comobj::invoke_as(s, stream, 12, &[r, 1], CALL_STREAM_STAT)?;
+    let size = s.r64(r + 16)?;
+    crate::comobj::structure_back(s, mark);
+    // STREAM_SEEK_CUR. The place goes into memory that a 32-bit program's stream can reach.
+    let place = crate::comobj::room(s, 8);
+    if place == 0 { return Ok(E_OUTOFMEMORY); }
+    s.w64(place, 0)?;
+    if !crate::comobj::failed(e) { e = crate::comobj::invoke_as(s, stream, 5, &[0, 1, place], CALL_STREAM_SEEK)?; }
+    let now = s.r64(place)?;
+    crate::comobj::free(s, place);
+    if crate::comobj::failed(e) { return Ok(e); }
+    if size <= now || size - now > 0x1000000 { return Ok(E_FAIL); }
+    let at = match crate::marshal::read_stream(s, stream, size - now)? { Ok(v) => v, Err(e) => return Ok(e) };
+    let Some(link) = decode(s, at, size - now, Wide { at: 0, count: 0 }) else { return Ok(E_FAIL); };
+    crate::comobj::invoke_as(s, stream, 5, &[now + link.size, 0, 0], CALL_STREAM_SEEK)?;
+    take(s, o, &link)?;
+    s.w64(o + F_DIRTY, 0)?;
+    Ok(S_OK)
+}
+pub fn MastLinkStream_Save<S: Sys>(s: &S, p: u64, stream: u64, clean: u64) -> Answer {
+    if stream == 0 { return Ok(E_POINTER); }
+    let o = p - STREAM_AT;
+    let (at, size) = bytes_of(s, o)?;
+    let e = crate::marshal::write_stream(s, stream, at, size)?;
+    if !crate::comobj::failed(e) && clean & 0xFFFFFFFF != 0 { s.w64(o + F_DIRTY, 0)?; }
+    Ok(e)
+}
+pub fn MastLinkStream_GetSizeMax<S: Sys>(s: &S, p: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let (_, size) = bytes_of(s, p - STREAM_AT)?;
+    s.w64(to, size)?;
+    Ok(S_OK)
+}
+
+// IShellLinkDataList: the blocks of extra data, each with its size and signature first, and the flags of the header.
+const PROPERTIES: u64 = 0xA0000009;
+const ENVIRONMENT: u64 = 0xA0000001;
+const ICON_ENVIRONMENT: u64 = 0xA0000007;
+/// The flags that say which parts of the file there are, and which `encode` finds by itself.
+const PARTS: u64 = 0xFF;
+/// A block by its signature: how far into the list, and its size, or None.
+fn block<S: Sys>(s: &S, o: u64, signature: u64) -> Result<Option<(u64, u64)>, Fault> {
+    let (at, size) = (s.r64(o + F_EXTRA)?, s.r64(o + F_EXTRA_SIZE)?);
+    let mut p = 0u64;
+    while p < size { let n = peek32(at + p); if peek32(at + p + 4) == signature { return Ok(Some((p, n))); } p += n; }
+    Ok(None)
+}
+fn remove_block<S: Sys>(s: &S, o: u64, signature: u64) -> Result<bool, Fault> {
+    let Some((p, n)) = block(s, o, signature)? else { return Ok(false); };
+    let (at, size) = (s.r64(o + F_EXTRA)?, s.r64(o + F_EXTRA_SIZE)?);
+    copy(at + p, at + p + n, size - p - n);
+    s.w64(o + F_EXTRA_SIZE, size - n)?;
+    Ok(true)
+}
+/// The blocks that say where the target is in another way than its path, EXP_SZ and DARWIN among them, with their flags.
+fn forget_place<S: Sys>(s: &S, o: u64) -> Result<(), Fault> {
+    for signature in [ENVIRONMENT, 0xA0000003, 0xA0000005, 0xA0000006, 0xA000000B, 0xA000000C].iter() { remove_block(s, o, *signature)?; }
+    s.w64(o + F_FLAGS, s.r64(o + F_FLAGS)? & !0x1200)
+}
+pub fn MastLinkData_QueryInterface<S: Sys>(s: &S, p: u64, iid: u64, to: u64) -> Answer { query(s, p - DATA_AT, iid, to) }
+pub fn MastLinkData_AddRef<S: Sys>(s: &S, p: u64) -> Answer { add_ref(s, p - DATA_AT) }
+pub fn MastLinkData_Release<S: Sys>(s: &S, p: u64) -> Answer { release(s, p - DATA_AT) }
+pub fn MastLinkData_AddDataBlock<S: Sys>(s: &S, p: u64, from: u64) -> Answer {
+    if from == 0 { return Ok(E_INVALIDARG); }
+    let o = p - DATA_AT;
+    let n = s.r32(from)?;
+    if n < 8 || n > 0x10000 { return Ok(E_INVALIDARG); }
+    let from = s.span(from, n, READ)?;
+    if peek32(from + 4) == PROPERTIES { return Ok(E_INVALIDARG); }
+    remove_block(s, o, peek32(from + 4))?;
+    add_block(s, o, from, n)?;
+    s.w64(o + F_DIRTY, 1)?;
+    Ok(S_OK)
+}
+fn add_block<S: Sys>(s: &S, o: u64, from: u64, n: u64) -> Result<(), Fault> {
+    let (at, size) = (s.r64(o + F_EXTRA)?, s.r64(o + F_EXTRA_SIZE)?);
+    let more = keep(size + n);
+    copy(more, at, size);
+    copy(more + size, from, n);
+    drop_kept(at);
+    s.w64(o + F_EXTRA, more)?;
+    s.w64(o + F_EXTRA_SIZE, size + n)
+}
+pub fn MastLinkData_CopyDataBlock<S: Sys>(s: &S, p: u64, signature: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    s.w64(to, 0)?;
+    let o = p - DATA_AT;
+    let Some((from, n)) = block(s, o, signature & 0xFFFFFFFF)? else { return Ok(E_FAIL); };
+    let at = crate::k_base::LocalAlloc(s, 0, n)?;
+    if at == 0 { return Ok(E_OUTOFMEMORY); }
+    s.give(at, s.r64(o + F_EXTRA)? + from, n)?;
+    s.w64(to, at)?;
+    Ok(S_OK)
+}
+pub fn MastLinkData_RemoveDataBlock<S: Sys>(s: &S, p: u64, signature: u64) -> Answer {
+    if !remove_block(s, p - DATA_AT, signature & 0xFFFFFFFF)? { return Ok(E_FAIL); }
+    s.w64(p - DATA_AT + F_DIRTY, 1)?;
+    Ok(S_OK)
+}
+pub fn MastLinkData_GetFlags<S: Sys>(s: &S, p: u64, to: u64) -> Answer {
+    if to == 0 { return Ok(E_POINTER); }
+    let o = p - DATA_AT;
+    let mut flags = s.r64(o + F_FLAGS)? | IS_UNICODE;
+    for (field, flag) in [(F_PATH, HAS_LINK_INFO), (F_DESCRIPTION, HAS_NAME), (F_FOLDER, HAS_WORKING_DIR), (F_ARGUMENTS, HAS_ARGUMENTS), (F_ICON, HAS_ICON_LOCATION)].iter() {
+        if text_field(s, o, *field)?.count != 0 { flags |= *flag; }
+    }
+    s.w32(to, flags)?;
+    Ok(S_OK)
+}
+pub fn MastLinkData_SetFlags<S: Sys>(s: &S, p: u64, flags: u64) -> Answer {
+    s.w64(p - DATA_AT + F_FLAGS, flags & 0x0FFFF7FF & !PARTS)?;
+    s.w64(p - DATA_AT + F_DIRTY, 1)?;
+    Ok(S_OK)
+}
+
 // The file format.
 
 const HAS_ID_LIST: u64 = 0x1;
@@ -289,7 +478,14 @@ const HEADER_SIZE: u64 = 0x4C;
 
 /// A link's bytes, see [MS-SHLLINK] 2.1 to 2.4.
 pub fn encode<S: Sys>(s: &S, path: Wide, arguments: Wide, folder: Wide, description: Wide, icon: Wide, icon_index: u64, show: u64, hotkey: u64) -> (u64, u64) {
-    let mut flags = IS_UNICODE;
+    let b = without_end(s, 0, path, arguments, folder, description, icon, icon_index, show, hotkey);
+    ended(b)
+}
+/// With the terminal block.
+fn ended<S: Sys>(mut b: Buffer<S>) -> (u64, u64) { b.u32(0); (b.at, b.size) }
+/// Up to the extra data, with other flags too.
+fn without_end<'a, S: Sys>(s: &'a S, other: u64, path: Wide, arguments: Wide, folder: Wide, description: Wide, icon: Wide, icon_index: u64, show: u64, hotkey: u64) -> Buffer<'a, S> {
+    let mut flags = IS_UNICODE | other;
     if path.count != 0 { flags |= HAS_LINK_INFO; }
     if description.count != 0 { flags |= HAS_NAME; }
     if folder.count != 0 { flags |= HAS_WORKING_DIR; }
@@ -344,13 +540,26 @@ pub fn encode<S: Sys>(s: &S, path: Wide, arguments: Wide, folder: Wide, descript
     if folder.count != 0 { b.unit(folder.count); b.wide(folder); }
     if arguments.count != 0 { b.unit(arguments.count); b.wide(arguments); }
     if icon.count != 0 { b.unit(icon.count); b.wide(icon); }
-    b.u32(0);
-    (b.at, b.size)
+    b
+}
+/// An object's bytes, with all that it has.
+fn bytes_of<S: Sys>(s: &S, o: u64) -> Result<(u64, u64), Fault> {
+    let mut b = without_end(s, s.r64(o + F_FLAGS)?, text_field(s, o, F_PATH)?, text_field(s, o, F_ARGUMENTS)?, text_field(s, o, F_FOLDER)?,
+        text_field(s, o, F_DESCRIPTION)?, text_field(s, o, F_ICON)?, s.r64(o + F_ICON_INDEX)?, s.r64(o + F_SHOW)?, s.r64(o + F_HOTKEY)?);
+    b.bytes(s.r64(o + F_EXTRA)?, s.r64(o + F_EXTRA_SIZE)?);
+    if s.r64(o + F_STORE)? != 0 {
+        let p = crate::propsys::to_bytes(s, s.r64(o + F_STORE)?)?;
+        // More than the 4 bytes of a store without anything in it.
+        if p.size > 4 { b.u32(8 + p.size); b.u32(PROPERTIES); b.bytes(p.at, p.size); }
+    }
+    Ok(ended(b))
 }
 
 /// What a link's bytes say, or None if they aren't a link: the target, arguments, working folder, description,
 /// icon's file, the icon's index, the show command and the hot key. `folder_of_link` makes a relative path whole.
-pub struct Link { pub path: Wide, pub arguments: Wide, pub folder: Wide, pub description: Wide, pub icon: Wide, pub icon_index: u64, pub show: u64, pub hotkey: u64 }
+pub struct Link { pub path: Wide, pub arguments: Wide, pub folder: Wide, pub description: Wide, pub icon: Wide, pub icon_index: u64, pub show: u64, pub hotkey: u64,
+    /// The header's flags, where the blocks of extra data begin and end, and how much of the bytes the link takes.
+    pub flags: u64, pub extra: u64, pub extra_end: u64, pub size: u64 }
 
 fn units_at(at: u64, end: u64, unicode: bool) -> (Wide, u64) {
     if at + 2 > end { return (Wide { at: 0, count: 0 }, end); }
@@ -383,7 +592,7 @@ pub fn decode<S: Sys>(s: &S, at: u64, size: u64, folder_of_link: Wide) -> Option
     if size < HEADER_SIZE || peek32(at) != HEADER_SIZE || peek(at + 4) != CLSID_SHELL_LINK.0 || peek(at + 12) != CLSID_SHELL_LINK.1 { return None; }
     let flags = peek32(at + 0x14);
     let mut link = Link { path: nothing, arguments: nothing, folder: nothing, description: nothing, icon: nothing,
-        icon_index: peek32(at + 0x38), show: peek32(at + 0x3C), hotkey: peek16(at + 0x40) };
+        icon_index: peek32(at + 0x38), show: peek32(at + 0x3C), hotkey: peek16(at + 0x40), flags, extra: 0, extra_end: 0, size: 0 };
     let mut p = at + HEADER_SIZE;
     if flags & HAS_ID_LIST != 0 {
         if p + 2 > end { return None; }
@@ -420,7 +629,13 @@ pub fn decode<S: Sys>(s: &S, at: u64, size: u64, folder_of_link: Wide) -> Option
     }
     if flags & HAS_WORKING_DIR != 0 { let (w, next) = units_at(p, end, unicode); link.folder = w; p = next; }
     if flags & HAS_ARGUMENTS != 0 { let (w, next) = units_at(p, end, unicode); link.arguments = w; p = next; }
-    if flags & HAS_ICON_LOCATION != 0 { let (w, _) = units_at(p, end, unicode); link.icon = w; }
+    if flags & HAS_ICON_LOCATION != 0 { let (w, next) = units_at(p, end, unicode); link.icon = w; p = next; }
+    link.extra = p;
+    // Blocks up to one that is shorter than its own size.
+    while p + 8 <= end && peek32(p) >= 8 && peek32(p) <= end - p { p += peek32(p); }
+    link.extra_end = p;
+    if p + 4 <= end { p += 4; }
+    link.size = least(p, end) - at;
     Some(link)
 }
 
@@ -454,6 +669,11 @@ fn load<S: Sys>(s: &S, o: u64, file: Wide) -> Answer {
     let (at, size) = match read_whole(s, file)? { Some(r) => r, None => return Ok(from_win32(error_of(s))) };
     let folder = file.first(file.after_last(92));
     let Some(link) = decode(s, at, size, folder) else { return Ok(E_FAIL); };
+    take(s, o, &link)?;
+    Ok(S_OK)
+}
+/// Makes the object what a link's bytes say.
+fn take<S: Sys>(s: &S, o: u64, link: &Link) -> Result<(), Fault> {
     set_text_field(s, o, F_PATH, link.path)?;
     set_text_field(s, o, F_ARGUMENTS, link.arguments)?;
     set_text_field(s, o, F_FOLDER, link.folder)?;
@@ -462,11 +682,22 @@ fn load<S: Sys>(s: &S, o: u64, file: Wide) -> Answer {
     s.w64(o + F_ICON_INDEX, link.icon_index)?;
     s.w64(o + F_SHOW, link.show)?;
     s.w64(o + F_HOTKEY, link.hotkey)?;
-    Ok(S_OK)
+    s.w64(o + F_FLAGS, link.flags & !PARTS)?;
+    s.w64(o + F_EXTRA_SIZE, 0)?;
+    let old = s.r64(o + F_STORE)?;
+    s.w64(o + F_STORE, 0)?;
+    let mut p = link.extra;
+    // `decode` saw that they are within the bytes.
+    while p < link.extra_end {
+        let n = peek32(p);
+        if peek32(p + 4) == PROPERTIES { let k = store_of(s, o)?; if k != 0 { crate::propsys::take_bytes(s, k, p + 8, n - 8)?; } } else { add_block(s, o, p, n)?; }
+        p += n;
+    }
+    crate::comobj::release(s, old)?;
+    Ok(())
 }
 fn save<S: Sys>(s: &S, o: u64, file: Wide) -> Answer {
-    let (at, size) = encode(s, text_field(s, o, F_PATH)?, text_field(s, o, F_ARGUMENTS)?, text_field(s, o, F_FOLDER)?,
-        text_field(s, o, F_DESCRIPTION)?, text_field(s, o, F_ICON)?, s.r64(o + F_ICON_INDEX)?, s.r64(o + F_SHOW)?, s.r64(o + F_HOTKEY)?);
+    let (at, size) = bytes_of(s, o)?;
     let g = crate::com::guest_copy(s, file.at, 2 * file.count + 2);
     if g == 0 { return Ok(E_OUTOFMEMORY); }
     s.w16(g + 2 * file.count, 0)?;

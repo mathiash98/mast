@@ -676,6 +676,14 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastLinkA_SetRelativePath` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkA_SetShowCmd` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkA_SetWorkingDirectory` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_AddDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_CopyDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_GetFlags` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_RemoveDataBlock` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkData_SetFlags` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_GetClassID` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_GetCurFile` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
@@ -686,6 +694,22 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MastLinkFile_Save` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkFile_SaveCompleted` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkProc` | comctl32.dll | partial | `runtime/src/common.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-mastlinkproc) | – | Waits | Waits |
+| `MastLinkStore_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_Commit` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetAt` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetCount` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_GetValue` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStore_SetValue` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_GetClassID` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_GetSizeMax` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_IsDirty` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Load` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_QueryInterface` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Release` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
+| `MastLinkStream_Save` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_AddRef` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_GetArguments` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |
 | `MastLinkW_GetDescription` | shell32.dll | implemented | `runtime/src/shelllink.rt` | no page of its own | – | Waits | Waits |

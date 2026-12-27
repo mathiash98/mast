@@ -54,6 +54,10 @@ const MALLOC: u64 = 4;
 pub const LINK_W: u64 = 5;
 pub const LINK_A: u64 = 6;
 pub const LINK_PERSIST: u64 = 7;
+pub const LINK_STORE: u64 = 18;
+pub const LINK_STREAM: u64 = 19;
+/// After the object of SHGetMalloc, which has the place of a class.
+pub const LINK_DATA: u64 = 21;
 /// OLE drag and drop's data object and its formats' enumerator, see `dragdrop`, 8 and 9.
 pub const PART: u64 = 0x140;
 /// The dialogs' IFileDialogCustomize, 10.
