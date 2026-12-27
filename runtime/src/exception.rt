@@ -259,10 +259,11 @@ fn lookup<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> {
             if found.is_some() { return found; }
             // An image that the program put there as a view of its section has a table of its own, as a DLL has.
             let Some((base, size)) = crate::vm::image_view(s, address) else { return None; };
-            return match pe::function_entry(s, pe::Image { base, size }, address) { Some(e) => Some((e, base)), None => None };
+            let image = pe::Image { base, size };
+            return match pe::function_entry(s, image, image.directory(s, pe::UNWIND_TABLE), address) { Some(e) => Some((e, base)), None => None };
         }
     };
-    match pe::function_entry(s, module::image(m), address) { Some(e) => Some((e, peek(m + module::BASE))), None => None }
+    match pe::function_entry(s, module::image(m), (peek(m + module::FUNCTIONS), peek(m + module::FUNCTIONS + 8)), address) { Some(e) => Some((e, peek(m + module::BASE))), None => None }
 }
 pub fn function_entry<S: Sys>(s: &S, address: u64) -> Option<(u64, u64)> { lookup(s, address) }
 

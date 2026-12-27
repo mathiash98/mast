@@ -41,7 +41,11 @@ const FILE_VOLUME: u64 = 136;
 /// the same of its free, see `crt::given`. 0 in every other module.
 pub const MALLOC: u64 = 144;
 pub const FREE: u64 = 160;
-const RECORD: u64 = 176;
+/// Where the image has its table of functions for unwinding and the directory of its thread-local storage, each with its size, as the
+/// header said when it was mapped. Programs that don't want to be copied from memory wipe their header.
+pub const FUNCTIONS: u64 = 176;
+const STORAGE: u64 = 192;
+const RECORD: u64 = 208;
 const MOST: u64 = 1024;
 
 const STARTED: u64 = 1;
@@ -403,6 +407,11 @@ fn enter_file<S: Sys>(s: &S, at: Wide, file: u64) -> Result<u64, u64> {
     let other = s.p(MODULE_COUNT) != 0 && !h.library;
     poke(m + ENTRY, if h.entry == 0 || other { 0 } else { base + h.entry });
     if other { poke(m + STATE, NO_CODE); }
+    let (functions, storage) = (image(m).directory(s, pe::UNWIND_TABLE), image(m).directory(s, pe::TLS));
+    poke(m + FUNCTIONS, functions.0);
+    poke(m + FUNCTIONS + 8, functions.1);
+    poke(m + STORAGE, storage.0);
+    poke(m + STORAGE + 8, storage.1);
     let kept = keep_wide(at);
     poke(m + PATH, kept.at);
     poke(m + PATH + 8, kept.count);
@@ -841,11 +850,12 @@ pub fn own<S: Sys>(s: &S, m: u64, name: &[u8]) -> u64 {
     match by_name(s, m, b.at, b.size, 0) { Ok(at) => at, Err(_) => 0 }
 }
 
+fn storage<S: Sys>(s: &S, m: u64) -> Option<(u64, u64, u64, u64, u64)> { image(m).storage(s, (peek(m + STORAGE), peek(m + STORAGE + 8))) }
+
 /// Gives a module with thread-local storage its number and the thread its block.
 fn tls<S: Sys>(s: &S, m: u64) -> Result<(), u64> {
-    let i = image(m);
     if peek(m + TLS_NUMBER) != 0 || peek(m + STATE) & NO_CODE != 0 { return Ok(()); }
-    let Some((_, _, index, _, _)) = i.storage(s) else { return Ok(()); };
+    let Some((_, _, index, _, _)) = storage(s, m) else { return Ok(()); };
     let number = s.p(TLS_USED);
     s.set_p(TLS_USED, number + 1);
     poke(m + TLS_NUMBER, number + 1);
@@ -862,7 +872,7 @@ fn tls<S: Sys>(s: &S, m: u64) -> Result<(), u64> {
 fn tls_block<S: Sys>(s: &S, m: u64, t: u64, grow: bool) -> Result<(), u64> {
     let number = peek(m + TLS_NUMBER) - 1;
     let i = image(m);
-    let Some((from, until, _, _, zeros)) = i.storage(s) else { return Err(INVALID_IMAGE_FORMAT); };
+    let Some((from, until, _, _, zeros)) = storage(s, m) else { return Err(INVALID_IMAGE_FORMAT); };
     let word = if s.narrow() { 4u64 } else { 8 };
     if until < from || until - from > i.size || zeros > 0x7FFFFFFF { return Err(INVALID_IMAGE_FORMAT); }
     // The array grows by sixteen. Windows too leaves the old one to threads that still read it.
@@ -948,7 +958,7 @@ pub fn thread_calls<S: Sys>(s: &S, reason: u64) -> Result<(), Fault> {
 fn tls_calls<S: Sys>(s: &S, m: u64, reason: u64) -> Result<(), Fault> {
     if peek(m + TLS_NUMBER) == 0 || peek(m + STATE) & NO_CODE != 0 { return Ok(()); }
     let i = image(m);
-    let Some((_, _, _, callbacks, _)) = i.storage(s) else { return Ok(()); };
+    let Some((_, _, _, callbacks, _)) = storage(s, m) else { return Ok(()); };
     let mut list = callbacks;
     while list != 0 {
         let function = if s.narrow() { s.r32(list)? } else { s.r64(list)? };

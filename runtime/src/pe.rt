@@ -372,11 +372,11 @@ impl Image {
         let Ok(dos) = self.at(s, 0, 64) else { return 8; };
         match self.at(s, peek32(dos + 60), 26) { Ok(o) => if peek16(o + 24) == 0x10B { 4 } else { 8 }, Err(_) => 8 }
     }
-    /// The directory of thread-local storage: where the first copy is and ends, where the number goes, the callbacks, and
+    /// The directory of thread-local storage, which is at `place`: where the first copy is and ends, where the number goes, the callbacks, and
     /// how many zeros follow the copy.
-    pub fn storage<S: Sys>(self, s: &S) -> Option<(u64, u64, u64, u64, u64)> {
-        let (start, size) = self.directory(s, TLS);
-        let word = self.word(s);
+    pub fn storage<S: Sys>(self, s: &S, place: (u64, u64)) -> Option<(u64, u64, u64, u64, u64)> {
+        let (start, size) = place;
+        let word = if s.narrow() { 4u64 } else { 8 };
         if start == 0 || size < 4 * word + 8 { return None; }
         let Ok(d) = self.at(s, start, 4 * word + 8) else { return None; };
         let get = |i: u64| -> u64 { if word == 4 { peek32(d + 4 * i) } else { peek(d + 8 * i) } };
@@ -576,9 +576,9 @@ fn entry<S: Sys>(s: &S, image: Image, start: u64, table: u64, key: (u64, Wide), 
     Err(missing)
 }
 
-/// The function table entry for an address in an image, if it has one: its place in memory.
-pub fn function_entry<S: Sys>(s: &S, image: Image, address: u64) -> Option<u64> {
-    let (start, size) = image.directory(s, UNWIND_TABLE);
+/// The entry for an address in an image's table of functions, which is at `place`, if it has one: where it is in memory.
+pub fn function_entry<S: Sys>(s: &S, image: Image, place: (u64, u64), address: u64) -> Option<u64> {
+    let (start, size) = place;
     if start == 0 { return None; }
     let Ok(table) = image.at(s, start, size) else { return None; };
     let offset = address - image.base;
