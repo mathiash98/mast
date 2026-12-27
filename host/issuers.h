@@ -68,6 +68,8 @@ static int ready(int fd, short what, int64_t until) {
 // The body that an address gives, at most 32 MB within 10 seconds, or NULL. No other address is followed.
 static uint8_t *fetch(const char *address, size_t *size) {
     char host[256], ask[2048];
+    // The address is a stranger's, and a line's end in it would begin a request of the stranger's own.
+    for (const char *c = address; *c; c++) if (*c <= ' ' || *c > '~') return NULL;
     const char *path = strchr(address + 7, '/'), *port = "80";
     size_t n = path ? (size_t)(path - address - 7) : strlen(address + 7);
     if (!n || n >= sizeof host) return NULL;
