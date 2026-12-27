@@ -35,25 +35,52 @@ static DWORD base;
 static BYTE *image;
 static IMAGE_EXPORT_DIRECTORY *table;
 static DWORD address(const char *name) { return (DWORD)((BYTE *)GetProcAddress((HMODULE)image, name) - image); }
+// Places in the table of names, and how many names of the same kind (Nt or Zw) stand before them.
 static int rank(const char *name, int *all) {
     DWORD *names = (DWORD *)(image + table->AddressOfNames), *functions = (DWORD *)(image + table->AddressOfFunctions), at = address(name);
     WORD *numbers = (WORD *)(image + table->AddressOfNameOrdinals);
     int n = 0, below = 0;
     for (DWORD i = 0; i < table->NumberOfNames; i++) {
         const char *s = (const char *)(image + names[i]);
-        if (s[0] != 'Z' || s[1] != 'w') continue;
+        if (s[0] != name[0] || s[1] != name[1]) continue;
         n++;
         if (functions[numbers[i]] < at) below++;
     }
     *all = n;
     return below;
 }
+// Every service has both names, at the same place: programs learn the number from the rank of either.
+static int aliases(int *nt, int *zw) {
+    DWORD *names = (DWORD *)(image + table->AddressOfNames), *functions = (DWORD *)(image + table->AddressOfFunctions);
+    WORD *numbers = (WORD *)(image + table->AddressOfNameOrdinals);
+    int pairs = 0;
+    *nt = *zw = 0;
+    for (DWORD i = 0; i < table->NumberOfNames; i++) {
+        const char *s = (const char *)(image + names[i]);
+        if (s[0] == 'N' && s[1] == 't') (*nt)++;
+        if (s[0] == 'Z' && s[1] == 'w') (*zw)++;
+    }
+    for (DWORD i = 0; i < table->NumberOfNames; i++) {
+        const char *s = (const char *)(image + names[i]);
+        if (s[0] != 'Z' || s[1] != 'w') continue;
+        char other[64];
+        int n = 0;
+        while (s[n] && n < (int)sizeof other - 1) { other[n] = s[n]; n++; }
+        other[n] = '\0';
+        other[0] = 'N'; other[1] = 't';
+        if (address(other) == functions[numbers[i]]) pairs++;
+    }
+    return pairs;
+}
 void start(void) {
     int all = 0;
     image = (BYTE *)GetModuleHandleA("ntdll.dll");
     table = (IMAGE_EXPORT_DIRECTORY *)(image + ((IMAGE_NT_HEADERS *)(image + ((IMAGE_DOS_HEADER *)image)->e_lfanew))->OptionalHeader.DataDirectory[0].VirtualAddress);
+    int nt = 0, zw = 0, pairs = aliases(&nt, &zw);
     int close = rank("ZwClose", &all), query = rank("ZwQueryInformationProcess", &all), memory = rank("ZwAllocateVirtualMemory", &all);
+    int ntclose = rank("NtClose", &all), ntmemory = rank("NtAllocateVirtualMemory", &all);
     say("%d services; close %x, query %x, allocate %x\n", all, close, query, memory);
+    say("names: %d Nt, %d Zw, %d pairs; close Nt %x, allocate Nt %x\n", nt, zw, pairs, ntclose, ntmemory);
     place = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
     for (unsigned i = 0; i < sizeof code; i++) place[i] = code[i];
 #ifdef _WIN64

@@ -339,13 +339,15 @@ def image(library, code, place=None, tables32=None, arm=False, libraries=None):
     rows = list(library.exports.values())
     if library.name == 'ntdll.dll':
         # Windows' stubs of services stand in the order of their numbers, and programs learn the numbers from the places
-        # of the Zw names. So all are here. One that Mast lacks has only that name, and says that it isn't implemented.
+        # of the Nt and Zw names. So all are here under both names, at the same place. One that Mast lacks says that it
+        # isn't implemented.
         first, extra, code = [], {}, dict(code)
         for number, name in enumerate(SERVICES):
             row = library.exports.get(name)
             if row is None:
-                row = extra['Zw' + name[2:]] = Function(name, 'service', 'void', [])
+                row = Function(name, 'service', 'void', [])
                 row.guest, row.service = True, number
+                extra[name] = extra['Zw' + name[2:]] = row
                 code[name] = stub_arm(number) if arm else stub(row) if place is None else bytes.fromhex('b8 02 00 00 c0 c3')
             first.append(row)
         rows = first + rows
