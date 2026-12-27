@@ -330,7 +330,7 @@ _mast_intel_left:
 .globl _mast_intel_end
 _mast_intel_end:
     mov r12d, eax
-    // A function of a bridge's, of a 64-bit program: a game makes a million such calls a second from a dozen threads, so they go without
+    // A function of a bridge's: a game makes a million such calls a second from a dozen threads, so they go without
     // the runtime's lock, as from Lfree in host/dispatch.s. Whoever stops a thread asks first, with SAFEPOINT, and looks at IN_GUEST after
     // that; this says first that it is in guest code again, and looks at SAFEPOINT after that, at `_mast_intel_enters`.
     cmp eax, STOP_SYSCALL
@@ -339,8 +339,6 @@ _mast_intel_end:
     mov ecx, r14d
     shr ecx, 30
     cmp ecx, 1
-    jne Llocked
-    cmp qword ptr [rbx + CPU_NARROW], 0
     jne Llocked
     mov rax, [rbx + THREAD_PROCESS]
     cmp qword ptr [rax + PROCESS_TRACE], 0
