@@ -46,7 +46,9 @@ static void wiped(void) {
     CHECK(RtlLookupFunctionEntry((ULONG64)(ULONG_PTR)wiped, &of, NULL) && of == (ULONG64)(ULONG_PTR)base);
 #endif
 }
-static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "wiped", wiped } };
+// The process ends with one that needs another, which goes last.
+static void ending(void) { CHECK(LoadLibraryA("user.dll")); }
+static const struct { const char *name; void (*run)(void); } parts[] = { { "forwarded", forwarded }, { "failing", failing }, { "wiped", wiped }, { "ending", ending } };
 int main(int n, char **a) {
     setvbuf(stdout, NULL, _IONBF, 0);
     for (unsigned i = 0; i < sizeof parts / sizeof *parts; i++) if (n > 1 && !strcmp(a[1], parts[i].name)) parts[i].run();

@@ -45,7 +45,9 @@ pub const FREE: u64 = 160;
 /// header said when it was mapped. Programs that don't want to be copied from memory wipe their header.
 pub const FUNCTIONS: u64 = 176;
 const STORAGE: u64 = 192;
-const RECORD: u64 = 208;
+/// The how many-th module to start it was, for the end of the process, which tells them the other way round.
+const TURN: u64 = 208;
+const RECORD: u64 = 216;
 const MOST: u64 = 1024;
 
 const STARTED: u64 = 1;
@@ -986,6 +988,9 @@ fn start<S: Sys>(s: &S, m: u64, fixed: bool) -> Result<bool, Fault> {
     if peek(m + LINKS) != 0 { append(loader + 0x30, peek(m + LINKS) + 0x20); }
     if s.narrow() { crate::narrow_process::started(s, m); }
     poke(m + STATE, peek(m + STATE) & !STARTING | STARTED);
+    let (mut i, mut last) = (0u64, 0u64);
+    while i < s.p(MODULE_COUNT) { last = most(last, peek(nth(s, i) + TURN)); i += 1; }
+    poke(m + TURN, last + 1);
     // A C++ runtime of Mast's has its vftables and types filled.
     if peek(m + STATE) & SYSTEM != 0 {
         crate::cxxlib::prepare(s, m); crate::com::prepare(s, m); crate::comobj::prepare(s, m); crate::crt::prepare(s, m);
@@ -1160,15 +1165,18 @@ fn drop<S: Sys>(s: &S, m: u64) {
 
 /// What the DLLs get to do when the process ends, the last started first.
 pub fn end<S: Sys>(s: &S) -> Result<(), Fault> {
-    let mut i = s.p(MODULE_COUNT);
-    if i != 0 { tls_calls(s, nth(s, 0), DETACH)?; }
-    while i > 1 {
-        i -= 1;
-        if i < s.p(MODULE_COUNT) {
-            stop(s, nth(s, i), 1)?;
+    if s.p(MODULE_COUNT) != 0 { tls_calls(s, nth(s, 0), DETACH)?; }
+    // One that others need was loaded after them and started before them. Each search starts again, since what they do may load or free some.
+    loop {
+        let (mut i, mut last) = (1u64, 0u64);
+        while i < s.p(MODULE_COUNT) {
+            let m = nth(s, i);
+            if peek(m + STATE) & (STARTED | SYSTEM) == STARTED && (last == 0 || peek(m + TURN) > peek(last + TURN)) { last = m; }
+            i += 1;
         }
+        if last == 0 { return Ok(()); }
+        stop(s, last, 1)?;
     }
-    Ok(())
 }
 
 pub fn pin(m: u64) { poke(m + STATE, peek(m + STATE) | PINNED); }

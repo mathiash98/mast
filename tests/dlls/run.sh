@@ -42,5 +42,9 @@ for bits in 64 32; do
   base goes
 failing: 5 checks, 0 failed" "$(start dlls.exe failing)"
   said "a header that is gone" "wiped: $([ $bits = 64 ] && echo 3 || echo 2) checks, 0 failed" "$(start dlls.exe wiped)"
+  said "the end of the process" "  user starts, base 1
+ending: 1 checks, 0 failed
+  user goes, base 1
+  base goes" "$(start dlls.exe ending)"
 done
 [ $failed = 0 ] && echo "dlls: passed" || { echo "dlls: FAILED"; exit 1; }
