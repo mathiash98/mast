@@ -618,6 +618,7 @@ mast_k_files_MoveFileExA runtime::api::k_files_MoveFileExA iiii>i
 mast_k_files_MoveFileW runtime::api::k_files_MoveFileW iii>i
 mast_k_files_MoveFileA runtime::api::k_files_MoveFileA iii>i
 mast_k_files_GetFileInformationByHandleEx runtime::api::k_files_GetFileInformationByHandleEx iiiii>i
+mast_k_files_ReOpenFile runtime::api::k_files_ReOpenFile iiiii>i
 mast_k_files_GetCurrentDirectoryW runtime::api::k_files_GetCurrentDirectoryW iii>i
 mast_k_files_GetCurrentDirectoryA runtime::api::k_files_GetCurrentDirectoryA iii>i
 mast_k_files_SetCurrentDirectoryW runtime::api::k_files_SetCurrentDirectoryW ii>i
@@ -941,7 +942,6 @@ mast_system_SetDllDirectoryA runtime::api::system_SetDllDirectoryA ii>i
 mast_system_GetDllDirectoryW runtime::api::system_GetDllDirectoryW iii>i
 mast_system_NeedCurrentDirectoryForExePathW runtime::api::system_NeedCurrentDirectoryForExePathW ii>i
 mast_system_NeedCurrentDirectoryForExePathA runtime::api::system_NeedCurrentDirectoryForExePathA ii>i
-mast_system_ReOpenFile runtime::api::system_ReOpenFile iiiii>i
 mast_system_FindFirstVolumeW runtime::api::system_FindFirstVolumeW iii>i
 mast_system_FindNextVolumeW runtime::api::system_FindNextVolumeW iiii>i
 mast_system_FindVolumeClose runtime::api::system_FindVolumeClose ii>i
@@ -8433,6 +8433,7 @@ mast_crt_more___telemetry_main_return_trigger runtime::api::crt_more___telemetry
 mast_crt_more__SetWinRTOutOfMemoryExceptionCallback runtime::api::crt_more__SetWinRTOutOfMemoryExceptionCallback ii>i
 mast_crt_more_set_unexpected runtime::api::crt_more_set_unexpected ii>i
 mast_crt_more_unexpected runtime::api::crt_more_unexpected i>i
+mast_k_reg_GetFileVersionInfoByHandle runtime::api::k_reg_GetFileVersionInfoByHandle iiiii>i
 mast_small_WerReportCreate runtime::api::small_WerReportCreate iiiii>i
 mast_small_WerReportSetParameter runtime::api::small_WerReportSetParameter iiiii>i
 mast_small_WerReportAddDump runtime::api::small_WerReportAddDump iiiiiiii>i

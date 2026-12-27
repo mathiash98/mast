@@ -174,7 +174,7 @@ One Windows process is one Mac process. The loader puts the program into it.
 | **Memory** | Pages of 4 KB as on Windows. Reserve and commit, guard pages, stacks that grow, write watch, sections, placeholders | ● |
 | **Threads** | Each is a thread of the Mac's, with x86's memory order and two stacks: the program's, and one for Mast's code | ● |
 | **Child processes** | Get their program, environment, handles and start data through a pipe. Other kinds, such as documents and links, go to the Mac | ● |
-| **Between processes** | Named objects, pipes, sections, windows, memory of another process, remote threads, jobs. Named sections of some kinds are missing | ◐ |
+| **Between processes** | Named objects, pipes, sections, windows, memory of another process, remote threads, jobs | ◐ |
 | **Exceptions** | Found by the program's own tables, with exact registers. C++ exceptions of Visual C++ 2005 to 2022 | ● |
 | **Debugging by a program** | [Events, breakpoints, steps, attaching](#programs-that-debug-others), 64-bit and 32-bit. No breakpoints in debug registers | ● |
 
@@ -477,7 +477,7 @@ go while it runs the program's code and while it sleeps.
 | `cmd.exe` and the small programs of Windows | Images of the system layer whose code is in the runtime | `cmd.rt`, `tools.rt`, `filetools.rt`, `regtools.rt` |
 | Sockets | On the Mac's, with overlapped requests on kqueue | `winsock.rt` |
 
-**Not there:** named sections of some kinds, `CancelIo` for pipes, some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
+**Not there:** some of ntdll's `Tp*` functions, and placeholders of memory at less than 16 KB.
 
 ### C++ and exceptions
 
@@ -661,7 +661,7 @@ through one interface, `Sys`, so tests can run it on a Mac that isn't there: wit
 | --- | --- | :-: |
 | **Waits** | Up to 64 objects, any or all. Without a rival no system call is made; shared objects keep their state in mapped memory | ● |
 | **Files** | Drives, sharing, locks, deletion while open, change notifications, overlapped I/O, completion ports. No symbolic links are made | ● |
-| **Alternate data streams** | A file has only its data | ○ |
+| **Alternate data streams** | A file has only its data, which `::$DATA` names too | ○ |
 | **Registry** | Two layers, keys for 32-bit programs, notifications, private hives | ● |
 | **Time and region** | The Mac's clock, zone, region and languages | ◐ |
 | **Security** | One user, with an administrator's token for programs that ask for one. Descriptors are answered, and refuse nothing | ● |
@@ -1229,6 +1229,9 @@ they needed, and what else gains from it:
   times of the C runtime's private set, the window stations' and desktops' security, and secondary logon among the services.
 - **Fibers in callbacks of the system**, `tests/narrow/fibers.c`.
 - GDI+ reads a picture from the start of a stream that stands at its end.
+- **Sharing modes and locks** (`opens.rt`): a table that the processes of a session share has who opened which file, how, and
+  which ranges are locked. The entries of a process that was killed go when they would stand in another's way. A read or write
+  looks there only if the file's part of the table has locks at all.
 - **Writes that end later** (`later.rt`): with `FILE_FLAG_OVERLAPPED` and an event, WriteFile gives `ERROR_IO_PENDING` and a
   thread of the host writes. Rockstar's launcher counts on it: without it, it updates itself again and again.
   `tests/processes`, `writes`.

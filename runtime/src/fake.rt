@@ -170,7 +170,7 @@ impl Vm for Fake {
     fn commit(&self, _at: u64, _size: u64) -> bool { false }
     fn decommit(&self, _at: u64, _size: u64) {}
     fn renew(&self, _at: u64, _size: u64) {}
-    fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _shared: bool) -> bool { false }
+    fn map_file(&self, _at: u64, _size: u64, _file: u64, _offset: u64, _how: u64) -> bool { false }
     fn flush_view(&self, _at: u64, _size: u64) -> bool { false }
     fn forget_code(&self, _at: u64, _size: u64) {}
     fn guard(&self, _at: u64, _size: u64, _value: u64) {}
@@ -289,6 +289,8 @@ impl Fs for Fake {
         Ok((b.at, b.size))
     }
     fn set_times(&self, file: u64, accessed: u64, written: u64) -> Done { self.turn()?; let n = self.node(peek(self.slot(file))); poke(n + 56, written); poke(n + 64, accessed); Ok(0) }
+    fn punch(&self, _file: u64, _from: u64, _size: u64) -> Done { Err(45) }
+    fn set_born(&self, _file: u64, _created: u64) -> Done { self.turn()?; Ok(0) }
     fn attribute(&self, _file: u64, _name: &[u8], _to: u64, _size: u64) -> Done { Err(93) }
     fn set_attribute(&self, _file: u64, _name: &[u8], _from: u64, _size: u64) -> Done { Err(45) }
     fn terminal(&self, _file: u64) -> bool { false }
@@ -393,6 +395,7 @@ impl Children for Fake {
     fn share(&self, _name: u64, _size: u64) -> Result<(u64, bool, u64), u64> { Err(2) }
     fn open_shared(&self, _name: u64) -> Result<(u64, u64), u64> { Err(2) }
     fn shares_images(&self) -> bool { false }
+    fn taped(&self) -> bool { false }
     fn unshare(&self, _name: u64, _file: u64) {}
     fn anonymous(&self, _size: u64) -> Done { Err(2) }
     fn map_shared(&self, _file: u64, _size: u64) -> Done { Err(12) }

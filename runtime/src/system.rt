@@ -494,19 +494,6 @@ fn resource_key<S: Sys>(s: &S, at: u64) -> Result<u64, Fault> {
     Ok(place)
 }
 
-/// ReOpenFile: another handle to the same file, with other access. Partial: the new access isn't checked against
-/// how the file was shared, and the flags of the new handle are those of the old.
-pub fn ReOpenFile<S: Sys>(s: &S, h: u64, access: u64, _share: u64, _flags: u64) -> Answer {
-    let this = object::THIS_PROCESS;
-    let place = crate::process::guest_keep(s, 8);
-    if place == 0 { return fail(s, 8); }
-    let r = crate::k_files::DuplicateHandle(s, this, h, this, place, access, 0, 0)?;
-    let new = s.r64(place)?;
-    crate::heap::free(s, s.p(HEAP), place);
-    if r == 0 { return Ok(0xFFFFFFFFFFFFFFFF); }
-    Ok(new)
-}
-
 /// CancelSynchronousIo: a thread's read that waits for a pipe to have something ends with ERROR_OPERATION_ABORTED, see
 /// `named_pipe::await_data`. Partial: a write that waits for room, and a read of the console, go on.
 pub fn CancelSynchronousIo<S: Sys>(s: &S, h: u64) -> Answer {
@@ -519,7 +506,7 @@ pub fn CancelSynchronousIo<S: Sys>(s: &S, h: u64) -> Answer {
 fn drive_letters<S: Sys>(s: &S) -> u64 { crate::k_files::GetLogicalDrives(s).unwrap_or(4) }
 
 /// A volume's name: \\?\Volume{GUID}\, whose GUID tells the drive.
-fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
+pub fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
     let mut b = Buffer::new(s);
     b.ascii(b"\\\\?\\Volume{4d617374-0000-4000-8000-0000000000");
     b.hex(letter, 2, true);
@@ -527,7 +514,7 @@ fn volume_name<S: Sys>(s: &S, letter: u64) -> Wide {
     b.done()
 }
 /// The drive of a volume's name, or 0.
-fn volume_letter<S: Sys>(s: &S, w: Wide) -> u64 {
+pub fn volume_letter<S: Sys>(s: &S, w: Wide) -> u64 {
     let start = volume_name(s, 65);
     if w.count < start.count - 1 { return 0; }
     let prefix = start.count - 4;

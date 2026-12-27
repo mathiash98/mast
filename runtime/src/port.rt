@@ -79,15 +79,17 @@ pub fn file_closed<S: Sys>(s: &S, file: u64) {
 }
 
 /// An overlapped operation of a file ended at once with `status`: the packet that its port gets, if it has one and
-/// the event's handle doesn't have its lowest bit set. It tells whether the file's event is to be set.
-pub fn finished<S: Sys>(s: &S, file: u64, overlapped: u64, status: u64, count: u64, event: u64) -> bool {
+/// the event's handle doesn't have its lowest bit set. FILE_SKIP_SET_EVENT_ON_HANDLE is about the file itself: an event that the
+/// operation has is always set.
+pub fn finished<S: Sys>(s: &S, file: u64, overlapped: u64, status: u64, count: u64, event: u64) {
     let port = peek(file + FILE_PORT);
     let modes = peek(file + FILE_MODES);
-    // An operation that fails at once posts nothing, and one that succeeds at once posts unless the file says not to.
-    if port != 0 && event & 1 == 0 && status == SUCCESS && modes & SKIP_PORT == 0 {
+    // An operation that fails at once posts nothing, and one that succeeds at once posts unless the file says not to. One that gave a
+    // part of a message did neither.
+    if port != 0 && event & 1 == 0 && ((status == SUCCESS && modes & SKIP_PORT == 0) || status == BUFFER_OVERFLOW) {
         post(s, port, peek(file + FILE_KEY), overlapped, status, count);
     }
-    modes & SKIP_EVENT == 0
+    if modes & SKIP_EVENT == 0 { object::file_done(s, file); }
 }
 
 /// An overlapped operation that waited ended later: the port gets its packet whatever the status and the file's
@@ -95,6 +97,7 @@ pub fn finished<S: Sys>(s: &S, file: u64, overlapped: u64, status: u64, count: u
 pub fn completed<S: Sys>(s: &S, file: u64, overlapped: u64, status: u64, count: u64, event: u64) {
     let port = peek(file + FILE_PORT);
     if port != 0 && event & 1 == 0 { post(s, port, peek(file + FILE_KEY), overlapped, status, count); }
+    object::file_done(s, file);
 }
 
 // What kernelbase exports.

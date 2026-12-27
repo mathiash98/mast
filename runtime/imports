@@ -32,6 +32,7 @@ tape_fgetxattr runtime::host::fgetxattr iiiiii>i
 tape_fsetxattr runtime::host::fsetxattr iiiiii>i
 tape_flock runtime::host::flock ii>i
 tape_futimens runtime::host::futimens ii>i
+tape_set_born runtime::host::set_born ii>i
 tape_fchflags runtime::host::fchflags ii>i
 tape_isatty runtime::host::isatty i>i
 tape_openpty runtime::host::openpty iiiii>i

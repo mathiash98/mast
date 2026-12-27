@@ -241,7 +241,7 @@ static u64 get_signed(void) { u64 v = get_number(); return v >> 1 ^ (0 - (v & 1)
     X(WAITPID) X(KILL) X(PIPE) X(SPAWN) X(CONFINE) X(OFFLINE) X(INTERFACES) X(APPS) X(CRASH) X(SECTRUST) X(CERTIFICATE) X(CFDATA) X(CFARRAY) X(CFSTRING) X(CFCHARACTERS) \
     X(DISPLAY) X(EXECUTABLE) X(MSYNC) X(TRY_LOCK) X(STEAL_LOCK) X(THREAD_INFO) X(SOCKETPAIR) X(RECV) X(SEND) X(SETSOCKOPT) X(SOCKET) X(BIND) X(LISTEN) X(ACCEPT) X(CONNECT) \
     X(SHUTDOWN) X(POLL) X(GETSOCKOPT) X(SENDMSG) X(RECVMSG) X(SOCKNAME) X(PEERNAME) X(KQUEUE) X(KEVENT) X(ADDRINFO) X(NAMEINFO) X(HOSTNAME) X(IFINDEX) X(IFNAME) \
-    X(SERVICE) X(PROTOCOL) X(RUSAGE) X(OWN_USAGE) X(UI) X(GDI) X(HOST_COUNTS) X(SECURE) X(LOCALE) X(CHANGES) X(SOCKETS) X(SHARE_WORD) X(VIEW) X(NAME_AT)
+    X(SERVICE) X(PROTOCOL) X(RUSAGE) X(OWN_USAGE) X(UI) X(GDI) X(HOST_COUNTS) X(SECURE) X(LOCALE) X(CHANGES) X(SOCKETS) X(SHARE_WORD) X(VIEW) X(NAME_AT) X(SET_BORN)
 enum { NOTHING,
 #define X(n) T_##n,
     CALLS(X)
@@ -1045,6 +1045,12 @@ PATH2(linkat, T_LINKAT, (u64 a, u64 from, u64 b, u64 to, u64 how), a, b, linkat(
 PATH2(fsetxattr, T_FSETXATTR, (u64 fd, u64 name, u64 from, u64 size, u64 at, u64 how), fd, size, fsetxattr((int)fd, P(name), P(from), size, (uint32_t)at, (int)how))
 PATH2(flock, T_FLOCK, (u64 fd, u64 how), fd, how, flock((int)fd, (int)how))
 PATH2(futimens, T_FUTIMENS, (u64 fd, u64 times), fd, 0, futimens((int)fd, P(times)))
+// When a file was made, which futimens can't say.
+static int set_born(int fd, struct timespec *t) {
+    struct attrlist l = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_CRTIME };
+    return fsetattrlist(fd, &l, t, sizeof *t, 0);
+}
+PATH2(set_born, T_SET_BORN, (u64 fd, u64 time), fd, 0, set_born((int)fd, P(time)))
 PATH2(fchflags, T_FCHFLAGS, (u64 fd, u64 flags), fd, flags, fchflags((int)fd, (uint32_t)flags))
 PATH2(isatty, T_ISATTY, (u64 fd), fd, 0, isatty((int)fd))
 PATH2(access, T_ACCESS, (u64 path, u64 how), how, 0, access(P(path), (int)how))

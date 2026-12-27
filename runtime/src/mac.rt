@@ -96,9 +96,9 @@ impl Vm for Mac {
         self.tell(b.at, b.size);
     }
     fn loaded_images(&self, from: u64) { crate::translations::loaded_later(self, from); }
-    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, shared: bool) -> bool {
-        // MAP_SHARED.
-        host::mmap(at, size, READ_WRITE, if shared { 1 } else { PRIVATE } | FIXED, file, offset) == at
+    fn map_file(&self, at: u64, size: u64, file: u64, offset: u64, how: u64) -> bool {
+        // MAP_SHARED. A file that is open for reading only can't be mapped so with PROT_WRITE.
+        host::mmap(at, size, if how == vm::VIEW_READS { 1 } else { READ_WRITE }, if how == vm::VIEW_OWN { PRIVATE } else { 1 } | FIXED, file, offset) == at
     }
     // MS_SYNC.
     fn flush_view(&self, at: u64, size: u64) -> bool {
@@ -144,6 +144,13 @@ const AT_FOLDER: u64 = 0x80;
 
 fn zero_ended(text: &[u8], to: u64) { for i in 0..text.len() { poke8(to + i as u64, text[i] as u64); } poke8(to + text.len() as u64, 0); }
 
+/// The attributes of Windows' that the Mac has no flag for, above the flags that it has.
+fn more(s: &Mac, file: u64) -> u64 {
+    let b = scratch(s, 8);
+    poke(b, 0);
+    if s.attribute(file, crate::file::MORE, b, 4) == Ok(4) { peek32(b) << 32 } else { 0 }
+}
+
 impl Fs for Mac {
     fn open(&self, root: u64, path: u64, flags: u64) -> Done { done32(host::openat(root, path, flags | BENEATH, 0o644)) }
     fn open_granted(&self, path: u64, flags: u64) -> Done { open_path(path, flags) }
@@ -186,14 +193,28 @@ impl Fs for Mac {
     fn stat(&self, root: u64, path: u64) -> Result<Stat, u64> {
         let b = scratch(self, 144);
         done32(host::fstatat(root, path, b, AT_BENEATH))?;
-        Ok(stat_at(b))
+        let mut stat = stat_at(b);
+        if stat.flags & crate::file::HAS_MORE != 0 {
+            if let Ok(file) = self.open(root, path, 0) { stat.flags |= more(self, file); self.close(file); }
+        }
+        Ok(stat)
     }
     fn stat_open(&self, file: u64) -> Result<Stat, u64> {
         let b = scratch(self, 144);
         done32(host::fstat(file, b))?;
-        Ok(stat_at(b))
+        let mut stat = stat_at(b);
+        if stat.flags & crate::file::HAS_MORE != 0 { stat.flags |= more(self, file); }
+        Ok(stat)
     }
     fn resize(&self, file: u64, size: u64) -> Done { done32(host::ftruncate(file, size)) }
+    fn punch(&self, file: u64, from: u64, size: u64) -> Done {
+        let b = scratch(self, 24);
+        poke(b, 0);
+        poke(b + 8, from);
+        poke(b + 16, size);
+        // F_PUNCHHOLE.
+        done32(host::fcntl(file, 99, b))
+    }
     fn flush(&self, file: u64) -> Done { done32(host::fsync(file)) }
     fn make_folder(&self, root: u64, path: u64) -> Done { done32(host::mkdirat(root, path, 0o755)) }
     fn remove(&self, root: u64, path: u64, folder: bool) -> Done {
@@ -233,6 +254,11 @@ impl Fs for Mac {
         put_time(b + 16, written);
         done32(host::futimens(file, b))
     }
+    fn set_born(&self, file: u64, created: u64) -> Done {
+        let b = scratch(self, 16);
+        put_time(b, created);
+        done32(host::set_born(file, b))
+    }
     fn attribute(&self, file: u64, name: &[u8], to: u64, size: u64) -> Done {
         let n = scratch(self, 128);
         zero_ended(name, n);
@@ -246,7 +272,7 @@ impl Fs for Mac {
     fn terminal(&self, file: u64) -> bool { host::isatty(file) & 0xFFFFFFFF == 1 }
     fn minds_case(&self, file: u64) -> bool { host::fpathconf(file, 11) & 0xFFFFFFFF == 1 } // _PC_CASE_SENSITIVE
     fn set_mode(&self, file: u64, writable: bool) -> Done { done32(host::fchmod(file, if writable { 0o644 } else { 0o444 })) }
-    fn set_flags(&self, file: u64, flags: u64) -> Done { done32(host::fchflags(file, flags)) }
+    fn set_flags(&self, file: u64, flags: u64) -> Done { done32(host::fchflags(file, flags & 0xFFFFFFFF)) }
     fn lock(&self, file: u64, alone: bool) -> bool { host::flock(file, if alone { 2 } else { 1 } | 4) & 0xFFFFFFFF == 0 }
     fn unlock(&self, file: u64) { host::flock(file, 8); }
     fn space(&self, file: u64) -> (u64, u64) {
@@ -921,6 +947,7 @@ impl Children for Mac {
         host::close(guard);
         answer
     }
+    fn taped(&self) -> bool { host::mast_taped() != 0 }
     fn shares_images(&self) -> bool {
         // A tape has what each process reads itself.
         if host::mast_taped() != 0 { return false; }

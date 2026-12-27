@@ -224,10 +224,10 @@ GetFileSize u32(handle,ptr) implemented
 SetEndOfFile bool(handle) implemented
 SetFileValidData bool(handle,i64) implemented
 GetFileType u32(handle) implemented
-LockFile bool(handle,u32,u32,u32,u32) partial
-UnlockFile bool(handle,u32,u32,u32,u32) partial
-LockFileEx bool(handle,u32,u32,u32,u32,ptr) partial
-UnlockFileEx bool(handle,u32,u32,u32,ptr) partial
+LockFile bool(handle,u32,u32,u32,u32) implemented
+UnlockFile bool(handle,u32,u32,u32,u32) implemented
+LockFileEx bool(handle,u32,u32,u32,u32,ptr) implemented
+UnlockFileEx bool(handle,u32,u32,u32,ptr) implemented
 GetFileTime bool(handle,ptr,ptr,ptr) implemented
 SetFileTime bool(handle,ptr,ptr,ptr) partial
 GetFileAttributesW u32(wstr) implemented
@@ -297,6 +297,7 @@ MoveFileExA bool(str,str,u32) partial
 MoveFileW bool(wstr,wstr) implemented
 MoveFileA bool(str,str) implemented
 GetFileInformationByHandleEx bool(handle,u32,ptr,u32) partial
+ReOpenFile handle(handle,u32,u32,u32) partial winbase
 GetCurrentDirectoryW u32(u32,ptr) implemented
 GetCurrentDirectoryA u32(u32,ptr) implemented
 SetCurrentDirectoryW bool(wstr) implemented
@@ -755,7 +756,6 @@ GetDllDirectoryW u32(u32,ptr) implemented
 NeedCurrentDirectoryForExePathW bool(wstr) implemented processenv
 NeedCurrentDirectoryForExePathA bool(str) implemented processenv
 module system fileapi
-ReOpenFile handle(handle,u32,u32,u32) partial winbase
 FindFirstVolumeW handle(ptr,u32) implemented
 FindNextVolumeW bool(handle,ptr,u32) implemented
 FindVolumeClose bool(handle) implemented

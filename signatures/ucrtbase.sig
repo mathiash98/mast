@@ -426,7 +426,7 @@ _dup2 i32(i32,i32) implemented
 _setmode i32(i32,i32) implemented
 _get_osfhandle i64(i32) implemented
 _open_osfhandle i32(i64,i32) implemented
-_locking i32(i32,i32,i32) partial
+_locking i32(i32,i32,i32) implemented
 fopen ptr(str,str) partial
 _wfopen ptr(wstr,wstr) partial
 _fsopen ptr(str,str,i32) partial

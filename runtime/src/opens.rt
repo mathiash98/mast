@@ -1,0 +1,392 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Which files the processes of the session have open, and which ranges of them they locked.
+//!
+//! A sharing mode holds against every process, and so does a lock. Both are in one table that the session's processes
+//! share, with a list for each hash of a file's volume and number. An entry is an open or a lock, and says whose it is.
+//! The table's lock is held for a moment at a time. A process that was killed leaves its entries behind: one that would
+//! stand in another's way is looked at, and goes if its process has ended.
+//!
+//! The rules are those of MS-FSA: 2.1.5.1.2.2 for sharing, 2.1.4.10, 2.1.5.8 and 2.1.5.9 for locks. The Mac's own locks
+//! aren't used: they belong to processes, or to descriptors that two processes may have, and would hold up its programs.
+
+use crate::effects::*;
+use crate::file;
+use crate::k_files;
+use crate::mac::Mac;
+use crate::object::{self, COUNT};
+use crate::own::{Buffer, give_back, keep, scratch};
+use crate::state::*;
+use crate::status::*;
+
+// The table: a word that locks it, how many entries were ever used, and the first of those that are free. Then for each
+// hash the first entry of its list and how many of them are locks, 32 bits each, and the entries, which are numbered from 1.
+const T_LOCK: u64 = 0;
+const T_HIGH: u64 = 8;
+const T_FREE: u64 = 16;
+const HASHES: u64 = 64;
+const ENTRIES: u64 = HASHES + 8 * 2048;
+const MOST: u64 = 32768;
+const TABLE: u64 = ENTRIES + ENTRY * MOST;
+const LOCKS: u64 = 4;
+
+// An entry: the next, whose it is, the file, what it is, its process' start and its file object. Then of an open its
+// access and sharing mode, of a lock where it begins and its length.
+const E_NEXT: u64 = 0;
+const E_PROCESS: u64 = 4;
+const E_ID: u64 = 8;
+const E_VOLUME: u64 = 16;
+const E_KIND: u64 = 20;
+const E_BORN: u64 = 24;
+const E_OBJECT: u64 = 32;
+const E_ACCESS: u64 = 40;
+const E_SHARE: u64 = 48;
+const ENTRY: u64 = 56;
+const OPENED: u64 = 1;
+const SHARED: u64 = 2;
+const EXCLUSIVE: u64 = 3;
+
+// A file object's fields, among those that only pipes have: its open's entry, or 0; the list that it is in; and the locks that it
+// waits for.
+const OWN_ENTRY: u64 = 224;
+const OWN_LIST: u64 = 232;
+const WAITING: u64 = 240;
+
+/// Reading, writing or deleting: what other opens can refuse.
+const DATA: u64 = 0x27 | file::DELETE;
+
+fn table<S: Sys>(s: &S) -> u64 {
+    if s.p(OPENS) != 0 { return s.p(OPENS); }
+    let mut t = 0u64;
+    // On a tape there are no other processes that could change it.
+    if !s.taped() {
+        let mut b = Buffer::new(s);
+        b.text(b"opens");
+        let name = b.ended();
+        if let Ok((fd, _, size)) = s.share(name, TABLE) { if size >= TABLE { t = s.map_shared(fd, TABLE).unwrap_or(0); } }
+    }
+    let u = scratch(s, 176);
+    if s.usage(u) { s.set_p(OPENS_BORN, peek(u + BORN)); }
+    s.set_p(OPENS, if t == 0 { keep(TABLE) } else { t });
+    s.p(OPENS)
+}
+/// In what `usage_of` gives: when the process started and ended.
+const BORN: u64 = 80;
+const DIED: u64 = 88;
+
+fn list_of(t: u64, volume: u64, id: u64) -> u64 { t + HASHES + 8 * ((id ^ volume << 40).wrapping_mul(0x9E3779B97F4A7C15) >> 53) }
+fn at(t: u64, n: u64) -> u64 { t + ENTRIES + ENTRY * (n - 1) }
+fn own<S: Sys>(s: &S, e: u64) -> bool { peek32(e + E_PROCESS) == s.host_id() && peek(e + E_BORN) == s.p(OPENS_BORN) }
+/// Whether the process of an entry still runs. Its number alone may be another's by now.
+fn lives<S: Sys>(s: &S, e: u64) -> bool {
+    let process = peek32(e + E_PROCESS);
+    if process == s.host_id() { return peek(e + E_BORN) == s.p(OPENS_BORN); }
+    if !s.alive(process) { return false; }
+    let u = scratch(s, 176);
+    !s.usage_of(process, u) || (peek(u + BORN) == peek(e + E_BORN) && peek(u + DIED) == 0)
+}
+
+/// Takes the entry that the 32 bits at `from` name out of its list. Each store leaves the lists whole, as the process may be
+/// killed between two.
+fn drop_at(t: u64, list: u64, from: u64) {
+    let n = peek32(from);
+    let e = at(t, n);
+    if peek32(e + E_KIND) != OPENED { poke32(list + LOCKS, peek32(list + LOCKS) - 1); }
+    poke32(from, peek32(e + E_NEXT));
+    poke32(e + E_KIND, 0);
+    poke32(e + E_NEXT, peek(t + T_FREE));
+    poke(t + T_FREE, n);
+}
+/// Adds an entry for a file object to its list: the entry, or 0 if there is no more room.
+fn add<S: Sys>(s: &S, t: u64, list: u64, o: u64, kind: u64, a: u64, b: u64) -> u64 {
+    if peek(t + T_FREE) == 0 && peek(t + T_HIGH) >= MOST { sweep(s, t); }
+    let mut n = peek(t + T_FREE);
+    if n != 0 { poke(t + T_FREE, peek32(at(t, n) + E_NEXT)); }
+    else if peek(t + T_HIGH) < MOST { n = peek(t + T_HIGH) + 1; poke(t + T_HIGH, n); }
+    else { return 0; }
+    let e = at(t, n);
+    poke32(e + E_NEXT, peek32(list));
+    poke32(e + E_PROCESS, s.host_id());
+    poke(e + E_ID, peek(o + file::ID));
+    poke32(e + E_VOLUME, peek(o + file::VOLUME));
+    poke32(e + E_KIND, kind);
+    poke(e + E_BORN, s.p(OPENS_BORN));
+    poke(e + E_OBJECT, o);
+    poke(e + E_ACCESS, a);
+    poke(e + E_SHARE, b);
+    poke32(list, n);
+    if kind != OPENED { poke32(list + LOCKS, peek32(list + LOCKS) + 1); }
+    e
+}
+/// Drops the entries of all processes that ended.
+fn sweep<S: Sys>(s: &S, t: u64) {
+    let mut list = t + HASHES;
+    while list < t + ENTRIES {
+        let mut from = list;
+        while peek32(from) != 0 { let e = at(t, peek32(from)); if lives(s, e) { from = e + E_NEXT; } else { drop_at(t, list, from); } }
+        list += 8;
+    }
+}
+
+fn refuses(access: u64, share: u64) -> bool {
+    (access & 0x21 != 0 && share & 1 == 0) || (access & 6 != 0 && share & 2 == 0) || (access & file::DELETE != 0 && share & 4 == 0)
+}
+/// Whether an open of a file is one that others don't let be. With the table's lock.
+fn clash<S: Sys>(s: &S, t: u64, list: u64, volume: u64, id: u64, access: u64, share: u64) -> bool {
+    if access & DATA == 0 { return false; }
+    let mut from = list;
+    while peek32(from) != 0 {
+        let e = at(t, peek32(from));
+        if peek32(e + E_KIND) == OPENED && peek(e + E_ID) == id && peek32(e + E_VOLUME) == volume & 0xFFFFFFFF && peek(e + E_ACCESS) & DATA != 0
+            && (refuses(access, peek(e + E_SHARE)) || refuses(peek(e + E_ACCESS), share)) {
+            if lives(s, e) { return true; }
+            drop_at(t, list, from);
+        } else { from = e + E_NEXT; }
+    }
+    false
+}
+/// Whether a file can be opened so now.
+pub fn free<S: Sys>(s: &S, volume: u64, id: u64, access: u64, share: u64) -> bool {
+    let t = table(s);
+    s.lock_word(t + T_LOCK, true);
+    let r = clash(s, t, list_of(t, volume, id), volume, id, access, share);
+    s.unlock_word(t + T_LOCK);
+    !r
+}
+/// Notes a new file object's open, if the others let it be with this access, which may be more than its own. An object that
+/// another process gave is noted in any case.
+pub fn enter<S: Sys>(s: &S, o: u64, access: u64, given: bool) -> bool {
+    let t = table(s);
+    let (volume, id, share) = (peek(o + file::VOLUME), peek(o + file::ID), peek(o + file::SHARE));
+    let list = list_of(t, volume, id);
+    s.lock_word(t + T_LOCK, true);
+    let good = given || !clash(s, t, list, volume, id, access, share);
+    if good {
+        poke(o + OWN_ENTRY, add(s, t, list, o, OPENED, peek(o + file::ACCESS), share));
+        poke(o + OWN_LIST, list);
+    }
+    s.unlock_word(t + T_LOCK);
+    good
+}
+/// The same for an object of a file whose number isn't known yet.
+pub fn enter_given<S: Sys>(s: &S, o: u64) {
+    let Ok(stat) = s.stat_open(peek(o + file::FD)) else { return; };
+    poke(o + file::VOLUME, stat.volume);
+    poke(o + file::ID, stat.id);
+    enter(s, o, 0, true);
+}
+/// The list that a file's open is in, or 0. A pipe has something else at that place.
+fn its_list(o: u64) -> u64 { if peek(o + file::DEVICE) == 0 { peek(o + OWN_LIST) } else { 0 } }
+/// Whether an object is noted here.
+pub fn noted(o: u64) -> bool { its_list(o) != 0 }
+/// The last handle of a file object closed: its open and its locks go, though a section may still need the object.
+pub fn left<S: Sys>(s: &S, o: u64) {
+    let (t, list) = (s.p(OPENS), its_list(o));
+    if list == 0 { return; }
+    s.lock_word(t + T_LOCK, true);
+    let mut from = list;
+    while peek32(from) != 0 {
+        let e = at(t, peek32(from));
+        if peek(e + E_OBJECT) == o && own(s, e) { drop_at(t, list, from); } else { from = e + E_NEXT; }
+    }
+    s.unlock_word(t + T_LOCK);
+    poke(o + OWN_ENTRY, 0);
+    poke(o + OWN_LIST, 0);
+    cancel(s, o, 0, false);
+}
+/// The process ends: what it has here goes.
+pub fn ending<S: Sys>(s: &S) {
+    let t = s.p(OPENS);
+    if t == 0 { return; }
+    s.lock_word(t + T_LOCK, true);
+    let mut list = t + HASHES;
+    while list < t + ENTRIES {
+        let mut from = list;
+        while peek32(from) != 0 { let e = at(t, peek32(from)); if own(s, e) { drop_at(t, list, from); } else { from = e + E_NEXT; } }
+        list += 8;
+    }
+    s.unlock_word(t + T_LOCK);
+}
+
+/// Whether a lock stands in the way of a range of a file, for reading, writing or another lock. With the table's lock.
+fn blocked<S: Sys>(s: &S, t: u64, o: u64, start: u64, size: u64, exclusive: bool, lock: bool) -> bool {
+    if start == 0 && size == 0 { return false; }
+    let list = its_list(o);
+    let last = start.wrapping_add(size).wrapping_sub(1);
+    let mut from = list;
+    while peek32(from) != 0 {
+        let e = at(t, peek32(from));
+        let kind = peek32(e + E_KIND);
+        let (first, length) = (peek(e + E_ACCESS), peek(e + E_SHARE));
+        if kind != OPENED && peek(e + E_ID) == peek(o + file::ID) && peek32(e + E_VOLUME) == peek32(o + file::VOLUME) && (first != 0 || length != 0)
+            && start <= first.wrapping_add(length).wrapping_sub(1) && last >= first
+            && (if kind == EXCLUSIVE { (exclusive && lock) || peek(e + E_OBJECT) != o || !own(s, e) } else { exclusive }) {
+            if lives(s, e) { return true; }
+            drop_at(t, list, from);
+        } else { from = e + E_NEXT; }
+    }
+    false
+}
+/// Whether a lock keeps this file object from reading or writing a range. A file without locks costs a look at one word.
+pub fn held<S: Sys>(s: &S, o: u64, start: u64, size: u64, writes: bool) -> bool {
+    let list = its_list(o);
+    if list == 0 || size == 0 || peek32(list + LOCKS) == 0 { return false; }
+    let t = s.p(OPENS);
+    s.lock_word(t + T_LOCK, true);
+    let r = blocked(s, t, o, start, size, writes, false);
+    s.unlock_word(t + T_LOCK);
+    r
+}
+
+/// The file object of a handle whose ranges can be locked.
+fn lockable<S: Sys>(s: &S, h: u64, start: u64, size: u64) -> Result<u64, u64> {
+    let o = object::get(s, h, object::FILE)?;
+    if peek(o + file::DEVICE) != 0 || peek(o + file::STATE) & file::SEEKS == 0 {
+        return Err(if peek(o + file::STATE) & file::IS_FOLDER != 0 { INVALID_PARAMETER } else { INVALID_DEVICE_REQUEST });
+    }
+    if peek(o + file::ACCESS) & (file::READ_DATA | file::WRITE_DATA) == 0 { return Err(ACCESS_DENIED); }
+    if size != 0 && start.wrapping_add(size - 1) < start { return Err(INVALID_LOCK_RANGE); }
+    if !noted(o) { enter_given(s, o); }
+    Ok(o)
+}
+/// Locks a range now, or not.
+fn try_lock<S: Sys>(s: &S, o: u64, start: u64, size: u64, exclusive: bool) -> u64 {
+    let list = its_list(o);
+    if list == 0 { return RANGE_NOT_LOCKED; }
+    let t = s.p(OPENS);
+    s.lock_word(t + T_LOCK, true);
+    let r = if blocked(s, t, o, start, size, exclusive, true) { LOCK_NOT_GRANTED }
+        else if add(s, t, list, o, if exclusive { EXCLUSIVE } else { SHARED }, start, size) == 0 { INSUFFICIENT_RESOURCES } else { SUCCESS };
+    s.unlock_word(t + T_LOCK);
+    r
+}
+/// The longest time between two looks at a lock that another has, in units of 100 ns.
+const LOOK: u64 = 50000;
+/// Locks a range: SUCCESS, PENDING for a file opened with FILE_FLAG_OVERLAPPED whose OVERLAPPED will tell, or an error. The thread
+/// waits unless it is to fail at once.
+pub fn lock<S: Sys>(s: &S, h: u64, start: u64, size: u64, exclusive: bool, at_once: bool, overlapped: u64) -> Result<u64, Fault> {
+    let o = match lockable(s, h, start, size) { Ok(o) => o, Err(e) => return Ok(e) };
+    let mut r = try_lock(s, o, start, size, exclusive);
+    if r != LOCK_NOT_GRANTED || at_once { return Ok(r); }
+    if overlapped != 0 && peek(o + file::STATE) & file::OVERLAPPED != 0 { return begin(s, o, start, size, exclusive, overlapped); }
+    // The file stays until the wait is over. A thread that is ended here leaves it to the process' end.
+    poke(o + COUNT, peek(o + COUNT) + 1);
+    let mut pause = 1000u64;
+    while r == LOCK_NOT_GRANTED {
+        crate::threads::check_end(s);
+        poke32(s.thread() + WAKE, 0);
+        s.block(s.thread() + WAKE, pause);
+        pause = least(2 * pause, LOOK);
+        r = try_lock(s, o, start, size, exclusive);
+    }
+    object::release(s, o);
+    Ok(r)
+}
+/// Unlocks a range that was locked just so: the exclusive lock first, if it has two.
+pub fn unlock<S: Sys>(s: &S, h: u64, start: u64, size: u64) -> u64 {
+    let o = match lockable(s, h, start, size) { Ok(o) => o, Err(e) => return e };
+    let (t, list) = (s.p(OPENS), its_list(o));
+    if list == 0 { return RANGE_NOT_LOCKED; }
+    s.lock_word(t + T_LOCK, true);
+    let mut hit = 0u64;
+    let mut from = list;
+    while peek32(from) != 0 {
+        let e = at(t, peek32(from));
+        let kind = peek32(e + E_KIND);
+        if kind != OPENED && peek(e + E_ACCESS) == start && peek(e + E_SHARE) == size && peek(e + E_OBJECT) == o && own(s, e) {
+            hit = from;
+            if kind == EXCLUSIVE { break; }
+        }
+        from = e + E_NEXT;
+    }
+    if hit != 0 { drop_at(t, list, hit); }
+    s.unlock_word(t + T_LOCK);
+    if hit != 0 { SUCCESS } else { RANGE_NOT_LOCKED }
+}
+
+/// The kind of these records for `child::watch`.
+pub const LOCK_WORK: u64 = 40;
+// A lock that is waited for: what `child::watch` reads first, and then its own.
+const R_OBJECT: u64 = 0;
+const R_THREAD: u64 = 24;
+const R_KIND: u64 = 32;
+const R_START: u64 = 40;
+const R_LENGTH: u64 = 48;
+const R_EXCLUSIVE: u64 = 56;
+const R_OVERLAPPED: u64 = 64;
+const R_ASKED: u64 = 72;
+const R_ENDS: u64 = 80;
+const R_NEXT: u64 = 88;
+const R_SIZE: u64 = 96;
+
+fn begin<S: Sys>(s: &S, o: u64, start: u64, size: u64, exclusive: bool, overlapped: u64) -> Result<u64, Fault> {
+    let w = s.new_thread();
+    if w == 0 { return Ok(INSUFFICIENT_RESOURCES); }
+    k_files::begun(s, o, overlapped)?;
+    // It doesn't hold the runtime's lock while it waits.
+    poke(w + crate::state::LOCKS, 0);
+    let r = keep(R_SIZE);
+    poke(r + R_OBJECT, o);
+    poke(r + R_THREAD, w);
+    poke(r + R_KIND, LOCK_WORK);
+    poke(r + R_START, start);
+    poke(r + R_LENGTH, size);
+    poke(r + R_EXCLUSIVE, exclusive as u64);
+    poke(r + R_OVERLAPPED, overlapped);
+    poke(r + R_ASKED, s.t(THREAD_ID));
+    poke(r + R_NEXT, peek(o + WAITING));
+    poke(o + WAITING, r);
+    poke(o + COUNT, peek(o + COUNT) + 1);
+    if s.watch(r) { return Ok(PENDING); }
+    poke(o + COUNT, peek(o + COUNT) - 1);
+    poke(o + WAITING, peek(r + R_NEXT));
+    give_back(r);
+    give_back(w);
+    Ok(INSUFFICIENT_RESOURCES)
+}
+/// What a thread of the host does for such a lock, from `child::watch`.
+pub fn work(r: u64) -> u64 {
+    let s = Mac { thread: peek(r + R_THREAD) };
+    let o = peek(r + R_OBJECT);
+    let mut pause = 1000u64;
+    let status = loop {
+        s.sleep(pause);
+        pause = least(2 * pause, LOOK);
+        s.take_lock();
+        if peek(r + R_ENDS) != 0 { break CANCELLED; }
+        let status = try_lock(&s, o, peek(r + R_START), peek(r + R_LENGTH), peek(r + R_EXCLUSIVE) != 0);
+        if status != LOCK_NOT_GRANTED { break status; }
+        s.let_lock_go();
+    };
+    // Who cancelled it did the rest.
+    if peek(r + R_ENDS) == 0 { ended(&s, o, r, status); }
+    object::release(&s, o);
+    s.let_lock_go();
+    s.drop_scratch();
+    give_back(s.thread);
+    give_back(r);
+    0
+}
+fn ended<S: Sys>(s: &S, o: u64, r: u64, status: u64) {
+    let mut from = o + WAITING;
+    while peek(from) != r { from = peek(from) + R_NEXT; }
+    poke(from, peek(r + R_NEXT));
+    let _ = k_files::completed(s, o, peek(r + R_OVERLAPPED), status, 0);
+}
+/// Gives up the locks that a file waits for: all, those of this thread, or the one with this OVERLAPPED. Their OVERLAPPEDs say
+/// so when this returns. Whether there was one.
+pub fn cancel<S: Sys>(s: &S, o: u64, overlapped: u64, mine: bool) -> bool {
+    let mut any = false;
+    let mut r = if peek(o + file::DEVICE) == 0 { peek(o + WAITING) } else { 0 };
+    while r != 0 {
+        let next = peek(r + R_NEXT);
+        if (overlapped == 0 || peek(r + R_OVERLAPPED) == overlapped) && (!mine || peek(r + R_ASKED) == s.t(THREAD_ID)) {
+            poke(r + R_ENDS, 1);
+            ended(s, o, r, CANCELLED);
+            any = true;
+        }
+        r = next;
+    }
+    any
+}

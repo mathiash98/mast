@@ -14,6 +14,7 @@ closed: 0, 0 1
 waited 1 1
 small 1 0
 odd 0 998, no filter 0 87
+extended 1: 0 1, 1 1, created 1, folder 0, same file 1, in its folder 1
 notified 258 0, 1 258 0, closed 1
 nowhere 1 2
 clean 1
