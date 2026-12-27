@@ -14,7 +14,7 @@ use crate::k_process::kept;
 use crate::layout;
 use crate::mac::Mac;
 use crate::object;
-use crate::own::{give_back, keep, scratch, Wide};
+use crate::own::{Buffer, give_back, keep, scratch, Wide};
 use crate::state::*;
 use crate::status::*;
 use crate::text;
@@ -61,7 +61,8 @@ const Q_ROOM: u64 = 16;
 const Q_OVERLAPPED: u64 = 24;
 const Q_ROUTINE: u64 = 32;
 const Q_REQUESTER: u64 = 40;
-const Q_SIZE: u64 = 48;
+const Q_FULL: u64 = 48;
+const Q_SIZE: u64 = 56;
 
 const NAME_ROOM: u64 = 4096;
 const INVALID_HANDLE_VALUE: u64 = 0xFFFFFFFFFFFFFFFF;
@@ -103,8 +104,10 @@ fn works<S: Sys>(s: &S, r: u64) -> bool {
 
 /// Puts the changes that there are into a program's buffer, as FILE_NOTIFY_INFORMATION: where the next one is, the action, the
 /// name's size and the name. How many bytes, or None if there was no change. No bytes say that there were more changes than
-/// fit, and the program has to look at the folder.
-fn collect<S: Sys>(s: &S, h: u64, to: u64, room: u64) -> Result<Option<u64>, Fault> {
+/// fit, and the program has to look at the folder. With `full` it is FILE_NOTIFY_EXTENDED_INFORMATION, which has times, sizes,
+/// attributes and numbers before the name: of the file as it is now, and nothing of one that is gone.
+fn collect<S: Sys>(s: &S, r: u64, to: u64, room: u64, full: bool) -> Result<Option<u64>, Fault> {
+    let h = peek(r + R_HOST);
     let name = scratch(s, NAME_ROOM);
     let (mut total, mut last, mut any) = (0u64, 0u64, false);
     loop {
@@ -114,8 +117,9 @@ fn collect<S: Sys>(s: &S, h: u64, to: u64, room: u64) -> Result<Option<u64>, Fau
         let n = v >> 8;
         if v == LOST || n > NAME_ROOM { s.changes(CLEAR, h, 0, 0, 0, 0); return Ok(Some(0)); }
         let (w, _) = text::widen(s, text::UTF8, name, n);
-        let at = round_up(total, 4);
-        let size = 12 + 2 * w.count;
+        let at = round_up(total, if full { 8 } else { 4 });
+        let head = if full { 84 } else { 12 };
+        let size = head + 2 * w.count;
         if at + size > room {
             // The rest is for the next request, unless there is nothing yet.
             if total == 0 { s.changes(CLEAR, h, 0, 0, 0, 0); return Ok(Some(0)); }
@@ -124,15 +128,41 @@ fn collect<S: Sys>(s: &S, h: u64, to: u64, room: u64) -> Result<Option<u64>, Fau
         let p = s.span(to + at, size, WRITE)?;
         poke32(p, 0);
         poke32(p + 4, v & 0xFF);
-        poke32(p + 8, 2 * w.count);
+        poke32(p + head - 4, 2 * w.count);
+        if full { facts(s, peek(r + R_OBJECT), name, n, p); }
         let mut i = 0u64;
-        while i < w.count { let c = w.get(i); poke16(p + 12 + 2 * i, if c == 47 { 92 } else { c }); i += 1; }
+        while i < w.count { let c = w.get(i); poke16(p + head + 2 * i, if c == 47 { 92 } else { c }); i += 1; }
         if total != 0 { s.w32(to + last, at - last)?; }
         last = at;
         total = at + size;
         s.changes(DROP, h, 0, 0, 0, 0);
     }
     Ok(if any { Some(total) } else { None })
+}
+
+/// What the extended form tells of a file besides its name, which is given from the folder that is watched.
+fn facts<S: Sys>(s: &S, o: u64, name: u64, size: u64, p: u64) {
+    let mark = s.t(crate::own::SCRATCH);
+    let mut i = 8u64;
+    while i < 80 { poke(p + i, 0); i += 8; }
+    let (drive, folder) = (peek(o + file::DRIVE), peek(o + file::PATH));
+    let mut b = Buffer::new(s);
+    if file::size(folder) != 0 { b.bytes(folder, file::size(folder)); b.byte(47); }
+    b.bytes(name, size);
+    let path = b.ended();
+    if let Ok(f) = file::find(s, drive, path) {
+        let x = f.stat;
+        let own_folder = x.kind == FOLDER;
+        poke(p + 8, x.created);
+        poke(p + 16, x.written);
+        poke(p + 24, x.changed);
+        poke(p + 32, x.accessed);
+        if !own_folder { poke(p + 40, x.allocated); poke(p + 48, x.size); }
+        poke32(p + 56, file::attributes(s, f.root, &x));
+        poke(p + 64, x.id);
+    }
+    if let Ok(f) = file::find(s, drive, file::above(s, path)) { poke(p + 72, f.stat.id); }
+    s.set_t(crate::own::SCRATCH, mark);
 }
 
 fn ended<S: Sys>(s: &S, o: u64, q: u64, status: u64, n: u64) {
@@ -155,7 +185,7 @@ fn serve<S: Sys>(s: &S, r: u64) {
     }
     while peek(r + R_REQUESTS) != 0 {
         let q = peek(r + R_REQUESTS);
-        let (status, n) = match collect(s, peek(r + R_HOST), peek(q + Q_TO), peek(q + Q_ROOM)) {
+        let (status, n) = match collect(s, r, peek(q + Q_TO), peek(q + Q_ROOM), peek(q + Q_FULL) != 0) {
             Ok(Some(n)) => (SUCCESS, n),
             Ok(None) => return,
             Err(_) => (ACCESS_VIOLATION, 0),
@@ -218,6 +248,9 @@ fn finish<S: Sys>(s: &S, r: u64) {
 /// file was written, got another date or other attributes is one kind of change, told if any of these is asked for; a folder
 /// in the folder isn't told of as changed when something in it is.
 pub fn ReadDirectoryChangesW<S: Sys>(s: &S, h: u64, to: u64, size: u64, subtree: u64, filter: u64, got: u64, overlapped: u64, routine: u64) -> Answer {
+    asked(s, h, to, size, subtree, filter, got, overlapped, routine, false)
+}
+pub fn asked<S: Sys>(s: &S, h: u64, to: u64, size: u64, subtree: u64, filter: u64, got: u64, overlapped: u64, routine: u64, full: bool) -> Answer {
     let o = match file_of(s, h) { Ok(o) => o, Err(e) => return refuse(s, e) };
     let (size, filter) = (size & 0xFFFFFFFF, filter & 0xFFFFFFFF);
     if peek(o + file::STATE) & file::IS_FOLDER == 0 || peek(o + file::DEVICE) != 0 || filter == 0 || filter & !0x17F != 0 { return fail(s, ERROR_BAD_PARAMETER); }
@@ -239,7 +272,7 @@ pub fn ReadDirectoryChangesW<S: Sys>(s: &S, h: u64, to: u64, size: u64, subtree:
         let mut ticket = 0u64;
         let result = loop {
             if peek(r + R_CLOSED) != 0 { break Ok(None); }
-            match collect(s, peek(r + R_HOST), to, size) { Ok(None) => {} other => break other }
+            match collect(s, r, to, size, full) { Ok(None) => {} other => break other }
             ticket = s.changes(WAIT, peek(r + R_HOST), ticket, 0, 0, 0);
         };
         leave(s, r);
@@ -256,6 +289,7 @@ pub fn ReadDirectoryChangesW<S: Sys>(s: &S, h: u64, to: u64, size: u64, subtree:
     poke(q + Q_OVERLAPPED, overlapped);
     poke(q + Q_ROUTINE, routine);
     poke(q + Q_REQUESTER, s.thread());
+    poke(q + Q_FULL, if full { 1 } else { 0 });
     let mut link = r + R_REQUESTS;
     while peek(link) != 0 { link = peek(link) + Q_NEXT; }
     poke(link, q);

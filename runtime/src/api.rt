@@ -8386,6 +8386,7 @@ pub fn crt_more___telemetry_main_return_trigger(t: u64, a0: u64) -> u64 { let s 
 pub fn crt_more__SetWinRTOutOfMemoryExceptionCallback(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_more::_SetWinRTOutOfMemoryExceptionCallback(&s, a0); finish(&s, m, r) }
 pub fn crt_more_set_unexpected(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_more::set_unexpected(&s, a0); finish(&s, m, r) }
 pub fn crt_more_unexpected(t: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::crt_more::unexpected(&s); finish(&s, m, r) }
+pub fn k_reg_GetFileVersionInfoByHandle(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::k_reg::GetFileVersionInfoByHandle(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn small_WerReportCreate(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::small::WerReportCreate(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn small_WerReportSetParameter(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::small::WerReportSetParameter(&s, a0, a1, a2, a3); finish(&s, m, r) }
 pub fn small_WerReportAddDump(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::small::WerReportAddDump(&s, a0, a1, a2, a3, a4, a5, a6); finish(&s, m, r) }

@@ -597,6 +597,49 @@ static void told(const char *temp) {
     check(SetFileAttributesA(folder, FILE_ATTRIBUTE_READONLY) && GetFileAttributesA(folder) == (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY), "a folder that is read-only");
     check(SetFileAttributesA(folder, FILE_ATTRIBUTE_NORMAL) && GetFileAttributesA(folder) == FILE_ATTRIBUTE_DIRECTORY && SetFileAttributesA(a, FILE_ATTRIBUTE_NORMAL) && !(GetFileAttributesA(a) & 0x2107), "and nothing of that");
 
+    // Another file in the place of one is as old as that was, and has its attributes.
+    char c1[MAX_PATH + 80], c2[MAX_PATH + 80], c3[MAX_PATH + 80];
+    snprintf(c1, sizeof c1, "%s\\There.txt", folder);
+    snprintf(c2, sizeof c2, "%s\\New.txt", folder);
+    snprintf(c3, sizeof c3, "%s\\Backup.txt", folder);
+    h = file(c2, GENERIC_WRITE, 0, CREATE_NEW);
+    WriteFile(h, "new", 3, &n, NULL);
+    CloseHandle(h);
+    check(!ReplaceFileA(c1, c2, NULL, 0, NULL, NULL) && GetLastError() == ERROR_FILE_NOT_FOUND && GetFileAttributesA(c2) != INVALID_FILE_ATTRIBUTES, "nothing to replace");
+    h = file(c1, GENERIC_WRITE, 0, CREATE_NEW);
+    WriteFile(h, "older", 5, &n, NULL);
+    SetFileTime(h, &made, NULL, NULL);
+    CloseHandle(h);
+    SetFileAttributesA(c1, FILE_ATTRIBUTE_HIDDEN);
+    check(ReplaceFileA(c1, c2, c3, 0, NULL, NULL) && GetFileAttributesA(c2) == INVALID_FILE_ATTRIBUTES, "ReplaceFile");
+    h = file(c1, GENERIC_READ, 7, OPEN_EXISTING);
+    check(GetFileSize(h, NULL) == 3 && GetFileTime(h, &x, NULL, NULL) && !CompareFileTime(&x, &made) && GetFileAttributesA(c1) & FILE_ATTRIBUTE_HIDDEN, "keeps the time and the attributes");
+    CloseHandle(h);
+    h = file(c3, GENERIC_READ, 7, OPEN_EXISTING);
+    check(GetFileSize(h, NULL) == 5, "and the backup has the old one");
+    CloseHandle(h);
+    SetFileAttributesA(c1, FILE_ATTRIBUTE_NORMAL);
+    SetFileAttributesA(c3, FILE_ATTRIBUTE_NORMAL);
+
+    // The version of a file by its handle is the one by its name.
+    HMODULE v = LoadLibraryA("version.dll");
+    BOOL (WINAPI *by_handle)(DWORD, HANDLE, void **, DWORD *) = (void *)GetProcAddress(v, "GetFileVersionInfoByHandle");
+    DWORD (WINAPI *size_of)(const char *, DWORD *) = (void *)GetProcAddress(v, "GetFileVersionInfoSizeA");
+    BOOL (WINAPI *by_name)(const char *, DWORD, DWORD, void *) = (void *)GetProcAddress(v, "GetFileVersionInfoA");
+    GetSystemDirectoryA(text, sizeof text);
+    strcat(text, "\\kernel32.dll");
+    void *p1 = NULL, *p2;
+    DWORD n1 = 0, n2 = size_of(text, NULL);
+    p2 = malloc(n2 + 1);
+    h = file(text, GENERIC_READ, 7, OPEN_EXISTING);
+    check(by_handle && n2 && by_name(text, 0, n2, p2) && by_handle(0, h, &p1, &n1) && n1 == n2 && !memcmp(p1, p2, n1), "GetFileVersionInfoByHandle");
+    LocalFree(p1);
+    free(p2);
+    CloseHandle(h);
+    h = file(a, GENERIC_READ, 7, OPEN_EXISTING);
+    check(!by_handle(0, h, &p1, &n1) && GetLastError() == ERROR_RESOURCE_DATA_NOT_FOUND && !p1, "a file without a version");
+    CloseHandle(h);
+
     snprintf(b, sizeof b, "%s\\*", folder);
     d = FindFirstFileA(b, &found);
     do { snprintf(b, sizeof b, "%s\\%s", folder, found.cFileName); DeleteFileA(b); } while (FindNextFileA(d, &found));

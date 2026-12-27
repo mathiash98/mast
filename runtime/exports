@@ -8412,6 +8412,7 @@ mast_crt_more___telemetry_main_return_trigger runtime::api::crt_more___telemetry
 mast_crt_more__SetWinRTOutOfMemoryExceptionCallback runtime::api::crt_more__SetWinRTOutOfMemoryExceptionCallback ii>i
 mast_crt_more_set_unexpected runtime::api::crt_more_set_unexpected ii>i
 mast_crt_more_unexpected runtime::api::crt_more_unexpected i>i
+mast_k_reg_GetFileVersionInfoByHandle runtime::api::k_reg_GetFileVersionInfoByHandle iiiii>i
 mast_small_WerReportCreate runtime::api::small_WerReportCreate iiiii>i
 mast_small_WerReportSetParameter runtime::api::small_WerReportSetParameter iiiii>i
 mast_small_WerReportAddDump runtime::api::small_WerReportAddDump iiiiiiii>i

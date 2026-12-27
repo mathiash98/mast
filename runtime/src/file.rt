@@ -85,6 +85,8 @@ fn bytes<S: Sys>(s: &S, parts: &[(u64, u64)]) -> u64 {
     b.ended()
 }
 pub fn size(path: u64) -> u64 { let mut n = 0u64; while peek8(path + n) != 0 { n += 1; } n }
+/// The folder that a path is in; nothing for one at the top.
+pub fn above<S: Sys>(s: &S, path: u64) -> u64 { let last = name_at(path); bytes(s, &[(path, if last == 0 { 0 } else { last - 1 })]) }
 /// Where the last name of a path starts.
 fn name_at(path: u64) -> u64 {
     let mut i = size(path);

@@ -1272,12 +1272,22 @@ pub fn CopyFileExA<S: Sys>(s: &S, from: u64, to: u64, progress: u64, data: u64, 
     let (a, b) = (name_of(s, from, true)?, name_of(s, to, true)?);
     copied_with(s, a, b, flags & 1 != 0, Progress { kind: if progress != 0 { 1 } else { 0 }, f: progress, data, cancel })
 }
-/// The replaced file goes to the backup, if one is named, and the replacement takes its place.
+/// The replaced file goes to the backup, if one is named, and the replacement takes its place, with the time of creation and the
+/// attributes of the one that was there. Without a file to replace nothing is done.
 fn replaced<S: Sys>(s: &S, old: Wide, new: Wide, backup: Wide) -> Answer {
+    let was = match found(s, old) { Ok(f) => f, Err(e) => return refuse(s, e) };
+    if was.stat.kind == FOLDER { return fail(s, ERROR_DENIED); }
+    let (bits, created) = (file::attributes(s, was.root, &was.stat), was.stat.created);
+    if let Err(e) = found(s, new) { return refuse(s, e); }
     if backup.count != 0 {
         if moved(s, old, backup, 1)? == 0 { set_last_error(s, 1176); return Ok(0); }
     }
     if moved(s, new, old, 1)? == 0 { set_last_error(s, if backup.count != 0 { 1177 } else { 1176 }); return Ok(0); }
+    // It is replaced by now: what can't be kept is no failure.
+    if let Ok(h) = opened(s, old, 0x100, 0) {
+        if let Ok(o) = file_of(s, h) { let _ = file::set_times(s, o, Some(created), None, None); let _ = file::set_attributes(s, o, bits); }
+        object::close(s, h);
+    }
     Ok(1)
 }
 pub fn ReplaceFileW<S: Sys>(s: &S, old: u64, new: u64, backup: u64, _flags: u64, _exclude: u64, _reserved: u64) -> Answer {
