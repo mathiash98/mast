@@ -16,6 +16,7 @@
 #include <wincred.h>
 #include <wincrypt.h>
 #include <dbghelp.h>
+#include <wtsapi32.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -1477,6 +1478,21 @@ static void small() {
             CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 8, &w, &n)); // WTSConnectState
             IS(n, 4); IS(*(DWORD *)w, 0);
             pWTSFreeMemory(w);
+            // WTSSessionInfo and WTSSessionInfoEx: by the second a program asks whether the screen is locked.
+            FILETIME ft; GetSystemTimeAsFileTime(&ft); LONGLONG now = (LONGLONG)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 24, &w, &n)); IS(n, sizeof(WTSINFOW));
+            if (n == sizeof(WTSINFOW)) { auto *i = (WTSINFOW *)w; CHECK(i->State == WTSActive && i->SessionId == 1 && !wcscmp(i->UserName, name) && !wcscmp(i->WinStationName, L"Console") && i->Domain[0]); CHECK(i->LogonTime.QuadPart > 0 && i->LogonTime.QuadPart < now && i->CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 25, &w, &n)); IS(n, sizeof(WTSINFOEXW));
+            if (n == sizeof(WTSINFOEXW)) { auto *i = (WTSINFOEXW *)w; auto &d = i->Data.WTSInfoExLevel1; IS(i->Level, 1); CHECK(d.SessionId == 1 && d.SessionState == WTSActive && d.SessionFlags == WTS_SESSIONSTATE_UNLOCK && !wcscmp(d.UserName, name) && !wcscmp(d.WinStationName, L"Console") && d.DomainName[0]); CHECK(d.LogonTime.QuadPart > 0 && d.LogonTime.QuadPart < now && d.CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            FROM("wtsapi32.dll", BOOL, WTSQuerySessionInformationA, (HANDLE, DWORD, int, LPWSTR *, DWORD *)) {
+                CHECK(pWTSQuerySessionInformationA(NULL, (DWORD)-1, 25, &w, &n)); IS(n, sizeof(WTSINFOEXA));
+                if (n == sizeof(WTSINFOEXA)) { auto &d = ((WTSINFOEXA *)w)->Data.WTSInfoExLevel1; CHECK(!strcmp(d.WinStationName, "Console") && d.UserName[0] && d.CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+                CHECK(pWTSQuerySessionInformationA(NULL, (DWORD)-1, 24, &w, &n)); IS(n, sizeof(WTSINFOA));
+                if (n == sizeof(WTSINFOA)) { auto *i = (WTSINFOA *)w; CHECK(!strcmp(i->WinStationName, "Console") && i->UserName[0] && i->CurrentTime.QuadPart >= now); pWTSFreeMemory(w); }
+            }
+            CHECK(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 29, &w, &n)); CHECK(n == 1 && !*(BYTE *)w); pWTSFreeMemory(w);      // WTSIsRemoteSession
+            FAILS(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 17, &w, &n), ERROR_NOT_SUPPORTED);
+            FAILS(pWTSQuerySessionInformationW(NULL, (DWORD)-1, 99, &w, &n), ERROR_INVALID_PARAMETER);
         }
         FROM("wtsapi32.dll", BOOL, WTSQueryUserToken, (ULONG, HANDLE *)) { HANDLE h; FAILS(pWTSQueryUserToken(1, &h), ERROR_PRIVILEGE_NOT_HELD); }
     } }
