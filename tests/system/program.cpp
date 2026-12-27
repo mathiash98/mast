@@ -1795,6 +1795,26 @@ static void small() {
         FROM("ktmw32.dll", BOOL, CommitTransaction, (HANDLE)) CHECK(pCommitTransaction(h));
         CloseHandle(h);
     } }
+    // No service for wireless networks runs, so that no handle is right; and each name is there, as Steam looks for them.
+    { FROM("wlanapi.dll", DWORD, WlanOpenHandle, (DWORD, void *, DWORD *, HANDLE *)) {
+        DWORD version = 0;
+        HANDLE h = (HANDLE)5;
+        IS(pWlanOpenHandle(2, NULL, &version, &h), ERROR_SERVICE_NOT_ACTIVE);
+        CHECK(!h);
+        const GUID g = {};
+        FROM("wlanapi.dll", DWORD, WlanQueryInterface, (HANDLE, const GUID *, int, void *, DWORD *, void **, int *)) {
+            DWORD n = 0;
+            void *data = NULL;
+            IS(pWlanQueryInterface((HANDLE)4, &g, 7, NULL, &n, &data, NULL), ERROR_INVALID_HANDLE);
+        }
+        FROM("wlanapi.dll", DWORD, WlanScan, (HANDLE, const GUID *, void *, void *, void *)) IS(pWlanScan((HANDLE)4, &g, NULL, NULL, NULL), ERROR_INVALID_HANDLE);
+        for (auto name : { "WlanSetInterface", "WlanGetInterfaceCapability", "WlanGetNetworkBssList", "WlanConnect", "WlanDisconnect", "WlanGetProfileList", "WlanGetProfile", "WlanSetProfile", "WlanDeleteProfile" }) from("wlanapi.dll", name, (FARPROC)NULL);
+    } }
+    { FROM("qwave.dll", BOOL, QOSSetFlow, (HANDLE, ULONG, int, ULONG, void *, DWORD, OVERLAPPED *)) {
+        DWORD kind = 0;
+        SetLastError(0);
+        CHECK(!pQOSSetFlow((HANDLE)4, 1, 0, sizeof kind, &kind, 0, NULL) && GetLastError() == ERROR_INVALID_HANDLE);
+    } }
     // Every one of these DLLs is there, with something that programs import.
     static const char *const others[][2] = {
         { "urlmon.dll", "ObtainUserAgentString" }, { "cryptbase.dll", "SystemFunction036" }, { "cryptsp.dll", "CryptGetHashParam" },

@@ -6,3 +6,4 @@ QOSCreateHandle bool(ptr,ptr) stub 0 1068
 QOSCloseHandle bool(handle) stub 0 6
 QOSAddSocketToFlow bool(handle,u64,ptr,u32,u32,ptr) stub 0 6
 QOSRemoveSocketFromFlow bool(handle,u64,u32,u32) stub 0 6
+QOSSetFlow bool(handle,u32,u32,u32,ptr,u32,ptr) stub 0 6
