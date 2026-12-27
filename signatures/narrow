@@ -20,7 +20,7 @@ size NtFlushInstructionCache RtlAllocateHeap RtlReAllocateHeap RtlSizeHeap RtlMo
 # These are of the x64 way of exceptions, or have no 32-bit export.
 only64 RtlRestoreContext RtlLookupFunctionEntry RtlVirtualUnwind RtlUnwindEx RtlAddFunctionTable RtlDeleteFunctionTable \
     RtlAddGrowableFunctionTable RtlGrowFunctionTable RtlDeleteGrowableFunctionTable RtlCopyMemory __C_specific_handler \
-    MastCallCatch _setjmpex
+    MastCallCatch _setjmpex RtlIsEcCode
 RtlFindCharInUnicodeString status(u32,in:UNICODE_STRING,in:UNICODE_STRING,ptr)
 RtlFindMessage status(ptr,u32,u32,u32,out:ptr)
 NtCreateFile status(out:handle,u32,in:OBJECT_ATTRIBUTES,out:IO_STATUS_BLOCK,ptr,u32,u32,u32,u32,ptr,u32)

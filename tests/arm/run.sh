@@ -39,6 +39,9 @@ if [ "$(lipo -archs "$mast")" = x86_64 ]; then
     "$tools/arm64ec-w64-mingw32-clang" -O1 tests/arm/ec/hello.c -o "$out/ec/hello.exe" || exit 1
     said=$(timeout 60 "$mast" run "$out/ec/hello.exe" 2>&1) && failed=$((failed + 1))
     [[ $said == *"ARM64EC"*"arm64 build runs"* ]] && echo "ARM64EC programs are refused by name" || { echo "FAILED: an ARM64EC program with Rosetta 2: $said"; failed=$((failed + 1)); }
+    "$tools/aarch64-w64-mingw32-clang" -O1 tests/arm/ec/hello.c -o "$out/ec/arm64.exe" || exit 1
+    said=$(timeout 60 "$mast" run "$out/ec/arm64.exe" 2>&1) && failed=$((failed + 1))
+    [[ $said == *"doesn't run this kind of Windows program"* ]] && echo "ARM64 programs are refused" || { echo "FAILED: an ARM64 program with Rosetta 2: $said"; failed=$((failed + 1)); }
     exit $failed
 fi
 try() { # name, program

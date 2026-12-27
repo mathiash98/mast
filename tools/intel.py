@@ -35,6 +35,8 @@ CHANGES = [
     ('runtime/imports', 'mast_keychain_names runtime::host::mast_keychain_names i>i\n', ''),
     ('runtime/imports', 'SecItemCopyMatching runtime::host::SecItemCopyMatching ii>i\nSecItemAdd runtime::host::SecItemAdd ii>i\n', ''),
     ('runtime/src/start.rt', 'if !s.arm() && crate::translations::use_cached(s) {', 'if false {'),
+    # An ARM64 program can't run in an x86 process, and has no mast-host here.
+    ('runtime/src/launch.rt', 'if (h.machine != 0x8664 && h.machine != 0x14C && !arm)', 'if (h.machine != 0x8664 && h.machine != 0x14C)'),
     # The stubs find the thread's records in its TEB.
     ('runtime/src/process.rt', '    poke(t + TEB, teb);\n', '    poke(t + TEB, teb);\n    poke(teb + 0x18F8, t);\n'),
     ('runtime/src/threads.rt', 'if (s.arm() || s.mixed()) && peek(t + IN_GUEST) == 1 { s.stop_now(t); }', 'if peek(t + IN_GUEST) == 1 { s.stop_now(t); }'),
