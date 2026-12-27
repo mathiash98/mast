@@ -482,14 +482,17 @@ fn expand<S: Sys>(s: &S, w: u64, t: u64, n: u64, how: u64, cause: u64, by_messag
     let tell_it = !by_message || peek(n + N_STATE) & TVIS_EXPANDEDONCE == 0;
     let action = if want { 2 } else { 1 };
     let _ = cause;
-    if tell_it && tell_expand(s, w, n, TVN_ITEMEXPANDINGA, action) & 0xFFFFFFFF != 0 { return false; }
+    let nid = id(n);
+    if tell_it && tell_expand(s, w, n, TVN_ITEMEXPANDINGA, action) & 0xFFFFFFFF != 0 || !alive(w, t) { return false; }
+    let n = node(t, nid);
+    if n == 0 { return false; }
     if want {
         poke(n + N_STATE, peek(n + N_STATE) | TVIS_EXPANDED | TVIS_EXPANDEDONCE | if how & 0x4000 != 0 { TVIS_EXPANDPARTIAL } else { 0 });
     } else {
         poke(n + N_STATE, peek(n + N_STATE) & !(TVIS_EXPANDED | TVIS_EXPANDPARTIAL));
         // The selection inside goes to the item closed.
         let sel = node(t, peek(t + T_SEL));
-        if sel != 0 && inside(sel, n) { let _ = select(s, w, t, n, TVC_UNKNOWN); }
+        if sel != 0 && inside(sel, n) { let _ = select(s, w, t, n, TVC_UNKNOWN); if !alive(w, t) || node(t, nid) != n { return false; } }
         if how & 0x8000 != 0 {
             // TVE_COLLAPSERESET: the children go, and the item may be expanded again as if for the first time.
             delete_children(s, w, t, n);
@@ -497,7 +500,7 @@ fn expand<S: Sys>(s: &S, w: u64, t: u64, n: u64, how: u64, cause: u64, by_messag
         }
     }
     dirty(t);
-    if tell_it { let _ = tell_expand(s, w, n, TVN_ITEMEXPANDEDA, action); }
+    if tell_it { let _ = tell_expand(s, w, n, TVN_ITEMEXPANDEDA, action); if !alive(w, t) { return true; } }
     let most = vis_count(t) as i64 - rows_shown(s, w, t) as i64;
     if peek(t + T_TOP) as i64 > most { poke(t + T_TOP, if most < 0 { 0 } else { most as u64 }); }
     update_bars(s, w, t);
@@ -512,21 +515,32 @@ fn inside(n: u64, ancestor: u64) -> bool {
 
 // Selection.
 
+/// Whether the control is still there after the parent was told of something.
+fn alive(w: u64, t: u64) -> bool { peek(w + window::W_STATE) == t }
 /// The caret moved: TVN_SELCHANGING, which may refuse it, then TVN_SELCHANGED.
 fn select<S: Sys>(s: &S, w: u64, t: u64, n: u64, cause: u64) -> bool {
     let old = node(t, peek(t + T_SEL));
     if old == n { return true; }
-    if tell(s, w, TVN_SELCHANGINGA, cause, old, n) & 0xFFFFFFFF != 0 { return false; }
+    // The parent may delete items each time: they are looked up again by their handles.
+    let (oi, ni) = (if old == 0 { 0 } else { id(old) }, if n == 0 { 0 } else { id(n) });
+    if tell(s, w, TVN_SELCHANGINGA, cause, old, n) & 0xFFFFFFFF != 0 || !alive(w, t) { return false; }
+    let (old, n) = (node(t, oi), node(t, ni));
+    if n == 0 && ni != 0 { return false; }
     if old != 0 { poke(old + N_STATE, peek(old + N_STATE) & !TVIS_SELECTED); }
     poke(t + T_SEL, if n == 0 { 0 } else { id(n) });
     if n != 0 { poke(n + N_STATE, peek(n + N_STATE) | TVIS_SELECTED); }
     // TVS_SINGLEEXPAND: the item opens and the last one closes, as TVN_SINGLEEXPAND allows.
     if n != 0 && st(w) & TVS_SINGLEEXPAND != 0 && cause == TVC_BYMOUSE {
         let r = tell(s, w, TVN_SINGLEEXPAND, cause, old, n) & 0xFFFFFFFF;
+        if !alive(w, t) { return false; }
+        let (old, n) = (node(t, oi), node(t, ni));
+        if n == 0 { return false; }
         // TVNRET_SKIPOLD 1, TVNRET_SKIPNEW 2.
         if old != 0 && r & 1 == 0 && !inside(n, old) && expanded(old) { let _ = expand(s, w, t, old, 1, cause, false); }
-        if r & 2 == 0 { let _ = expand(s, w, t, n, 2, cause, false); }
+        if r & 2 == 0 && alive(w, t) { let _ = expand(s, w, t, node(t, ni), 2, cause, false); }
+        if !alive(w, t) { return false; }
     }
+    let (old, n) = (node(t, oi), node(t, ni));
     if n != 0 { let _ = ensure_visible(s, w, t, n); }
     tree_redraw(s, w, t);
     let _ = tell(s, w, TVN_SELCHANGEDA, cause, old, n);
@@ -903,6 +917,19 @@ fn edit_label<S: Sys>(s: &S, w: u64, t: u64, n: u64) -> u64 {
     let _ = ensure_visible(s, w, t, n);
     let ansi = common::ansi(w);
     let mark = window::room_mark(s);
+    // The edit is there before the parent is asked, which may limit it or change its text, and shows after.
+    let nid = id(n);
+    let i = index_of(t, n);
+    let (_, _, _, lr) = parts(s, w, t, n, row_top(s, w, t, i));
+    let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
+    let initial = window::room_text(s, text_of(s, w, t, n), false);
+    let width = { let v = lr.width() + 40; let c = window::client_rect(w); if lr.l + v > c.r { if c.r - lr.l > 40 { c.r - lr.l } else { 40 } } else { v } };
+    // WS_CHILD | WS_BORDER | ES_AUTOHSCROLL.
+    let e = window::CreateWindowExW(s, 0, name, initial, 0x40000000 | 0x800000 | 0x80, lr.l as u64, lr.t as u64, width as u64, lr.height() as u64, handle(w), 0, peek(w + window::W_INSTANCE), 0).unwrap_or(0);
+    if e == 0 { window::room_back(s, mark); return 0; }
+    let _ = window::SendMessageW(s, e, 0x30, common::font(s, w), 0);
+    poke(t + T_EDIT, e);
+    poke(t + T_EDIT_ITEM, nid);
     // TVN_BEGINLABELEDIT with NMTVDISPINFO's item: nonzero refuses.
     let nm = common::header(s, w, if ansi { TVN_BEGINLABELEDITA } else { TVN_BEGINLABELEDITA - 49 }, 24 + 56);
     let tv = nm + 24;
@@ -914,20 +941,17 @@ fn edit_label<S: Sys>(s: &S, w: u64, t: u64, n: u64) -> u64 {
     poke(tv + 24, window::room_text(s, text, ansi));
     poke(tv + 48, peek(n + N_PARAM));
     let refused = common::send_notify(s, w, 0, nm).unwrap_or(0) & 0xFFFFFFFF != 0;
-    if refused { window::room_back(s, mark); return 0; }
-    let i = index_of(t, n);
-    let (_, _, _, lr) = parts(s, w, t, n, row_top(s, w, t, i));
-    let name = window::room_text(s, crate::own::ascii(s, b"Edit"), false);
-    let initial = window::room_text(s, text, false);
-    let width = { let v = lr.width() + 40; let c = window::client_rect(w); if lr.l + v > c.r { if c.r - lr.l > 40 { c.r - lr.l } else { 40 } } else { v } };
-    // WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL.
-    let e = window::CreateWindowExW(s, 0, name, initial, 0x40000000 | 0x10000000 | 0x800000 | 0x80, lr.l as u64, lr.t as u64, width as u64, lr.height() as u64, handle(w), 0, peek(w + window::W_INSTANCE), 0).unwrap_or(0);
     window::room_back(s, mark);
-    if e == 0 { return 0; }
-    let _ = window::SendMessageW(s, e, 0x30, common::font(s, w), 0);
+    // The parent may have ended it as well, or the control.
+    if !alive(w, t) || peek(t + T_EDIT) != e { return 0; }
+    if refused || record(s, e) == 0 {
+        poke(t + T_EDIT, 0);
+        poke(t + T_EDIT_ITEM, 0);
+        let _ = window::DestroyWindow(s, e);
+        return 0;
+    }
     let _ = window::SendMessageW(s, e, 0xB1, 0, 0xFFFFFFFFFFFFFFFF);
-    poke(t + T_EDIT, e);
-    poke(t + T_EDIT_ITEM, id(n));
+    let _ = window::ShowWindow(s, e, 8);
     if let Some(m) = crate::module::loaded(s, crate::own::ascii(s, b"comctl32.dll")) {
         let p = crate::module::own(s, m, b"MastTreeEditProc");
         let _ = common::SetWindowSubclass(s, e, p, handle(w), 0);
@@ -1000,11 +1024,15 @@ fn press<S: Sys>(s: &S, w: u64, t: u64, x: i64, y: i64, right: bool, double: boo
     end_edit(s, w, t, true);
     if !focused(t) { let _ = window::SetFocus(s, hw)?; }
     let (flags, n) = hit(s, w, t, x, y);
+    // A parent that hears of a click may make the tree anew: the item is looked up again by its handle.
+    let nid = if n == 0 { 0 } else { id(n) };
+    let again = || -> u64 { if alive(w, t) { node(t, nid) } else { 0 } };
     if right {
         // A right click marks the item while the parent handles NM_RCLICK, then WM_CONTEXTMENU if it doesn't.
         if n != 0 { poke(t + T_DROP, id(n)); redraw_node(s, w, t, n); }
         let r = common::notify(s, w, if double { common::NM_RDBLCLK } else { common::NM_RCLICK })?;
-        if n != 0 { poke(t + T_DROP, 0); redraw_node(s, w, t, n); }
+        if !alive(w, t) { return Ok(()); }
+        if n != 0 { poke(t + T_DROP, 0); let n = again(); if n != 0 { redraw_node(s, w, t, n); } }
         if r & 0xFFFFFFFF == 0 && !double {
             let (ox, oy) = window::client_origin(s, w);
             let _ = window::send(s, w, 0x7B, hw, (((x + ox) as u64) & 0xFFFF) | ((((y + oy) as u64) & 0xFFFF) << 16));
@@ -1017,19 +1045,21 @@ fn press<S: Sys>(s: &S, w: u64, t: u64, x: i64, y: i64, right: bool, double: boo
     }
     if double {
         if common::notify(s, w, common::NM_DBLCLK)? & 0xFFFFFFFF != 0 { return Ok(()); }
-        if flags & (2 | 4 | 0x20) != 0 && flags & 0x40 == 0 { let _ = expand(s, w, t, n, 3, TVC_BYMOUSE, false); }
+        if flags & (2 | 4 | 0x20) != 0 && flags & 0x40 == 0 { let _ = expand(s, w, t, again(), 3, TVC_BYMOUSE, false); }
         return Ok(());
     }
     if flags & 0x10 != 0 { let _ = expand(s, w, t, n, 3, TVC_BYMOUSE, false); return Ok(()); }
     if flags & 0x40 != 0 && st(w) & TVS_CHECKBOXES != 0 {
         let _ = common::notify(s, w, common::NM_CLICK)?;
-        toggle_check(s, w, t, n);
+        let n = again();
+        if n != 0 { toggle_check(s, w, t, n); }
         return Ok(());
     }
     if flags & 8 != 0 && st(w) & TVS_FULLROWSELECT == 0 { let _ = common::notify(s, w, common::NM_CLICK)?; return Ok(()); }
     poke(t + T_DOWN_WAS, if peek(t + T_SEL) == id(n) { 1 } else { 0 });
     let _ = select(s, w, t, n, TVC_BYMOUSE);
-    poke(t + T_DOWN, id(n));
+    if again() == 0 { return Ok(()); }
+    poke(t + T_DOWN, nid);
     poke(t + T_DOWN_X, x as u64);
     poke(t + T_DOWN_Y, y as u64);
     let _ = window::SetCapture(s, hw)?;
@@ -1118,6 +1148,8 @@ pub fn proc<S: Sys>(s: &S, hw: u64, m: u64, wp: u64, lp: u64) -> Answer {
         0x0F | 0x318 => { let (dc, ps, mark) = begin(s, hw, m, wp); paint(s, w, t, dc)?; end(s, hw, m, ps, mark); Ok(0) }
         0x14 => Ok(1),
         0x05 => { update_bars(s, w, t); tree_redraw(s, w, t); Ok(0) }
+        // WM_DESTROY: the parent hears of the items for the last time, and may give back what it has for them. No item is selected on the way.
+        0x02 => { poke(t + T_SEL, 0); delete_children(s, w, t, root(t)); Ok(0) }
         0x7D => { dirty(t); update_bars(s, w, t); tree_redraw(s, w, t); Ok(0) }
         0x30 => { crate::controls::set_font(s, w, wp, lp); update_bars(s, w, t); tree_redraw(s, w, t); Ok(0) }
         0x31 => Ok(peek(w + window::W_FONT)),
