@@ -193,6 +193,15 @@ static void disks() {
     WCHAR name[40] = {}; CHECK(DeviceIoControl(c, 0x4D0008, NULL, 0, name, sizeof name, &n, NULL)); CHECK(!wcscmp(name + 1, L"\\Device\\HarddiskVolume3")); IS(name[0], 2 * wcslen(name + 1)); CloseHandle(c);
     // With a separator it is the root folder.
     HANDLE r = CreateFileA("\\\\.\\C:\\", 0, 3, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL); BY_HANDLE_FILE_INFORMATION info; CHECK(r != INVALID_HANDLE_VALUE && GetFileInformationByHandle(r, &info) && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY); CloseHandle(r);
+    // The same volume by NT's names for it, and what follows GLOBALROOT is no folder of a drive.
+    for (const char *there : { "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Windows\\System32\\kernel32.dll", "\\\\.\\GLOBALROOT\\Device\\HarddiskVolume3\\Windows\\System32\\kernel32.dll", "\\\\?\\HarddiskVolume3\\Windows\\System32\\kernel32.dll", "\\\\?\\GLOBALROOT\\??\\C:\\Windows\\System32\\kernel32.dll" }) {
+        HANDLE f = CreateFileA(there, GENERIC_READ, 3, NULL, OPEN_EXISTING, 0, NULL); CHECK(f != INVALID_HANDLE_VALUE);
+        WCHAR full[300] = {}; CHECK(GetFinalPathNameByHandleW(f, full, 300, 0) != 0); CHECK(!_wcsnicmp(full, L"\\\\?\\C:\\Windows\\", 15)); CloseHandle(f);
+    }
+    HANDLE z = CreateFileA("\\\\?\\GLOBALROOT\\Device\\Null", GENERIC_WRITE, 3, NULL, OPEN_ALWAYS, 0, NULL); CHECK(z != INVALID_HANDLE_VALUE); CHECK(WriteFile(z, "x", 1, &n, NULL) && n == 1); CloseHandle(z);
+    CHECK(GetFileAttributesA("C:\\Null") == INVALID_FILE_ATTRIBUTES);
+    CHECK(CreateFileA("\\\\?\\GLOBALROOT\\Nothing.txt", GENERIC_WRITE, 3, NULL, CREATE_ALWAYS, 0, NULL) == INVALID_HANDLE_VALUE); CHECK(GetFileAttributesA("C:\\Nothing.txt") == INVALID_FILE_ATTRIBUTES);
+    CHECK(CreateFileA("\\\\?\\GLOBALROOT\\Device\\HarddiskVolume26\\x", GENERIC_READ, 3, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE);
 }
 // DLLs that others bring with them, which programs look for without loading them.
 // The PEB leads to the loader's lock, whose RTL_CRITICAL_SECTION tells the thread that has it.
@@ -518,6 +527,8 @@ static void process() {
             HANDLE h = NULL; ULONG_PTR io[2];
             IS(pNtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &a, io, 7, 0x21), 0); CloseHandle(h);
             CHECK(pNtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &x, io, 7, 0x21) < 0);
+            WCHAR volume[] = L"\\Device\\HarddiskVolume3\\Windows"; U v = { sizeof volume - 2, sizeof volume, volume }; a.name = &v;
+            IS(pNtOpenFile(&h, FILE_LIST_DIRECTORY | SYNCHRONIZE, &a, io, 7, 0x21), 0); CloseHandle(h);
         }
     }
     PROCESS_POWER_THROTTLING_STATE t = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, 1, 0 };

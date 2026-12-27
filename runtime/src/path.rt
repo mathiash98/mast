@@ -108,8 +108,28 @@ pub fn full<S: Sys>(s: &S, path: Wide) -> Wide {
     b.done()
 }
 
+/// A path as the drive's, if it goes by one of NT's own names: `\Device\HarddiskVolume3\Games` is `\??\C:\Games`, and what follows
+/// `GLOBALROOT`, as in `\\?\GLOBALROOT\Device\HarddiskVolume3\Games`, is a name from the root of them all. Any other stays.
+fn plain_name<S: Sys>(s: &S, path: Wide) -> Wide {
+    if path.get(0) != SLASH { return path; }
+    let prefixed = |w: Wide| -> bool { w.starts(b"\\??\\") || w.starts(b"\\\\?\\") || w.starts(b"\\\\.\\") };
+    let from_root = if prefixed(path) { path.from(3) } else { path };
+    let path = if from_root.starts(b"\\GLOBALROOT\\") { from_root.from(11) } else { path };
+    let volume = if prefixed(path) { path.from(4) } else { path.from(1) };
+    let volume = if volume.starts(b"Device\\") { volume.from(7) } else if prefixed(path) { volume } else { return path };
+    if !volume.starts(b"HarddiskVolume") { return path; }
+    let name = volume.first(volume.find(SLASH));
+    let mut b = Buffer::new(s);
+    b.ascii(b"\\??\\");
+    // Without a separator it is the volume itself, else a file on it, as with a drive's letter.
+    match crate::disk::named(s, name) { Some(letter) => { b.unit(letter); b.unit(58); }, None => return path }
+    b.wide(volume.from(name.count));
+    b.done()
+}
+
 /// What a full path names. It may have `\\?\`, `\\.\` or `\??\` before it.
 pub fn locate<S: Sys>(s: &S, path: Wide) -> Result<Spot, u64> {
+    let path = plain_name(s, path);
     let prefixed = path.starts(b"\\??\\") || path.starts(b"\\\\?\\") || path.starts(b"\\\\.\\");
     let rest = if prefixed { path.from(4) } else { path };
     if rest.count == 0 { return Err(OBJECT_NAME_INVALID); }

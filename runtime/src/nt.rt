@@ -44,8 +44,8 @@ fn file_spot<S: Sys>(s: &S, at: u64) -> Result<Result<path::Spot, u64>, Fault> {
             b.wide(name.from(10));
             return Ok(path::locate(s, b.done()));
         }
-        // The NT form is required here: `\??\` before a drive, or `\Device`.
-        if !name.starts(b"\\??\\") && !name.starts(b"\\Device\\") && !name.starts(b"\\DosDevices\\") { return Ok(Err(OBJECT_PATH_SYNTAX_BAD)); }
+        // The NT form is required here: `\??\` before a drive, or `\Device`, or `\GLOBALROOT`.
+        if !name.starts(b"\\??\\") && !name.starts(b"\\Device\\") && !name.starts(b"\\DosDevices\\") && !name.starts(b"\\GLOBALROOT\\") { return Ok(Err(OBJECT_PATH_SYNTAX_BAD)); }
         if name.starts(b"\\DosDevices\\") {
             let mut b = Buffer::new(s);
             b.ascii(b"\\??\\");
