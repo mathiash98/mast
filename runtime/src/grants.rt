@@ -108,6 +108,9 @@ fn name_drive<S: Sys>(s: &S, t: u64, letter: u64) {
 }
 fn name_of(t: u64, drive: u64) -> Wide { let at = t + NAMES + 16 * (drive - 65); Wide { at: peek(at), count: peek(at + 8) } }
 
+/// The name that the folder of a drive has on it, or nothing where the folder is the drive's root.
+pub fn folder_of<S: Sys>(s: &S, drive: u64) -> Wide { if drive < FIRST || drive > LAST { Wide { at: 0, count: 0 } } else { name_of(table(s), drive) } }
+
 /// Of a path below a drive's root, the drive as `file` has it and the rest: on a drive whose folder has a name, what is below
 /// that name is in the folder, and all else in the drive's own root.
 pub fn below<S: Sys>(s: &S, drive: u64, path: Wide) -> (u64, Wide) {

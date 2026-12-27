@@ -1196,8 +1196,10 @@ fn reparse_data<S: Sys>(s: &S, o: u64) -> Result<(u64, u64), u64> {
     let relative = peek8(text) != 47;
     let mut from = text;
     if !relative {
-        let mut letter = 65u64;
-        while letter <= 90 && from == text {
+        // The drive that the link was opened on first: several letters may be of one folder.
+        let mut next = 64u64;
+        while next <= 90 && from == text {
+            let letter = if next == 64 { peek(o + file::DRIVE) } else { next };
             let root = path::root(s, letter);
             if root != 0 {
                 if let Ok(top) = s.path_of(root) {
@@ -1205,12 +1207,14 @@ fn reparse_data<S: Sys>(s: &S, o: u64) -> Result<(u64, u64), u64> {
                     if file::size(text) >= n && crate::own::same(top, text, n) && (peek8(text + n) == 47 || peek8(text + n) == 0) && n > 1 {
                         print.unit(letter);
                         print.unit(58);
-                        if peek8(text + n) == 0 { print.unit(92); }
+                        let own = crate::grants::folder_of(s, letter);
+                        if own.count != 0 { print.unit(92); print.wide(own); }
+                        if peek8(text + n) == 0 && own.count == 0 { print.unit(92); }
                         from = text + n;
                     }
                 }
             }
-            letter += 1;
+            next += 1;
         }
         if from == text { return Err(ACCESS_DENIED); }
     }

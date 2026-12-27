@@ -5,7 +5,8 @@
 // that programs wait for. It opens no window.
 //   share.exe             all of it; it starts itself for the other process
 //   share.exe refused     where the system refuses names: what one process does alone still works, and the rest fails politely
-//   share.exe late        a shared texture after an ordinary one was asked for the same interface
+//   share.exe late        a shared texture after an ordinary one was asked for the same interface, and what every engine says of
+//                         resources that it could have given up and of the end of its work
 
 #include <windows.h>
 #include <initguid.h>
@@ -558,6 +559,23 @@ static void refused() {
 }
 
 static void late() {
+    {
+        D11 b;
+        P<IDXGIDevice2> g;
+        OK(g.of(b.d.p));
+        P<ID3D11Texture2D> t;
+        OK(b.texture(0, t));
+        P<IDXGIResource> r;
+        OK(r.of(t.p));
+        IDXGIResource *one[] = { r };
+        BOOL lost = 0x5A5A5A5A;
+        OK(g->OfferResources(1, one, DXGI_OFFER_RESOURCE_PRIORITY_NORMAL));
+        OK(g->ReclaimResources(1, one, &lost));
+        CHECK(lost == FALSE, "%x", lost);
+        OK(g->ReclaimResources(1, one, nullptr));
+        for (int i = 0; i < 20; i++) { b.fill(t, i); b.finish(); }
+        IS(g->EnqueueSetEvent(nullptr), E_INVALIDARG);
+    }
     D11 a;
     P<ID3D11Texture2D> plain, shared, opened;
     P<IDXGIResource> first, r;

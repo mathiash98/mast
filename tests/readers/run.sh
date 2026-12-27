@@ -18,7 +18,10 @@ mkdir -p "$out/made"
 python3 "$root/tests/msi/make.py" "$out/made" "$out/none" "$out/none" > /dev/null
 failed=0
 for cab in "$out"/made/*.cab "$@"; do
-  "$out/unpack" "$cab" > "$out/ours" && python3 -I "$here/judge.py" "$cab" "$out/ours" || { echo "$(basename "$cab"): FAILED"; failed=1; }
+  # One of a set has parts of files that others go on with, which tests/msi/run.sh sees to. The flags are at 30: 1 for one before, 2 for a next.
+  if [ $(($(od -An -tu1 -j30 -N1 "$cab") & 3)) = 0 ]; then
+    "$out/unpack" "$cab" > "$out/ours" && python3 -I "$here/judge.py" "$cab" "$out/ours" || { echo "$(basename "$cab"): FAILED"; failed=1; }
+  fi
   "$out/unpack" -b 20000 "$cab" || failed=1
 done
 clang -O2 -Wall -Werror -fsanitize=address -I "$root/build/readers" "$here/text.c" "$root/build/readers/libreaders.a" -o "$out/text"

@@ -770,6 +770,9 @@ fn by_root<S: Sys>(s: &S, o: u64, full: Wide, real: u64) -> Option<Wide> {
     let (rest, _) = text::widen(s, text::UTF8, real + n, file::size(real) - n);
     let mut b = Buffer::new(s);
     b.wide(full.first(2));
+    // A folder that a person picked is one on its drive too.
+    let own = crate::grants::folder_of(s, peek(o + file::DRIVE));
+    if own.count != 0 { b.unit(92); b.wide(own); }
     for i in 0..rest.count { let c = rest.get(i); b.unit(if c == 47 { 92 } else { c }); }
     Some(b.done())
 }

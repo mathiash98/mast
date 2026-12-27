@@ -189,6 +189,19 @@ pub fn put_servers<S: Sys>(s: &S, n: &Facts, index: u64, base: u64, to: u64, fir
 /// How many IPv4 servers of names there are after the first.
 pub fn more_servers(n: &Facts, index: u64) -> u64 { let c = count_facts(n, index, F_NAMES, AF_INET); if c == 0 { 0 } else { c - 1 } }
 
+/// The addresses of all servers of names, IPv4, each once and as the network has them, in `to` if it isn't 0. How many.
+pub fn server_addresses(n: &Facts, to: u64) -> u64 {
+    let (mut count, mut i) = (0u64, next_fact(n, 0, 0, F_NAMES, AF_INET));
+    while i < n.count {
+        let address = peek32(n.at + F_SIZE * i + F_VALUE + 4);
+        let (mut known, mut k) = (false, next_fact(n, 0, 0, F_NAMES, AF_INET));
+        while k < i { if peek32(n.at + F_SIZE * k + F_VALUE + 4) == address { known = true; } k = next_fact(n, k + 1, 0, F_NAMES, AF_INET); }
+        if !known { if to != 0 { poke32(to + 4 * count, address); } count += 1; }
+        i = next_fact(n, i + 1, 0, F_NAMES, AF_INET);
+    }
+    count
+}
+
 pub fn c_length(at: u64) -> u64 { let mut n = 0u64; while peek8(at + n) != 0 { n += 1; } n }
 /// Whether two C strings are the same.
 fn same_name(a: u64, b: u64) -> bool {

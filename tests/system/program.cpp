@@ -2051,6 +2051,34 @@ static void small() {
             a.version = 9;
             CHECK(pDnsQueryEx(&q, &a, NULL) != 0);
         }
+        // What the network is set up with. A Mac without one has no servers.
+        FROM("dnsapi.dll", LONG, DnsQueryConfig, (int, DWORD, LPCWSTR, void *, void *, DWORD *)) {
+            DWORD size = 0;
+            LONG r = pDnsQueryConfig(6, 0, NULL, NULL, NULL, &size);
+            if (r != 9852) {
+                IS(r, ERROR_MORE_DATA);
+                DWORD list[64] = { 0 };
+                CHECK(size >= 8 && size <= sizeof list);
+                size--;
+                IS(pDnsQueryConfig(6, 0, NULL, NULL, list, &size), ERROR_MORE_DATA);
+                IS(list[0], 0);
+                IS(pDnsQueryConfig(6, 0, NULL, NULL, list, &size), 0);
+                IS(size, 4 + 4 * list[0]); CHECK(list[1] != 0);
+                DWORD *own = NULL, its = 0;
+                IS(pDnsQueryConfig(6, 1, NULL, NULL, &own, &its), 0);
+                CHECK(own && its == size && !memcmp(own, list, size));
+                LocalFree(own);
+            }
+            WCHAR host[256], full[512], domain[256]; char narrow[256];
+            size = sizeof host; IS(pDnsQueryConfig(12, 0, NULL, NULL, host, &size), 0); IS(size, 2 * wcslen(host) + 2);
+            size = sizeof narrow; IS(pDnsQueryConfig(13, 0, NULL, NULL, narrow, &size), 0); IS(size, wcslen(host) + 1);
+            size = sizeof domain; IS(pDnsQueryConfig(0, 0, NULL, NULL, domain, &size), 0);
+            size = sizeof full; IS(pDnsQueryConfig(15, 0, NULL, NULL, full, &size), 0);
+            CHECK(host[0] && !wcschr(host, '.') && !wcsncmp(full, host, wcslen(host)));
+            IS(wcslen(full), wcslen(host) + (domain[0] ? 1 + wcslen(domain) : 0));
+            DWORD number = 7; size = 4; IS(pDnsQueryConfig(9, 0, NULL, NULL, &number, &size), 0); IS(number, 0);
+            CHECK(pDnsQueryConfig(8, 0, NULL, NULL, &number, &size) != 0);
+        }
         FROM("dnsapi.dll", BOOL, DnsNameCompare_W, (LPCWSTR, LPCWSTR)) { CHECK(pDnsNameCompare_W(L"Example.com.", L"example.COM")); CHECK(!pDnsNameCompare_W(L"a.com", L"b.com")); }
         FROM("dnsapi.dll", BOOL, DnsFlushResolverCache, (void)) CHECK(pDnsFlushResolverCache());
     } }

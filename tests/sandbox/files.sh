@@ -10,7 +10,7 @@ here=tests/sandbox out=$PWD/build/tests/sandbox-files
 rm -rf "$out" && mkdir -p "$out"/{bridges/native,program,granted,secret}
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches" MAST_AUDIO=null MAST_CHOICES=none MAST_LOGS=none
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
-codesign -d --extract-certificates="$out/certificate" build/mast.framework/Versions/A/Libraries/libmast.dylib 2>/dev/null || true
+codesign -d --extract-certificates="$out/certificate" "$(dirname "$mast")/../Libraries/libmast.dylib" 2>/dev/null || true
 signer=$([ -s "$out/certificate0" ] && shasum "$out/certificate0" | cut -c1-40 || true)
 clang -target arm64-apple-macos27.0 -dynamiclib -O2 -Wall -Werror -fvisibility=hidden -I include "$here/native.c" -o "$out/bridges/native/libnative.dylib"
 codesign --force --timestamp=none --sign "${signer:--}" "$out/bridges/native/libnative.dylib"
