@@ -1314,6 +1314,10 @@ could stop a program for ever (`tests/audio/run.sh resets`).
 seconds of silence. There the period is 10 ms, the program's buffer 22 ms, and what is written is heard 32 ms later:
 within the target of one device buffer beyond what the program asked for. The clock was right to 0.002 %, and no period ran dry.
 
+- **Another output**: sound on the default device moves along when that is another one, and one on a device that the program chose waits
+  for its return. WASAPI's own clients hear AUDCLNT_E_DEVICE_INVALIDATED and open anew, unless they were made by
+  `ActivateAudioInterfaceAsync` with the class's name. `tests/audio/run.sh routes` lets pretended devices come and go.
+- **The way behind an endpoint** (`IDeviceTopology`, `topology.cpp`): an adapter with two connectors, without parts for volume or mute.
 - **Spatial sound** (`ISpatialAudioClient`): the static objects, one for each of up to nine speakers that stand still, are mixed into the device's
   channels. There are no dynamic objects, as on a PC with no spatial format chosen; programs then use the bed. `tests/audio/run.sh spatial`.
 - **XAudio 2.0 and 2.2 to 2.7** are COM classes, each version with its own interface, volume meter and reverb.

@@ -18,7 +18,9 @@
 #include <devicetopology.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <objidl.h>
+#include <algorithm>
 #include <initializer_list>
+#include <vector>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -276,6 +278,15 @@ static void device() {
     r->Release(); clock->Release(); c->Release(); d->Release(); e->Release();
 }
 
+// The loudest that waveIn records of the null device's 440 Hz, after the filter has settled.
+static void recorded(DWORD rate, double *level) {
+    HWAVEIN in; WAVEFORMATEX f = pcm(1, rate, 16); std::vector<short> data(rate / 2); WAVEHDR h = {}; h.lpData = (char *)data.data(); h.dwBufferLength = (DWORD)data.size() * 2; int most = 0;
+    ZERO(waveInOpen(&in, WAVE_MAPPER, &f, 0, 0, CALLBACK_NULL)); ZERO(waveInPrepareHeader(in, &h, sizeof h)); ZERO(waveInAddBuffer(in, &h, sizeof h)); ZERO(waveInStart(in));
+    for (int i = 0; i < 300 && !(h.dwFlags & WHDR_DONE); i++) Sleep(10);
+    CHECK(h.dwFlags & WHDR_DONE); ZERO(waveInReset(in)); ZERO(waveInUnprepareHeader(in, &h, sizeof h)); ZERO(waveInClose(in));
+    for (size_t i = data.size() / 2; i < data.size(); i++) most = std::max(most, abs(data[i]));
+    *level = most / 32768.0;
+}
 static void capture() {
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IMMDeviceEnumerator *e; IMMDevice *d; IAudioClient *c; IAudioCaptureClient *r; WAVEFORMATEX *mix;
@@ -304,6 +315,9 @@ static void capture() {
     printf("capture: %d frames, %.0f Hz\n", frames, hz);
     CHECK(hz > 430 && hz < 450);
     c->Stop();
+    // At 8000 Hz the tone is there as it is. At 800 it can't be, and must not come back as one of 360 Hz.
+    double as_is = 0, folded = 0; recorded(8000, &as_is); recorded(800, &folded); printf("capture: %.3f at 8000 Hz, %.3f at 800 Hz\n", as_is, folded);
+    CHECK(as_is > 0.05 && folded < as_is * 0.2);
 }
 
 struct Callback : IXAudio2VoiceCallback {
