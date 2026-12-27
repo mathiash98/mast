@@ -24,7 +24,7 @@ const BOUNDARY: u64 = 0;
 const WHOLE: u64 = 2;
 const PART: u64 = 4;
 /// ARM and what host/arm.h calls ARM_MIXED.
-const MIXED: u64 = 2;
+pub const MIXED: u64 = 2;
 
 // The metadata, whose fields are of 4 bytes, by their numbers.
 const LEAST_FIELDS: u64 = 20;

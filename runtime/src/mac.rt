@@ -709,7 +709,8 @@ impl Threads for Mac {
         let scratch_at = large(crate::own::SCRATCH_SIZE);
         if scratch_at == FAILED { return 0; }
         poke(t + PROCESS, self.t(PROCESS));
-        poke(t + ARM, self.t(ARM));
+        // The records that a thread of the Mac's borrows, see host/bridge.c, may be from before the process had ARM64EC code.
+        poke(t + ARM, if self.mixed() { crate::ec::MIXED } else { self.t(ARM) });
         poke(t + LOCKS, 1);
         poke(t + crate::own::SCRATCH, scratch_at);
         poke(t + crate::own::SCRATCH_END, scratch_at + crate::own::SCRATCH_SIZE);

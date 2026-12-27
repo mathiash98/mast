@@ -88,6 +88,10 @@ if wanted ec; then
     "$mast" run "$out/ec/arm64ec-with-x86_64/program.exe" speed
     # What goes between such a program and a bridge: functions and objects of either, also on the Mac's threads.
     KIND=arm64ec SUITES=bridge ARM_TOOLS="$tools" OUT="$out/bridge" bash tests/arm/suites.sh || failed=$((failed + 1))
+    mkdir -p "$out/ec/late" && "$tools/arm64ec-w64-mingw32-clang" -O1 -Wall -shared -DDLL tests/arm/ec/late.c -o "$out/ec/late/late.dll" \
+        && "$tools/llvm-dlltool" -m i386:x86-64 -d "$out/bridge/mbiecho.def" -l "$out/ec/late/bridge.a" \
+        && "$tools/x86_64-w64-mingw32-clang" -O1 -Wall tests/arm/ec/late.c "$out/ec/late/bridge.a" -o "$out/ec/late/late.exe" \
+        && MAST_BRIDGE_FOLDER="$out/bridge/bridges" try "ARM64EC: a DLL that comes late" "$out/ec/late/late.exe" || failed=$((failed + 1))
 fi
 
 library() { # name, then the functions
