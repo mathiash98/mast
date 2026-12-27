@@ -693,6 +693,38 @@ pub fn K32EnumProcesses<S: Sys>(s: &S, to: u64, room: u64, got: u64) -> Answer {
     s.w32(got, 4 * n)?;
     Ok(1)
 }
+/// NtQuerySystemInformation's class 88: a process's number, and a UNICODE_STRING with room for the path of its file, as its device's path.
+/// It needs no handle. psutil asks for it, and programs of Python that look whether another one runs. System has no file, and gets no text.
+pub fn file_of_process<S: Sys>(s: &S, to: u64, size: u64, got: u64) -> Answer {
+    const LENGTH_MISMATCH: u64 = 0xC0000004;
+    let w = s.word(to);
+    s.want32(got, 3 * w)?;
+    if size != 3 * w { return Ok(LENGTH_MISMATCH); }
+    let number = s.r32(to)?;
+    let h = CreateToolhelp32Snapshot(s, 2, 0)?;
+    let Ok(snapshot) = object::get(s, h, SNAPSHOT) else { return Ok(0xC000009A); };
+    let mut path = crate::own::Buffer::new(s);
+    let mut found = false;
+    for i in 0..peek(snapshot + S_COUNT) {
+        let e = peek(snapshot + S_ENTRIES) + ENTRY_SIZE * i;
+        if peek(e + E_KIND) != KIND_PROCESS || peek(e + E_NUMBER) != number { continue; }
+        found = true;
+        if number > 4 { path.wide(Wide { at: peek(e + E_PATH), count: peek(e + E_PATH_COUNT) }); }
+    }
+    let _ = object::close(s, h);
+    // STATUS_INVALID_CID.
+    if !found || number == 0 { return Ok(0xC000000B); }
+    if number == 4 { s.w32(to + w, 0)?; s.wp(to + 2 * w, 0)?; return Ok(0); }
+    let path = crate::k_volumes::device_path(s, path.done());
+    let need = 2 * path.count + 2;
+    // What is needed, for who asks again.
+    if s.r16(to + w + 2)? < need { s.w16(to + w + 2, need)?; return Ok(LENGTH_MISMATCH); }
+    let text = s.rp(to + 2 * w)?;
+    s.give(text, path.at, 2 * path.count)?;
+    s.w16(text + 2 * path.count, 0)?;
+    s.w16(to + w, 2 * path.count)?;
+    Ok(0)
+}
 /// QueryFullProcessImageNameW and A: a path of Windows, as flags 0 asks.
 pub fn image_of<S: Sys>(s: &S, h: u64) -> Option<Wide> {
     let Ok(o) = object::get(s, h, PROCESS_OBJECT) else { return None; };

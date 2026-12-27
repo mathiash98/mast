@@ -1010,6 +1010,7 @@ pub fn NtQuerySystemInformation<S: Sys>(s: &S, class: u64, to: u64, size: u64, g
     if misplaced(s, to, size, got)? { return Ok(DATATYPE_MISALIGNMENT); }
     if class == 76 { return crate::machine::information(s, to, size, got); }
     if class == 5 { return crate::peers::system_processes(s, to, size, got); }
+    if class == 88 { return crate::peers::file_of_process(s, to, size, got); }
     let mut b = Buffer::new(s);
     let small = s.small(to);
     let word = |b: &mut Buffer<S>, v: u64| { if small { b.u32(v); } else { b.u64(v); } };

@@ -64,6 +64,9 @@ if [ $# = 0 ]; then
     # A process that is stopped as a whole, and goes on.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/still.c -o "$out/still-$c.exe" -lntdll
     (cd "$out" && "$mast" run "still-$c.exe") || failed=$((failed + 1))
+    # Every process that is listed, with its file.
+    $c-w64-mingw32-gcc -O1 -Wall -static tests/processes/listed.c -o "$out/listed-$c.exe" -lpsapi
+    (cd "$out" && "$mast" run "listed-$c.exe") || failed=$((failed + 1))
     # What a token and a SID may do by a descriptor, and small libraries: dial-up, monitors, roots, the control set.
     $c-w64-mingw32-gcc -O1 -Wall -static tests/system/authz.c -o "$out/authz-$c.exe" -lauthz -ladvapi32
     (cd "$out" && "$mast" run "authz-$c.exe") || failed=$((failed + 1))
