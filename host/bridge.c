@@ -1199,11 +1199,11 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
 #endif
 #ifndef MAST_IOS
     Crossing crossing;
-    uint64_t given[6];
+    uint64_t passed[6];
     int matters = calls_matter(n->call);
     if (matters) {
-        for (int i = 0; i < 6; i++) given[i] = i < types->count ? slot_of(t, types, stack, i) : 0;
-        calls_begin(&crossing, n, given);
+        for (int i = 0; i < 6; i++) passed[i] = i < types->count ? slot_of(t, types, stack, i) : 0;
+        calls_begin(&crossing, n, passed);
     }
 #endif
     if (types->before)
@@ -1259,7 +1259,7 @@ static inline __attribute__((always_inline)) uint64_t call_native(uint64_t t, Na
     mast_native_invoke(n->function, registers, room, types->stack);
     uint64_t result = registers[0];
 #ifndef MAST_IOS
-    if (matters) calls_end(&crossing, given);
+    if (matters) calls_end(&crossing, passed);
 #endif
 #if defined(__x86_64__)
     if (lent.count) take_doors(&lent);
