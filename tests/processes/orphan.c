@@ -17,6 +17,9 @@ static void NTAPI callback(void *base, DWORD reason, void *more) {
     EnterCriticalSection(&held);
     say("went on\n");
 }
+// Clang's linker leaves out the directory that names the callbacks unless something asks for it.
+extern char _tls_used[];
+void *tls_directory = _tls_used;
 __attribute__((section(".CRT$XLD"), used)) PIMAGE_TLS_CALLBACK orphan_callback = (PIMAGE_TLS_CALLBACK)callback;
 int main(void) {
     InitializeCriticalSection(&held); InitializeCriticalSection(&own);

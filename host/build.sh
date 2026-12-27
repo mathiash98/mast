@@ -21,7 +21,7 @@ compile() { clang -target arm64-apple-macos27.0 ${MAST_VERSION:+"-DMAST_VERSION_
 
 rm -rf build/host "$framework"
 mkdir -p build/host "$app/Contents/MacOS" "$version"/{Libraries,Headers,Resources,Helpers}
-for part in dispatch arm shims entry threads launch keychain native narrow; do compile -I . -x assembler-with-cpp -c "host/$part.s" -o "build/host/$part.o"; done
+for part in dispatch arm ec shims entry threads launch keychain native narrow; do compile -I . -x assembler-with-cpp -c "host/$part.s" -o "build/host/$part.o"; done
 compile -I . -x assembler-with-cpp -c build/thunks.s -o build/host/thunks.o
 # The readers in Blood: a library with nothing to be seen from outside.
 bash readers/build.sh
@@ -59,6 +59,7 @@ compile -Wall -Werror -O2 -I . -c host/logs.c -o build/host/logs.o
 compile -Wall -Werror -O2 -c host/leftovers.c -o build/host/leftovers.o
 compile -Wall -Werror -O2 -c host/home.c -o build/host/home.o
 compile -Wall -Werror -O2 -I . -c host/arm.c -o build/host/arm-signals.o
+compile -Wall -Werror -O2 -I . -c host/ec.c -o build/host/ec-signals.o
 compile -Wall -Werror -O2 -I . -c host/bridge.c -o build/host/bridge.o
 compile -Wall -Werror -O2 -I . -c host/bridge-narrow.c -o build/host/bridge-narrow.o
 compile -Wall -Werror -O2 -I . -c host/bridge-structures.c -o build/host/bridge-structures.o
@@ -149,6 +150,17 @@ plutil -insert 'com\.apple\.security\.cs\.allow-unsigned-executable-memory' -boo
 for one in mast-host mast-host-game; do
   cp -R "$version/Helpers/$one.app" "$version/Helpers/${one/mast-host/mast-host-arm}.app"
   sign --entitlements "$work/entitlements.plist" "$version/Helpers/${one/mast-host/mast-host-arm}.app"
+done
+# And both for a graphics runtime that a person added in the app: code for the Mac that somebody else signed, or nobody. Only these two
+# load it, for the programs that it was chosen for, see OWN_CODE in runtime/src/launch.rt. macOS knows them as a program of its own:
+# they have another identifier, none of Mast's groups, and not the microphone, so what a person allowed Mast isn't the runtime's.
+plutil -insert 'com\.apple\.security\.cs\.disable-library-validation' -bool true "$work/entitlements.plist"
+for right in com.apple.application-identifier com.apple.developer.team-identifier com.apple.security.device.audio-input; do plutil -remove "${right//./\\.}" "$work/entitlements.plist"; done
+for one in mast-host mast-host-game; do
+  own=$version/Helpers/${one/mast-host/mast-host-own}.app
+  cp -R "$version/Helpers/$one.app" "$own"
+  plutil -replace CFBundleIdentifier -string "${identifier#*.}.own" "$own/Contents/Info.plist"
+  sign --entitlements "$work/entitlements.plist" "$own"
 done
 sign --identifier framework.mast.command "$version/Helpers/mast"
 sign --identifier framework.mast.stub "$version/Helpers/mast-stub"

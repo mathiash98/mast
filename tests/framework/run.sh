@@ -23,7 +23,9 @@ printf 'int other(void);\n__declspec(dllexport) int middle(void) { return other(
 printf '__declspec(dllimport) int middle(void);\nint main(void) { return middle(); }\n' > "$out/lacking.c"
 x86_64-w64-mingw32-gcc -shared "$out/middle.c" "$out/msvcp140.a" -o "$out/programs/middle.dll" -Wl,--out-implib,"$out/middle.a"
 x86_64-w64-mingw32-gcc "$out/lacking.c" "$out/middle.a" -o "$out/programs/lacking.exe"
-clang -fblocks -F "$folder" -framework mast -Wl,-rpath,"$folder" "$here/api.c" -o "$out/api"
+# What the programs are for: tests/arm/suites.sh has them made for ARM64.
+case $(x86_64-w64-mingw32-gcc -dumpmachine) in aarch64*) kind=arm64 ;; *) kind=x64 ;; esac
+clang -fblocks -F "$folder" -framework mast -Wl,-rpath,"$folder" -DKIND="\"$kind\"" "$here/api.c" -o "$out/api"
 MAST_CONTAINERS="$PWD/$out/containers" "$out/api" "$out/programs"
 
 # mast check: a program that needs user32, which Mast hasn't yet, and a DLL beside it, whose imports count too.

@@ -23,6 +23,7 @@ NO(mast_apps_update) NO(mast_apps_tell) NO(mast_app_add) NO(mast_out_of_dock)
 const char *mast_host_home(const char *root) { return root; }
 
 // ARM64 programs run as they are at their own addresses, with a register that iOS takes for itself.
+NO(mast_ec_start) NO(mast_ec_helper) NO(mast_ec_put_thunk) NO(mast_ec_code) NO(mast_ec_data)
 NO(mast_arm_start) FAILS(mast_arm_stop) NO(mast_arm_code) NO(mast_arm_view) NO(mast_arm_clocks) NO(mast_arm_apart)
 uint64_t mast_arm_run(uint64_t thread, uint64_t unused) { return 4; } // STOP_ILLEGAL, see cpu/state.h
 

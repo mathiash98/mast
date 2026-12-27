@@ -143,6 +143,7 @@ RtlFirstEntrySList          ptr(ptr) implemented -
 RtlCaptureContext           void(ptr) implemented winnt
 RtlRestoreContext           void(ptr,ptr) implemented winnt
 RtlLookupFunctionEntry      ptr(u64,ptr,ptr) implemented winnt
+RtlIsEcCode                 u8(u64) implemented winnt
 RtlVirtualUnwind            ptr(u32,u64,u64,ptr,ptr,ptr,ptr,ptr) implemented winnt
 RtlUnwind                   void(ptr,ptr,ptr,ptr) implemented winnt
 RtlUnwindEx                 void(ptr,ptr,ptr,ptr,ptr,ptr) implemented winnt

@@ -156,6 +156,14 @@ cp -R "$app" "$game"
 plutil -replace LSApplicationCategoryType -string public.app-category.games "$game/Contents/Info.plist"
 plutil -replace LSSupportsGameMode -bool true "$game/Contents/Info.plist"
 sign ${rights[@]+"${rights[@]}"} "$game"
+# The two for a graphics runtime that a person added, as host/build.sh has them.
+[ -z "${MAST_SIGN_RELEASE:-}" ] || rights=(--entitlements "$tree/host/intel/release-own.entitlements")
+for one in mast-host mast-host-game; do
+  own=$version/Helpers/${one/mast-host/mast-host-own}.app
+  cp -R "$version/Helpers/$one.app" "$own"
+  plutil -replace CFBundleIdentifier -string "$(plutil -extract CFBundleIdentifier raw "$own/Contents/Info.plist").own" "$own/Contents/Info.plist"
+  sign ${rights[@]+"${rights[@]}"} "$own"
+done
 sign --identifier framework.mast.command "$version/Helpers/mast"
 sign --identifier framework.mast.stub "$version/Helpers/mast-stub"
 sign "$framework"

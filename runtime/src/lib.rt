@@ -53,6 +53,7 @@ pub mod powrprof;
 pub mod rawinput;
 pub mod pointer;
 pub mod display;
+pub mod ec;
 pub mod door;
 pub mod debug;
 pub mod crash;

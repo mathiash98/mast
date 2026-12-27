@@ -286,5 +286,10 @@ mast_arm_code runtime::host::mast_arm_code ii>i
 mast_arm_view runtime::host::mast_arm_view i>i
 mast_arm_clocks runtime::host::mast_arm_clocks ii>i
 mast_arm_apart runtime::host::mast_arm_apart ii>i
+mast_ec_start runtime::host::mast_ec_start i>i
+mast_ec_helper runtime::host::mast_ec_helper i>i
+mast_ec_put_thunk runtime::host::mast_ec_put_thunk i>i
+mast_ec_code runtime::host::mast_ec_code ii>i
+mast_ec_data runtime::host::mast_ec_data ii>i
 mast_taped runtime::host::mast_taped >i
 mast_tape_to runtime::host::mast_tape_to ii>i

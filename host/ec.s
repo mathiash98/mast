@@ -1,0 +1,343 @@
+// Copyright 2026 MetalSharp
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// ARM64EC code: ARM64 code of x86-64 programs, which the Mac's processor runs as it is, beside code that is translated.
+//
+// Such code knows itself to be a part of an x86-64 program. Microsoft's "Overview of ARM64EC ABI conventions" says which register
+// of x86-64's each of its registers is, so a thread's records are those of an x86-64 one whichever code it is in: all that
+// looks at them, from exceptions to GetThreadContext, sees one CONTEXT. The eight registers without a partner of their own are
+// in those of x87, as that page has it.
+//
+//     x0 rcx   x1 rdx   x2 r8    x3 r9    x4 r10   x5 r11   x8 rax   x19 r12  x20 r13  x21 r14  x22 r15
+//     x25 rsi  x26 rdi  x27 rbx  x29 rbp  sp rsp   v0-v15 xmm0-xmm15   x18 the TEB
+//     x30 mm0  x6 mm1   x7 mm2   x9 mm3   x10 mm4  x11 mm5  x12 mm6  x15 mm7
+//     x16 and x17 the upper 16 bits of mm0 to mm3 and of mm4 to mm7
+//
+// mast_ec_run stands where x86_run does. mast_ec_next in ec.c runs translated code until that gets to ARM64EC code, by a call or a
+// return, and then it is entered here. It leaves by the helpers below, whose addresses the loader writes into the
+// image, or by a signal.
+
+#include "host/state.h"
+#include "host/arm.h"
+#include "host/ec.h"
+
+.text
+.p2align 2
+
+// mast_ec_run(thread, unused): runs the program until something stops it, and gives what, one of STOP_.
+.globl _mast_ec_run
+_mast_ec_run:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    ldr x9, [x19, #E_READY]
+    cbnz x9, 1f
+    bl _mast_ec_ready
+1:
+Lnext:
+    mov x0, x19
+    bl _mast_ec_next
+    cbnz x0, Lout
+    // Each time: translated code may have called the API since, and that a function of the program's, whose run set its own.
+    mov x9, sp
+    str x9, [x19, #E_HOST]
+    mov w0, #1
+    bl _os_set_custom_x18_abi_enabled
+    ldr x18, [x19, #0x308]
+    mov x9, #1
+    str x9, [x19, #E_RUNS]
+// From here until the program's code runs, a signal that wants the thread to stop sends it to Lagain, and nothing of its records
+// has changed.
+.globl _mast_ec_enters
+_mast_ec_enters:
+    ldr x9, [x19, #THREAD_SAFEPOINT]
+    cbnz x9, _mast_ec_again
+    ldr x9, [x19, #THREAD_ARM_HOW]
+    cmp x9, #EC_WHOLE
+    b.eq Lwhole
+    add x9, x19, #(E_FPCR & ~0xFFF)
+    ldp x10, x11, [x9, #(E_FPCR & 0xFFF)]
+    msr fpcr, x10
+    msr fpsr, x11
+    ldp q0, q1, [x19, #(XMM0 + 32 * 0)]
+    ldp q2, q3, [x19, #(XMM0 + 32 * 1)]
+    ldp q4, q5, [x19, #(XMM0 + 32 * 2)]
+    ldp q6, q7, [x19, #(XMM0 + 32 * 3)]
+    ldp q8, q9, [x19, #(XMM0 + 32 * 4)]
+    ldp q10, q11, [x19, #(XMM0 + 32 * 5)]
+    ldp q12, q13, [x19, #(XMM0 + 32 * 6)]
+    ldp q14, q15, [x19, #(XMM0 + 32 * 7)]
+    ldp x0, x1, [x19, #RCX]
+    ldp x2, x3, [x19, #0x40]
+    ldp x4, x5, [x19, #R10]
+    ldr x8, [x19, #RAX]
+    ldr x30, [x19, #X87_AT(0)]
+    ldr x6, [x19, #X87_AT(1)]
+    ldr x7, [x19, #X87_AT(2)]
+    ldr x9, [x19, #X87_AT(3)]
+    ldr x10, [x19, #X87_AT(4)]
+    ldr x11, [x19, #X87_AT(5)]
+    ldr x12, [x19, #X87_AT(6)]
+    ldr x15, [x19, #X87_AT(7)]
+    ldr x27, [x19, #0x18]
+    ldp x17, x29, [x19, #RSP]
+    mov sp, x17
+    ldp x25, x26, [x19, #0x30]
+    ldr x16, [x19, #RIP]
+    ldp x21, x22, [x19, #0x70]
+    ldp x19, x20, [x19, #0x60]
+    br x16
+
+    // All registers at once, which only the return from a signal can do: the handler fills them in.
+Lwhole:
+.globl _mast_ec_filled
+_mast_ec_filled:
+    udf #0x4D45
+.globl _mast_ec_entered
+_mast_ec_entered:
+
+// The helpers. The program's code may be stopped in them as anywhere else, up to mast_ec_again.
+.globl _mast_ec_helpers
+_mast_ec_helpers:
+
+// __os_arm64x_check_icall and __os_arm64x_check_icall_cfg: x11 is a function's address, and x10 a thunk that calls an x86-64
+// one of its kind. An ARM64EC function stays in x11. Else x9 gets the address, and x11 the thunk. No register that an argument may
+// be in changes. __os_arm64x_check_call has an ARM64EC function in x9 and what stands for it in x86-64 code in x11: as long as
+// nobody has changed the latter, it leads to the former.
+.globl _mast_ec_check
+_mast_ec_check:
+    adrp x16, _mast_ec_map@PAGE
+    ldr x16, [x16, _mast_ec_map@PAGEOFF]
+    lsr x9, x11, #47
+    cbnz x9, Lplain
+    lsr x17, x11, #15
+    ldrb w17, [x16, x17]
+    ubfx x9, x11, #12, #3
+    lsr w17, w17, w9
+    tbz w17, #0, 1f
+    ret
+    // The x86-64 stand-in that a linker makes for an ARM64EC function that others find by its name:
+    // mov rax, rsp; mov [rax+20h], rbx; push rbp; pop rbp; jmp. Nobody may have changed it. A page that isn't there is no such.
+.globl _mast_ec_looks
+_mast_ec_looks:
+1:  ldr x17, [x11]
+    movz x9, #0x8B48
+    movk x9, #0x48C4, lsl #16
+    movk x9, #0x5889, lsl #32
+    movk x9, #0x5520, lsl #48
+    cmp x17, x9
+    b.ne Lplain
+    ldr x17, [x11, #6]
+.globl _mast_ec_looked
+_mast_ec_looked:
+    // 20h 55h 5Dh E9h, and then where to, from the end.
+    movz w9, #0x5520
+    movk w9, #0xE95D, lsl #16
+    cmp w17, w9
+    b.ne Lplain
+    asr x17, x17, #32
+    add x17, x17, x11
+    add x17, x17, #14
+    lsr x9, x17, #47
+    cbnz x9, Lplain
+    lsr x9, x17, #15
+    ldrb w9, [x16, x9]
+    ubfx x16, x17, #12, #3
+    lsr w9, w9, w16
+    tbz w9, #0, Lplain
+    mov x11, x17
+    ret
+.globl _mast_ec_plain
+_mast_ec_plain:
+Lplain:
+    mov x9, x11
+    mov x11, x10
+    // A compiler that calls memcpy and the like on its own account has no thunk for them, as Windows has ARM64EC code there. They get one
+    // that does for any function whose arguments are all in registers of one sort, or on the stack.
+    lsr x17, x11, #47
+    cbnz x17, 1f
+    adrp x16, _mast_ec_map@PAGE
+    ldr x16, [x16, _mast_ec_map@PAGEOFF]
+    lsr x17, x11, #15
+    ldrb w17, [x16, x17]
+    ubfx x16, x11, #12, #3
+    lsr w17, w17, w16
+    tbz w17, #0, 1f
+    ret
+1:  adrp x11, _mast_ec_thunk@PAGE
+    ldr x11, [x11, _mast_ec_thunk@PAGEOFF]
+    ret
+
+// That thunk, of which the program's memory has a copy. The runtime knows its frame, see `ec::step`.
+.globl _mast_ec_thunk_begins
+_mast_ec_thunk_begins:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #(32 + 64)
+    ldp x16, x17, [x29, #16]
+    stp x16, x17, [sp, #32]
+    ldp x16, x17, [x29, #32]
+    stp x16, x17, [sp, #48]
+    ldp x16, x17, [x29, #48]
+    stp x16, x17, [sp, #64]
+    ldp x16, x17, [x29, #64]
+    stp x16, x17, [sp, #80]
+    ldr x16, 1f
+    blr x16
+.globl _mast_ec_thunk_returns
+_mast_ec_thunk_returns:
+    mov x0, x8
+    mov sp, x29
+    ldp x29, x30, [sp], #16
+    ret
+1:  .quad 0
+.globl _mast_ec_thunk_ends
+_mast_ec_thunk_ends:
+
+// __os_arm64x_get_x64_information and __os_arm64x_set_x64_information: nobody says which kinds there are.
+// STATUS_NOT_SUPPORTED.
+.globl _mast_ec_information
+_mast_ec_information:
+    movz w0, #0x00BB
+    movk w0, #0xC000, lsl #16
+    ret
+
+// From here on the thread is on its way out, which a signal doesn't keep it from.
+.globl _mast_ec_again
+_mast_ec_again:
+    ldr x19, [x18, #EC_TEB_THREAD]
+    mov x0, #STOP_SAFEPOINT
+    b _mast_ec_left
+
+// The registers that both conventions know, to the records in x16. It changes x17.
+.macro spill
+    stp x0, x1, [x16, #RCX]
+    stp x2, x3, [x16, #0x40]
+    stp x4, x5, [x16, #R10]
+    str x8, [x16, #RAX]
+    str x27, [x16, #0x18]
+    mov x17, sp
+    stp x17, x29, [x16, #RSP]
+    stp x25, x26, [x16, #0x30]
+    stp x19, x20, [x16, #0x60]
+    stp x21, x22, [x16, #0x70]
+    stp q0, q1, [x16, #(XMM0 + 32 * 0)]
+    stp q2, q3, [x16, #(XMM0 + 32 * 1)]
+    stp q4, q5, [x16, #(XMM0 + 32 * 2)]
+    stp q6, q7, [x16, #(XMM0 + 32 * 3)]
+    stp q8, q9, [x16, #(XMM0 + 32 * 4)]
+    stp q10, q11, [x16, #(XMM0 + 32 * 5)]
+    stp q12, q13, [x16, #(XMM0 + 32 * 6)]
+    stp q14, q15, [x16, #(XMM0 + 32 * 7)]
+    mrs x17, fpcr
+    str x17, [x16, #E_FPCR]
+    mrs x17, fpsr
+    str x17, [x16, #E_FPSR]
+.endm
+
+// __os_arm64x_dispatch_call_no_redirect: a thunk calls the x86-64 function at x9, with its arguments in place. The function returns
+// behind the thunk's `blr x16`. __os_arm64x_x64_jump goes to a function at x9 of either kind, whose arguments are
+// where x86-64 has them, and which returns to where x30 says. Both are one: who is called finds the return address on the stack.
+.globl _mast_ec_call
+_mast_ec_call:
+    ldr x16, [x18, #EC_TEB_THREAD]
+    spill
+    str x30, [x16, #E_RETURN]
+    str x9, [x16, #RIP]
+    mov x9, #EC_CALLS
+    str x9, [x16, #THREAD_ARM_HOW]
+    mov x19, x16
+    mov x0, #0
+    b _mast_ec_left
+
+// __os_arm64x_dispatch_ret: a thunk is done with a call from x86-64 code, which goes on at x30.
+.globl _mast_ec_return
+_mast_ec_return:
+    ldr x16, [x18, #EC_TEB_THREAD]
+    spill
+    str x30, [x16, #RIP]
+    str xzr, [x16, #THREAD_ARM_HOW]
+    mov x19, x16
+    mov x0, #0
+
+// Out of the program's code, with the stop in x0, or 0 if it goes on in other code, and the thread in x19.
+.globl _mast_ec_left
+_mast_ec_left:
+    str xzr, [x19, #E_RUNS]
+    ldr x9, [x19, #E_HOST]
+    mov sp, x9
+    mov x29, sp
+    msr fpcr, xzr
+    mov x20, x0
+    mov w0, #0
+    bl _os_set_custom_x18_abi_enabled
+    mov x0, x19
+    bl _mast_ec_took
+    cbz x20, Lnext
+    mov x0, x20
+Lout:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+.globl _mast_ec_end
+_mast_ec_end:
+
+// Native code called such a function by its own address, so it runs as native code does, without a TEB. What it calls comes here from
+// the handler of the fault that mast_ec_call made, with everything as at that call: the arguments past the fourth are where x86-64
+// has them, and go to where native code has them.
+.globl _mast_ec_from_native
+_mast_ec_from_native:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #64
+    add x10, x29, #(16 + 32)
+    ldp x4, x5, [x10]
+    ldp x6, x7, [x10, #16]
+    ldp q16, q17, [x10, #32]
+    ldp q18, q19, [x10, #64]
+    stp q16, q17, [sp]
+    stp q18, q19, [sp, #32]
+    mov x16, x9
+    bl _mast_guest_entry
+    // Its thunk has the result of x86-64 code in x8.
+    mov x8, x0
+    mov sp, x29
+    ldp x29, x30, [sp], #16
+    ret
+
+// Where the Mac's code goes on that wanted to run what a translator of its own made, at x16, see mast_ec_side. Its registers stay.
+.globl _mast_ec_free
+_mast_ec_free:
+    stp x29, x30, [sp, #-288]!
+    mov x29, sp
+    stp x0, x1, [sp, #16]
+    stp x2, x3, [sp, #32]
+    stp x4, x5, [sp, #48]
+    stp x6, x7, [sp, #64]
+    stp x8, x9, [sp, #80]
+    stp x10, x11, [sp, #96]
+    stp x12, x13, [sp, #112]
+    stp x14, x15, [sp, #128]
+    str x16, [sp, #144]
+    stp q0, q1, [sp, #160]
+    stp q2, q3, [sp, #192]
+    stp q4, q5, [sp, #224]
+    stp q6, q7, [sp, #256]
+    mov w0, #EC_OUTSIDE_FREE
+    bl _mast_ec_side
+    ldp q6, q7, [sp, #256]
+    ldp q4, q5, [sp, #224]
+    ldp q2, q3, [sp, #192]
+    ldp q0, q1, [sp, #160]
+    ldr x16, [sp, #144]
+    ldp x14, x15, [sp, #128]
+    ldp x12, x13, [sp, #112]
+    ldp x10, x11, [sp, #96]
+    ldp x8, x9, [sp, #80]
+    ldp x6, x7, [sp, #64]
+    ldp x4, x5, [sp, #48]
+    ldp x2, x3, [sp, #32]
+    ldp x0, x1, [sp, #16]
+    ldp x29, x30, [sp], #288
+    br x16
