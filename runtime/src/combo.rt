@@ -28,6 +28,8 @@ const C_SIZE: u64 = 96;
 const F_FOCUS: u64 = 1;
 const F_PRESSED: u64 = 2;
 const F_SIZING: u64 = 4;
+/// The edit gets a text that no person typed, which CBN_EDITUPDATE and CBN_EDITCHANGE don't tell of.
+const F_FILLING: u64 = 8;
 
 const CBS_SIMPLE: u64 = 1;
 const CBS_DROPDOWNLIST: u64 = 3;
@@ -103,6 +105,13 @@ pub fn list_notify<S: Sys>(s: &S, w: u64, code: u64) -> Result<(), Fault> {
     }
     Ok(())
 }
+fn fill_edit<S: Sys>(s: &S, w: u64, c: u64, text: u64) -> Answer {
+    let was = peek(c + C_FLAGS) & F_FILLING;
+    poke(c + C_FLAGS, peek(c + C_FLAGS) | F_FILLING);
+    let r = window::send(s, edit(c), 0x0C, 0, text);
+    if state(w) == c { poke(c + C_FLAGS, (peek(c + C_FLAGS) & !F_FILLING) | was); }
+    r
+}
 /// The edit's text, or the field drawn again, from the list's selection.
 fn update_field<S: Sys>(s: &S, w: u64, c: u64) -> Result<(), Fault> {
     let e = edit(c);
@@ -114,7 +123,7 @@ fn update_field<S: Sys>(s: &S, w: u64, c: u64) -> Result<(), Fault> {
                 let mark = window::room_mark(s);
                 let b = window::room_low(s, 2 * n + 2);
                 let _ = lsend(s, c, 0x189, i, b)?;
-                let _ = window::send(s, e, 0x0C, 0, b)?;
+                let _ = fill_edit(s, w, c, b)?;
                 let _ = window::send(s, e, 0xB1, 0, 0xFFFFFFFF)?;
                 window::room_back(s, mark);
             }
@@ -388,8 +397,7 @@ pub fn proc<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
             let code = (wp >> 16) & 0xFFFF;
             if record(s, lp) == edit(c) && edit(c) != 0 {
                 match code {
-                    0x300 => notify(s, w, 5)?,
-                    0x400 => notify(s, w, 6)?,
+                    0x300 | 0x400 => if peek(c + C_FLAGS) & F_FILLING == 0 { notify(s, w, if code == 0x300 { 5 } else { 6 })?; },
                     0x100 => { poke(c + C_FLAGS, peek(c + C_FLAGS) | F_FOCUS); let _ = window::send(s, edit(c), 0xB1, 0, 0xFFFFFFFF)?; notify(s, w, 3)?; }
                     0x200 => {
                         let f = s.p(crate::state::FOCUS);
@@ -457,7 +465,7 @@ pub fn proc<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
         // WM_GETDLGCODE: DLGC_WANTARROWS 1, DLGC_WANTCHARS 0x80; while dropped, all keys.
         0x87 => Ok(1 | 0x80 | if peek(c + C_DROPPED) != 0 { 4 } else { 0 }),
         0x0C => {
-            if edit(c) != 0 { return window::send(s, edit(c), 0x0C, wp, lp); }
+            if edit(c) != 0 { return fill_edit(s, w, c, lp); }
             // A drop-down list's text selects the item that has it.
             let i = lsend(s, c, 0x1A2, 0xFFFFFFFF, lp)?;
             if i != CB_ERR { let _ = lsend(s, c, 0x186, i, 0)?; redraw(s, w); return Ok(1); }
@@ -496,14 +504,14 @@ pub fn proc<S: Sys>(s: &S, h: u64, message: u64, wp: u64, lp: u64) -> Answer {
         0x148 => lsend(s, c, 0x189, wp, lp),
         0x149 => lsend(s, c, 0x18A, wp, lp),
         0x14A => lsend(s, c, 0x181, wp, lp),
-        0x14B => { let r = lsend(s, c, 0x184, wp, lp)?; if edit(c) != 0 { let _ = window::send(s, edit(c), 0x0C, 0, 0)?; } redraw(s, w); Ok(r) }
+        0x14B => { let r = lsend(s, c, 0x184, wp, lp)?; if edit(c) != 0 { let _ = fill_edit(s, w, c, 0)?; } redraw(s, w); Ok(r) }
         0x14C => lsend(s, c, 0x18F, wp, lp),
         0x158 => lsend(s, c, 0x1A2, wp, lp),
         // CB_SELECTSTRING, CB_SETCURSEL: the field follows, without notifications.
         0x14D => { let r = lsend(s, c, 0x18C, wp, lp)?; update_field(s, w, c)?; Ok(r) }
         0x14E => {
             let r = lsend(s, c, 0x186, wp, 0)?;
-            if r == CB_ERR && edit(c) != 0 { let _ = window::send(s, edit(c), 0x0C, 0, 0)?; }
+            if r == CB_ERR && edit(c) != 0 { let _ = fill_edit(s, w, c, 0)?; }
             update_field(s, w, c)?;
             Ok(r)
         }
