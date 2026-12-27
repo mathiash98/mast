@@ -304,8 +304,11 @@ pub fn ImageNtHeader<S: Sys>(s: &S, base: u64) -> Answer {
     if peek32(p) != 0x4550 { return fail(s, 193); }
     Ok(nt)
 }
-/// ImageDirectoryEntryToData(Ex): where a data directory of a mapped image is, and its size.
-pub fn ImageDirectoryEntryToDataEx<S: Sys>(s: &S, base: u64, _mapped: u64, number: u64, size: u64, header: u64) -> Answer {
+/// ImageDirectoryEntryToData(Ex): where a data directory of an image is, and its size. `mapped` is a BOOLEAN: whether the image lies
+/// as the system loads it, or as a view of its file has it.
+pub fn ImageDirectoryEntryToDataEx<S: Sys>(s: &S, base: u64, mapped: u64, number: u64, size: u64, header: u64) -> Answer {
+    let number = number & 0xFFFF;
+    if mapped & 0xFF == 0 { return directory_in_file(s, base, number, size, header); }
     let Some(m) = module::at_base(s, base) else {
         // An image that isn't loaded: its headers say its size.
         let nt = ImageNtHeader(s, base)?;
@@ -313,11 +316,25 @@ pub fn ImageDirectoryEntryToDataEx<S: Sys>(s: &S, base: u64, _mapped: u64, numbe
         let image = Image { base, size: peek32(s.span(nt + 24 + 56, 4, READ)?) };
         return directory(s, image, number, size, header);
     };
-    directory(s, module::image(m), number & 0xFFFF, size, header)
+    directory(s, module::image(m), number, size, header)
+}
+/// The same in a view of a file, where the sections are at their places in the file.
+fn directory_in_file<S: Sys>(s: &S, base: u64, number: u64, size: u64, header: u64) -> Answer {
+    s.want32(size, 0)?;
+    s.wantp(header, 0)?;
+    let nt = ImageNtHeader(s, base)?;
+    if nt == 0 { return Ok(0); }
+    let first = nt + 24 + if s.r16(nt + 24)? == 0x20B { 112 } else { 96 };
+    let start = if number < s.r32(first - 4)? { s.r32(first + 8 * number)? } else { 0 };
+    if start == 0 { set_last_error(s, 0); return Ok(0); }
+    // What is before SizeOfHeaders is at the same place in both.
+    let at = if start < s.r32(nt + 84)? { base + start } else { crate::symbols::ImageRvaToVa(s, nt, base, start, header)? };
+    if at != 0 { s.want32(size, s.r32(first + 8 * number + 4)?)?; }
+    Ok(at)
 }
 fn directory<S: Sys>(s: &S, image: Image, number: u64, size: u64, header: u64) -> Answer {
     let (start, n) = image.directory(s, number);
-    s.want64(header, 0)?;
+    s.wantp(header, 0)?;
     if start == 0 { s.want32(size, 0)?; set_last_error(s, 0); return Ok(0); }
     s.want32(size, n)?;
     Ok(image.base + start)

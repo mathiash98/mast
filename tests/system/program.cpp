@@ -1813,6 +1813,72 @@ static void shown() {
     CHECK((GetFileAttributesA("C:\\Windows\\System32\\_nvngx.dll") != INVALID_FILE_ATTRIBUTES) == (sizeof(void *) == 8));
     CHECK(GetFileAttributesA("C:\\Windows\\System32\\nobodys.dll") == INVALID_FILE_ATTRIBUTES);
 }
+// An image's file as MapAndLoad maps it: its headers, its imports at their places in the file, and a new checksum for a changed one.
+static void images(const std::string &self) {
+    FROM("imagehlp.dll", BOOL, MapAndLoad, (LPCSTR, LPCSTR, LOADED_IMAGE *, BOOL, BOOL)) {
+    FROM("imagehlp.dll", BOOL, UnMapAndLoad, (LOADED_IMAGE *)) {
+    FROM("imagehlp.dll", LOADED_IMAGE *, ImageLoad, (LPCSTR, LPCSTR)) {
+    FROM("imagehlp.dll", BOOL, ImageUnload, (LOADED_IMAGE *)) {
+    FROM("dbghelp.dll", void *, ImageDirectoryEntryToData, (void *, BOOLEAN, USHORT, ULONG *)) {
+    FROM("dbghelp.dll", void *, ImageRvaToVa, (IMAGE_NT_HEADERS *, void *, ULONG, IMAGE_SECTION_HEADER **)) {
+    FROM("imagehlp.dll", DWORD, MapFileAndCheckSumA, (LPCSTR, DWORD *, DWORD *)) {
+        // One with more room than the structure, to see what is written behind it.
+        struct { LOADED_IMAGE i; BYTE rest[64]; } m;
+        memset(&m, 0xCC, sizeof m);
+        CHECK(pMapAndLoad(self.c_str(), NULL, &m.i, FALSE, TRUE));
+        for (BYTE b : m.rest) if (b != 0xCC) { IS(b, 0xCC); break; }
+        WIN32_FILE_ATTRIBUTE_DATA facts;
+        CHECK(GetFileAttributesExA(self.c_str(), GetFileExInfoStandard, &facts));
+        IS(m.i.SizeOfImage, facts.nFileSizeLow);
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)m.i.FileHeader;
+        IS(nt->Signature, IMAGE_NT_SIGNATURE);
+        CHECK(!memcmp(m.i.MappedAddress, "MZ", 2) && m.i.ModuleName && *m.i.ModuleName);
+        IS(m.i.NumberOfSections, nt->FileHeader.NumberOfSections);
+        CHECK(m.i.Sections == IMAGE_FIRST_SECTION(nt));
+        IS(m.i.Characteristics, nt->FileHeader.Characteristics);
+        CHECK(m.i.hFile != INVALID_HANDLE_VALUE && GetFileSize(m.i.hFile, NULL) == facts.nFileSizeLow);
+        // The imports, in the file and in the program itself.
+        std::string names[2];
+        for (int mapped = 0; mapped < 2; mapped++) {
+            BYTE *base = mapped ? (BYTE *)GetModuleHandleA(NULL) : m.i.MappedAddress;
+            ULONG size = 0;
+            IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)pImageDirectoryEntryToData(base, mapped, IMAGE_DIRECTORY_ENTRY_IMPORT, &size);
+            CHECK(d && size >= sizeof *d);
+            for (; d && d->Name; d++) names[mapped] += std::string(mapped ? (char *)base + d->Name : (char *)pImageRvaToVa(nt, base, d->Name, NULL)) + ";";
+        }
+        CHECK(names[0].find("KERNEL32.dll;") != std::string::npos);
+        CHECK(names[0] == names[1]);
+        LOADED_IMAGE copy = m.i;
+        CHECK(pUnMapAndLoad(&copy));
+        // One that is changed, found by its folder and without its extension.
+        char folder[MAX_PATH], bare[] = "mast mapped";
+        GetTempPathA(sizeof folder, folder);
+        std::string changed = std::string(folder) + bare + ".exe", none = std::string(folder) + "mast no image.exe";
+        CHECK(CopyFileA(self.c_str(), changed.c_str(), FALSE));
+        CHECK(pMapAndLoad(bare, folder, &m.i, FALSE, FALSE));
+        m.i.FileHeader->FileHeader.TimeDateStamp = 0x12345678;
+        CHECK(pUnMapAndLoad(&m.i));
+        DWORD old = 0, now = 1;
+        IS(pMapFileAndCheckSumA(changed.c_str(), &old, &now), 0);
+        IS(old, now);
+        CHECK(pMapAndLoad(changed.c_str(), NULL, &m.i, FALSE, TRUE));
+        IS(m.i.FileHeader->FileHeader.TimeDateStamp, 0x12345678);
+        CHECK(pUnMapAndLoad(&m.i));
+        // ImageLoad's are kept until ImageUnload.
+        LOADED_IMAGE *a = pImageLoad(changed.c_str(), NULL), *b = pImageLoad(self.c_str(), NULL);
+        CHECK(a && b && a != b && pImageLoad(changed.c_str(), NULL) == a);
+        CHECK(pImageUnload(a) && pImageUnload(b));
+        FAILS(pImageUnload(a), ERROR_INVALID_PARAMETER);
+        CHECK(DeleteFileA(changed.c_str()));
+        FAILS(pMapAndLoad(changed.c_str(), NULL, &m.i, FALSE, TRUE), ERROR_FILE_NOT_FOUND);
+        HANDLE h = CreateFileA(none.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        DWORD n = 0;
+        WriteFile(h, "MZ, but no image", 16, &n, NULL);
+        CloseHandle(h);
+        FAILS(pMapAndLoad(none.c_str(), NULL, &m.i, FALSE, TRUE), ERROR_BAD_EXE_FORMAT);
+        CHECK(DeleteFileA(none.c_str()));
+    } } } } } } }
+}
 static void small() {
     {   // The names of services: `class/instance:port/service`.
         FROM("ntdsapi.dll", DWORD, DsMakeSpnW, (const WCHAR *, const WCHAR *, const WCHAR *, USHORT, const WCHAR *, DWORD *, WCHAR *)) {
@@ -2022,6 +2088,7 @@ static void small() {
             IS(n, 0);
             CloseHandle(h);
         }
+        images(self);
     } }
     { FROM("dnsapi.dll", LONG, DnsQuery_W, (LPCWSTR, WORD, DWORD, void *, void **, void **)) {
         BYTE *r = NULL;

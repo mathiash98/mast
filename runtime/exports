@@ -4733,6 +4733,10 @@ mast_images_MapFileAndCheckSumA runtime::api::images_MapFileAndCheckSumA iiii>i
 mast_images_ImageEnumerateCertificates runtime::api::images_ImageEnumerateCertificates iiiiii>i
 mast_images_ImageGetCertificateHeader runtime::api::images_ImageGetCertificateHeader iiii>i
 mast_images_ImageGetCertificateData runtime::api::images_ImageGetCertificateData iiiii>i
+mast_images_MapAndLoad runtime::api::images_MapAndLoad iiiiii>i
+mast_images_UnMapAndLoad runtime::api::images_UnMapAndLoad ii>i
+mast_images_ImageLoad runtime::api::images_ImageLoad iii>i
+mast_images_ImageUnload runtime::api::images_ImageUnload ii>i
 mast_theme_ImmGetContext runtime::api::theme_ImmGetContext ii>i
 mast_theme_ImmReleaseContext runtime::api::theme_ImmReleaseContext iii>i
 mast_theme_ImmAssociateContext runtime::api::theme_ImmAssociateContext iii>i

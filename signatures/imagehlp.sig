@@ -10,6 +10,10 @@ ImageGetCertificateHeader bool(handle,u32,ptr) implemented
 ImageGetCertificateData bool(handle,u32,ptr,ptr) implemented
 ImageAddCertificate bool(handle,ptr,ptr) stub 0 50
 ImageRemoveCertificate bool(handle,u32) stub 0 50
+MapAndLoad bool(str,str,ptr,bool,bool) partial
+UnMapAndLoad bool(ptr) implemented
+ImageLoad ptr(str,str) partial
+ImageUnload bool(ptr) implemented
 EnumerateLoadedModules64 = dbghelp.EnumerateLoadedModules64
 EnumerateLoadedModulesW64 = dbghelp.EnumerateLoadedModulesW64
 GetTimestampForLoadedLibrary = dbghelp.GetTimestampForLoadedLibrary

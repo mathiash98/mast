@@ -1,0 +1,30 @@
+Mono's class library for Windows is compiled with this Mac's settings, and Mono for arm64 has no BoringSSL. The image has it for
+Windows, as libmono-btls-shared.dll, so System.dll is told: without it no program opens an https address ("TLS Support not
+available").
+
+--- a/mono/mcs/class/System/Makefile
++++ b/mono/mcs/class/System/Makefile
+@@ -83,6 +83,10 @@
+ LIB_MCS_FLAGS += -d:MONO_FEATURE_APPLE_X509
+ endif
+ 
++ifeq ($(HOST_PLATFORM),win32)
++HAVE_BTLS = 1
++endif
++
+ ifndef PROFILE_DISABLE_BTLS
+ ifdef HAVE_BTLS
+ LIB_MCS_FLAGS += -d:MONO_FEATURE_BTLS
+--- a/mono/mcs/class/System.Data/Makefile
++++ b/mono/mcs/class/System.Data/Makefile
+@@ -31,6 +31,10 @@
+ endif
+ 
+ ifndef PROFILE_DISABLE_BTLS
++ifeq ($(HOST_PLATFORM),win32)
++HAVE_BTLS = 1
++endif
++
+ ifdef HAVE_BTLS
+ LIB_MCS_FLAGS += -d:MONO_FEATURE_BTLS
+ endif

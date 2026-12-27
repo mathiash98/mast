@@ -189,6 +189,27 @@ static class Program
             }
             Check.That(server.Wait(5000), "a server that ends"); listener.Stop();
         });
+        // What SslStream sends first is a handshake, type 22 of version 3.x; a server that answers with something else is refused.
+        Check.Step("TLS", () =>
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start();
+            var hello = new byte[6];
+            var server = Task.Run(() =>
+            {
+                using (var c = listener.AcceptTcpClient()) { for (int n = 0; n < 6; ) n += c.GetStream().Read(hello, n, 6 - n); c.GetStream().Write(new byte[64], 0, 64); }
+            });
+            using (var client = new TcpClient())
+            {
+                client.Connect(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+                using (var tls = new System.Net.Security.SslStream(client.GetStream()))
+                {
+                    try { tls.AuthenticateAsClient("localhost"); Check.That(false, "an exception"); }
+                    catch (Exception e) when (e is System.Security.Authentication.AuthenticationException || e is IOException) { }
+                }
+            }
+            Check.That(server.Wait(5000), "a server that ends"); listener.Stop();
+            Check.That(hello[0] == 22 && hello[1] == 3 && hello[5] == 1, "a ClientHello");
+        });
         Check.Step("clock", () =>
         {
             var watch = Stopwatch.StartNew(); Thread.Sleep(50);

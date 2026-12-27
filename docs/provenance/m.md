@@ -14,6 +14,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `MakeSignature` | secur32.dll | stub | `runtime/src/sspi.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/sspi/nf-sspi-makesignature) | – | Waits | Waits |
 | `MakeSureDirectoryPathExists` | dbghelp.dll | implemented | `runtime/src/sys_rest.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-makesuredirectorypathexists) | – | Waits | Waits |
 | `malloc` | ucrtbase.dll, msvcrt.dll, msvcr100.dll, msvcr110.dll, msvcr120.dll, msvcr80.dll, msvcr90.dll | implemented | `runtime/src/crt.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/malloc) | 2 fields | Waits | Waits |
+| `MapAndLoad` | imagehlp.dll | partial | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/imagehlp/nf-imagehlp-mapandload) | – | Waits | Waits |
 | `MapDebugInformation` | dbghelp.dll | stub | `runtime/src/odds.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/dbghelp/nf-dbghelp-mapdebuginformation) | – | Waits | Waits |
 | `MapDialogRect` | user32.dll | implemented | `runtime/src/dialog.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mapdialogrect) | – | Waits | Waits |
 | `MapFileAndCheckSumA` | imagehlp.dll | implemented | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/imagehlp/nf-imagehlp-mapfileandchecksuma) | – | Waits | Waits |

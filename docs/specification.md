@@ -1004,7 +1004,8 @@ through real speakers hasn't been listened to.
 
 .NET Framework programs run on Wine Mono, built from the head of its repository by `third_party/wine-mono/build.sh` with FNA, FAudio,
 FNA3D, MojoShader, SDL 3, Windows Forms, WPF, monoDX and System.Speech. `mscoree.dll` (`clr.rt`) is Mast's own, written from the pages
-about hosting and Mono's embedding interface, and gives programs and installers the CLR. `tests/dotnet/run.sh` has a sample for each
+about hosting and Mono's embedding interface, and gives programs and installers the CLR. Its TLS is BoringSSL's, which
+trusts what is in the Root store. `tests/dotnet/run.sh` has a sample for each
 part, in x64 and x86, and all sixteen pass: console, P/Invoke and COM, Windows Forms, WPF, speech to a wave, FNA with a picture and sound, FNA's
 video and media, and monoDX. monoDX's Direct3D device isn't written yet by its own project, so the sample ends before it.
 Assemblies with native code in them (C++/CLI) aren't there, nor the tools of `C:\Windows\Microsoft.NET\Framework`. No .NET program from

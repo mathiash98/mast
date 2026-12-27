@@ -5,6 +5,7 @@
 //! the Mac's resolver.
 
 use crate::effects::*;
+use crate::comobj::{handle_at, member, put_handle, thin};
 use crate::k_base::fail;
 use crate::k_memory::free_guest;
 use crate::k_resources::checksum;
@@ -122,6 +123,146 @@ pub fn ImageGetCertificateData<S: Sys>(s: &S, h: u64, index: u64, to: u64, size:
         }
         Err(e) => fail(s, e)
     }
+}
+
+// MapAndLoad and ImageLoad: an image's file in memory as it is on disk. LOADED_IMAGE, in the 64-bit layout and in the 32-bit one:
+// the file's name 0 0, its handle 8 4, where it is 16 8, the NT headers 24 12, the section found last 32 16, the number of sections 40 20,
+// the first of them 48 24, the characteristics 56 28, whether it is a system's image 60 32, a 16-bit one 61 33 and read-only 62 34, a
+// version 63 35, the links to the other images 64 36, and its size 80 44.
+
+const LOADED_SIZE: u64 = 88;
+/// The first image that ImageLoad has, in the program's memory, see `k_process::kept`. Behind its LOADED_IMAGE are the next, and
+/// the name it was asked for by.
+const LOADED: u64 = 2288;
+const BAD_FORMAT: u64 = 193;
+const NO_HANDLE: u64 = 0xFFFFFFFFFFFFFFFF;
+
+/// The file of a name, or of the path `places` as SearchPath has it, with the extension if it has none.
+fn open_image<S: Sys>(s: &S, name: u64, places: u64, extension: &[u8], write: bool) -> Result<Option<(u64, u64)>, Fault> {
+    let (access, share) = (if write { 0xC0000000 } else { 0x80000000 }, 1);
+    let k = guest_keep(s, 24);
+    if k == 0 { return Ok(None); }
+    s.give_wide(k, crate::own::ascii(s, extension))?;
+    let mut path = guest_wide(s, crate::k_base::narrow_in(s, name)?)?;
+    let h = crate::k_files::CreateFileW(s, path, access, share, 0, 3, 0x80, 0)?;
+    if h != NO_HANDLE { free_guest(s, k); return Ok(Some((h, path))); }
+    let list = if places == 0 { 0 } else { guest_wide(s, crate::k_base::narrow_in(s, places)?)? };
+    let need = crate::k_files::SearchPathW(s, list, path, k, 0, 0, 0)?;
+    let mut h = NO_HANDLE;
+    if need != 0 {
+        let found = guest_keep(s, 2 * need + 2);
+        if found != 0 && crate::k_files::SearchPathW(s, list, path, k, need + 1, found, 0)? != 0 {
+            h = crate::k_files::CreateFileW(s, found, access, share, 0, 3, 0x80, 0)?;
+        }
+        free_guest(s, path);
+        path = found;
+    }
+    free_guest(s, list);
+    free_guest(s, k);
+    if h == NO_HANDLE { free_guest(s, path); return Ok(None); }
+    Ok(Some((h, path)))
+}
+fn guest_wide<S: Sys>(s: &S, w: Wide) -> Answer {
+    let at = guest_keep(s, 2 * w.count + 2);
+    if at != 0 { s.give_wide(at, w)?; }
+    Ok(at)
+}
+fn load<S: Sys>(s: &S, name: u64, places: u64, to: u64, extension: &[u8], write: bool) -> Answer {
+    if name == 0 || to == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    s.clear(to, if thin(s, to) { 48 } else { LOADED_SIZE })?;
+    let Some((h, path)) = open_image(s, name, places, extension, write)? else { return Ok(0); };
+    let full = crate::k_memory::guest_narrow(s, s.wide(path)?)?;
+    free_guest(s, path);
+    // A size of 4 GB or more has no room in the structure, and no image is as large.
+    let size = match crate::k_files::stat_of(s, h) { Ok((_, stat)) if stat.size >> 32 == 0 => stat.size, _ => 0 };
+    let at = if size == 0 { crate::rtl::set_last_error(s, BAD_FORMAT); 0 } else { view(s, h, write)? };
+    if at == 0 { let e = last_error(s); drop_image(s, 0, h, full)?; return fail(s, e); }
+    // The headers and the sections' have to be in the file. Partial: a 16-bit program is refused, too.
+    let b = s.span(at, size, READ)?;
+    let nt = header(b, size);
+    let count = if nt == 0 { 0 } else { peek16(b + nt + 6) };
+    let sections = if nt == 0 { 0 } else { nt + 24 + peek16(b + nt + 20) };
+    if nt == 0 || sections + 40 * count > size { drop_image(s, at, h, full)?; return fail(s, BAD_FORMAT); }
+    let kind = peek16(b + nt + 22);
+    s.wp(to, full)?;
+    put_handle(s, member(s, to, 8, 4), h)?;
+    s.wp(member(s, to, 16, 8), at)?;
+    s.wp(member(s, to, 24, 12), at + nt)?;
+    s.wp(member(s, to, 32, 16), at + sections)?;
+    s.w32(member(s, to, 40, 20), count)?;
+    s.wp(member(s, to, 48, 24), at + sections)?;
+    s.w32(member(s, to, 56, 28), kind)?;
+    // IMAGE_FILE_SYSTEM
+    s.w8(member(s, to, 60, 32), (kind >> 12) & 1)?;
+    s.w8(member(s, to, 62, 34), if write { 0 } else { 1 })?;
+    let links = member(s, to, 64, 36);
+    s.wp(links, links)?;
+    s.wp(member(s, links, 8, 4), links)?;
+    s.w32(member(s, to, 80, 44), size)?;
+    Ok(1)
+}
+/// The whole file in the program's memory, or 0.
+fn view<S: Sys>(s: &S, h: u64, write: bool) -> Answer {
+    let section = crate::k_base::CreateFileMappingW(s, h, 0, if write { 4 } else { 2 }, 0, 0, 0)?;
+    if section == 0 { return Ok(0); }
+    let at = crate::k_base::MapViewOfFile(s, section, if write { 6 } else { 4 }, 0, 0, 0)?;
+    let e = last_error(s);
+    crate::k_files::CloseHandle(s, section)?;
+    crate::rtl::set_last_error(s, e);
+    Ok(at)
+}
+fn drop_image<S: Sys>(s: &S, at: u64, h: u64, name: u64) -> Result<(), Fault> {
+    if at != 0 { crate::k_base::UnmapViewOfFile(s, at)?; }
+    crate::k_files::CloseHandle(s, h)?;
+    free_guest(s, name);
+    Ok(())
+}
+pub fn MapAndLoad<S: Sys>(s: &S, name: u64, places: u64, to: u64, dll: u64, read_only: u64) -> Answer {
+    load(s, name, places, to, if dll & 0xFFFFFFFF != 0 { b".DLL" } else { b".EXE" }, read_only & 0xFFFFFFFF == 0)
+}
+/// UnMapAndLoad: a file that could be changed gets its new checksum first. The program may have made a copy of the structure.
+pub fn UnMapAndLoad<S: Sys>(s: &S, image: u64) -> Answer {
+    if image == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let (name, h, at) = (s.rp(image)?, handle_at(s, member(s, image, 8, 4))?, s.rp(member(s, image, 16, 8))?);
+    if at == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    if s.r8(member(s, image, 62, 34))? == 0 {
+        let size = s.r32(member(s, image, 80, 44))?;
+        let b = s.span(at, size, READ)?;
+        let nt = header(b, size);
+        if nt != 0 { s.w32(at + nt + 88, checksum(b, size, nt + 88))?; }
+    }
+    drop_image(s, at, h, name)?;
+    s.wp(member(s, image, 16, 8), 0)?;
+    Ok(1)
+}
+/// ImageLoad: the same for reading, once for each name.
+pub fn ImageLoad<S: Sys>(s: &S, name: u64, places: u64) -> Answer {
+    if name == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let first = crate::k_process::kept(s, LOADED);
+    let w = crate::k_base::narrow_in(s, name)?;
+    let mut i = peek(first);
+    while i != 0 {
+        if crate::text::same(s.wide(i + LOADED_SIZE + 8)?, w) { return Ok(i); }
+        i = s.r64(i + LOADED_SIZE)?;
+    }
+    let i = guest_keep(s, LOADED_SIZE + 8 + 2 * w.count + 2);
+    if i == 0 { return fail(s, 8); }
+    if load(s, name, places, i, b".DLL", false)? == 0 { let e = last_error(s); free_guest(s, i); return fail(s, e); }
+    s.w64(i + LOADED_SIZE, peek(first))?;
+    s.give_wide(i + LOADED_SIZE + 8, w)?;
+    poke(first, i);
+    Ok(i)
+}
+pub fn ImageUnload<S: Sys>(s: &S, image: u64) -> Answer {
+    let first = crate::k_process::kept(s, LOADED);
+    let (mut before, mut i) = (0u64, peek(first));
+    while i != 0 && i != image { before = i; i = s.r64(i + LOADED_SIZE)?; }
+    if i == 0 { return fail(s, ERROR_BAD_PARAMETER); }
+    let next = s.r64(i + LOADED_SIZE)?;
+    if before == 0 { poke(first, next); } else { s.w64(before + LOADED_SIZE, next)?; }
+    let r = UnMapAndLoad(s, i)?;
+    free_guest(s, i);
+    Ok(r)
 }
 
 // dnsapi. DNS_RECORD: the next, the name, the type in 2 bytes, the data's length, flags in 4, how long it holds, 4 bytes for

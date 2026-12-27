@@ -4705,6 +4705,10 @@ pub fn images_MapFileAndCheckSumA(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { le
 pub fn images_ImageEnumerateCertificates(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::ImageEnumerateCertificates(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
 pub fn images_ImageGetCertificateHeader(t: u64, a0: u64, a1: u64, a2: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::ImageGetCertificateHeader(&s, a0, a1, a2); finish(&s, m, r) }
 pub fn images_ImageGetCertificateData(t: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::ImageGetCertificateData(&s, a0, a1, a2, a3); finish(&s, m, r) }
+pub fn images_MapAndLoad(t: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::MapAndLoad(&s, a0, a1, a2, a3, a4); finish(&s, m, r) }
+pub fn images_UnMapAndLoad(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::UnMapAndLoad(&s, a0); finish(&s, m, r) }
+pub fn images_ImageLoad(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::ImageLoad(&s, a0, a1); finish(&s, m, r) }
+pub fn images_ImageUnload(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::images::ImageUnload(&s, a0); finish(&s, m, r) }
 pub fn theme_ImmGetContext(t: u64, a0: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::theme::ImmGetContext(&s, a0); finish(&s, m, r) }
 pub fn theme_ImmReleaseContext(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::theme::ImmReleaseContext(&s, a0, a1); finish(&s, m, r) }
 pub fn theme_ImmAssociateContext(t: u64, a0: u64, a1: u64) -> u64 { let s = Mac { thread: t }; let m = s.t(SCRATCH); let r = crate::theme::ImmAssociateContext(&s, a0, a1); finish(&s, m, r) }
