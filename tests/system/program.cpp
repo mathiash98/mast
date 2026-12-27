@@ -932,8 +932,84 @@ static void files() {
     IS(operation(FO_DELETE, "C:\\ops", NULL, 0), 0);
     CHECK(has("C:\\ops") == "nothing");
 }
+// What the Mac was asked to open since the last call, of which run.sh has the runtime write a list.
+static std::string opened() {
+    static size_t seen;
+    char t[8192]; DWORD n = 0;
+    HANDLE h = CreateFileA("opened.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) { if (!ReadFile(h, t, sizeof t, &n, NULL)) n = 0; CloseHandle(h); }
+    std::string all(t, n), r = all.substr(seen < all.size() ? seen : all.size());
+    seen = all.size();
+    return r;
+}
+static bool ends(const std::string &s, const char *end) { size_t n = strlen(end); return s.size() >= n && !s.compare(s.size() - n, n, end); }
+static void explorer(const char *line, const char *what, const char *end) {
+    char c[600];
+    snprintf(c, sizeof c, "%s", line);
+    STARTUPINFOA si = { sizeof si }; PROCESS_INFORMATION pi;
+    if (!CreateProcessA(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { fail(line, __LINE__, GetLastError()); return; }
+    IS(WaitForSingleObject(pi.hProcess, 30000), WAIT_OBJECT_0);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    std::string s = opened();
+    if (s.compare(0, strlen(what), what) || !ends(s, end) || s.find('\n') != s.size() - 1) { printf("  %s: %s", line, s.c_str()); failures++; }
+}
+static void explorers() {
+    opened();
+    CreateDirectoryA("C:\\shown here", NULL);
+    fresh("C:\\shown here\\a, b.txt", "x");
+    fresh("C:\\shown here\\two.txt", "x");
+    // By its name, as programs start it, and by the path that is Windows' own.
+    explorer("explorer /select,\"C:\\shown here\\a, b.txt\"", "reveal ", "/shown here/a, b.txt\n");
+    explorer("C:\\Windows\\explorer.exe /select, C:\\shown here\\two.txt", "reveal ", "/shown here/two.txt\n");
+    explorer("explorer.exe \"/select,C:\\shown here\\two.txt\"", "reveal ", "/shown here/two.txt\n");
+    explorer("explorer.exe /n,/e,/select,C:\\shown here\\gone.txt", "file ", "/shown here\n");
+    explorer("explorer.exe \"C:\\shown here\"", "file ", "/shown here\n");
+    explorer("explorer.exe /e,/root,C:\\shown here", "file ", "/shown here\n");
+    explorer("explorer.exe https://example.com/a,b", "url ", "https://example.com/a,b\n");
+    explorer("explorer.exe shell:SavedGames", "file ", "/Saved Games\n");
+    explorer("explorer.exe", "file ", "\n");
+    // The same without a program.
+    IS((INT_PTR)ShellExecuteA(NULL, NULL, "shell:Local AppData\\Temp", NULL, NULL, SW_SHOWNORMAL) > 32, 1);
+    CHECK(ends(opened(), "/AppData/Local/Temp\n"));
+    IS((INT_PTR)ShellExecuteA(NULL, "open", "ms-settings:sound", NULL, NULL, SW_SHOWNORMAL) > 32, 1);
+    CHECK(opened() == "url x-apple.systempreferences:\n");
+    IS((INT_PTR)ShellExecuteA(NULL, "open", "shell:No Such Folder", NULL, NULL, SW_SHOWNORMAL), SE_ERR_FNF);
+    CHECK(opened().empty());
+    // A folder and an item in it, whose list is from the folder on.
+    LPITEMIDLIST folder = ILCreateFromPathA("C:\\shown here"), item = ILCreateFromPathA("C:\\shown here\\two.txt");
+    CHECK(folder && item);
+    if (folder && item) {
+        LPCITEMIDLIST child = ILFindLastID(item);
+        IS(SHOpenFolderAndSelectItems(folder, 1, &child, 0), S_OK);
+        CHECK(ends(opened(), "/shown here/two.txt\n"));
+        IS(SHOpenFolderAndSelectItems(item, 0, NULL, 0), S_OK);
+        CHECK(ends(opened(), "/shown here/two.txt\n"));
+    }
+    ILFree(folder); ILFree(item);
+}
+static void known_folders() {
+    // Each by its number, and by its id where it has one.
+    struct { int csidl; const char *end; } old[] = { { 0x0C, "\\Documents" }, { 0x13, "\\Network Shortcuts" }, { 0x1B, "\\Printer Shortcuts" }, { 0x1D, "\\Startup" }, { 0x1E, "\\Startup" },
+        { 0x1F, "\\Favorites" }, { 0x39, "\\0409" }, { 0x3A, "\\OEM Links" }, { 0x3B, "\\Burn" } };
+    for (auto &o : old) { char t[MAX_PATH] = ""; IS(SHGetFolderPathA(NULL, o.csidl | CSIDL_FLAG_CREATE, NULL, 0, t), S_OK); if (!ends(t, o.end)) { printf("  %x: %s\n", o.csidl, t); failures++; } }
+    struct { const GUID *id; const wchar_t *end; } list[] = { { &FOLDERID_QuickLaunch, L"\\Quick Launch" }, { &FOLDERID_UserPinned, L"\\User Pinned" }, { &FOLDERID_Libraries, L"\\Libraries" },
+        { &FOLDERID_SavedSearches, L"\\Searches" }, { &FOLDERID_CDBurning, L"\\Burn" }, { &FOLDERID_Playlists, L"\\Playlists" } };
+    for (auto &f : list) {
+        PWSTR p = NULL;
+        IS(SHGetKnownFolderPath(*f.id, KF_FLAG_CREATE, NULL, &p), S_OK);
+        CHECK(p && wcslen(p) > wcslen(f.end) && !wcscmp(p + wcslen(p) - wcslen(f.end), f.end) && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES);
+        CoTaskMemFree(p);
+    }
+    PIDLIST_ABSOLUTE l = NULL;
+    char t[MAX_PATH] = "";
+    IS(SHParseDisplayName(L"shell:Personal", NULL, &l, 0, NULL), S_OK);
+    CHECK(l && SHGetPathFromIDListA(l, t) && ends(t, "\\Documents"));
+    CoTaskMemFree(l);
+}
 static void shell() {
     files();
+    explorers();
+    known_folders();
     SHSTOCKICONINFO i = { sizeof i };
     IS(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON, &i), S_OK);
     CHECK(i.hIcon && DestroyIcon(i.hIcon));

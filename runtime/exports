@@ -4177,6 +4177,7 @@ mast_esent_JetTerm runtime::api::esent_JetTerm ii>i
 mast_esent_JetBeginSessionW runtime::api::esent_JetBeginSessionW iiiii>i
 mast_esent_JetAttachDatabase2W runtime::api::esent_JetAttachDatabase2W iiiii>i
 mast_esent_JetOpenDatabaseW runtime::api::esent_JetOpenDatabaseW iiiiii>i
+mast_shellapi_ExplorerStart runtime::api::shellapi_ExplorerStart ii>i
 mast_filetools_FindStart runtime::api::filetools_FindStart ii>i
 mast_filetools_FindstrStart runtime::api::filetools_FindstrStart ii>i
 mast_fontsub_CreateFontPackage runtime::api::fontsub_CreateFontPackage iiiiiiiiiiiiiiiiii>i

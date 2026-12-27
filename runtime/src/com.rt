@@ -1007,7 +1007,7 @@ pub fn SHCreateItemFromParsingName<S: Sys>(s: &S, name: u64, _bind: u64, iid: u6
     s.w64(to, 0)?;
     if name == 0 || iid == 0 { return Ok(E_INVALIDARG); }
     let w = s.wide(name)?;
-    let full = crate::path::full(s, w);
+    let full = match crate::shell::named(s, w) { Some(p) => p, None => crate::path::full(s, w) };
     if attributes_of(s, full)? == 0xFFFFFFFF { return Ok(NOT_FOUND); }
     item_as(s, new_item(s, full), iid, to)
 }

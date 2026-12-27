@@ -274,7 +274,7 @@ pub fn SHParseDisplayName<S: Sys>(s: &S, name: u64, _bind: u64, to: u64, want: u
     s.w64(to, 0)?;
     if got != 0 { s.w32(got, 0)?; }
     let w = s.wide(name)?;
-    let full = crate::path::full(s, w);
+    let full = match crate::shell::named(s, w) { Some(p) => p, None => crate::path::full(s, w) };
     let g = guest_text(s, full);
     let attributes = crate::k_files::GetFileAttributesW(s, g)?;
     guest_free(s, g);
@@ -338,9 +338,16 @@ fn url_of<S: Sys>(s: &S, path: Wide) -> Wide {
 fn open<S: Sys>(s: &S, verb: Wide, file: Wide, parameters: Wide, folder: Wide, show: u64, deep: u64) -> Result<(u64, u64), Fault> {
     let usual = verb.count == 0 || lower_is(verb, b"open") || lower_is(verb, b"runas") || lower_is(verb, b"explore") || lower_is(verb, b"edit");
     if file.count == 0 { return Ok((SE_ERR_FNF, 0)); }
+    let file = match crate::shell::named(s, file) { Some(p) => p, None => file };
+    // This PC, by its name or its class: its drives are the folder that C: is.
+    if lower_is(file, b"shell:mycomputerfolder") || lower_is(file, b"::{20d04fe0-3aea-1069-a2d8-08002b30309d}") || lower_is(file, b"shell:::{20d04fe0-3aea-1069-a2d8-08002b30309d}") {
+        return open(s, NO_WORDS, ascii(s, b"C:\\"), parameters, folder, show, deep);
+    }
+    // A page of Windows' settings: what they are about here are the Mac's.
+    let file = if file.count >= 12 && lower_is(file.first(12), b"ms-settings:") { ascii(s, b"x-apple.systempreferences:") } else { file };
     // A URL: a scheme, then a colon.
     let colon = file.find(58);
-    if colon > 1 && colon < file.count && (file.from(colon).starts(b"://") || lower_is(file.first(colon), b"mailto") || crate::assoc::link_command(s, file) != None) {
+    if colon > 1 && colon < file.count && (file.from(colon).starts(b"://") || lower_is(file.first(colon), b"mailto") || lower_is(file, b"x-apple.systempreferences:") || crate::assoc::link_command(s, file) != None) {
         if let Some(c) = crate::assoc::link_command(s, file) { return start_command(s, c, file, parameters, folder, show); }
         let (at, n, _) = text::narrow(s, text::UTF8, file, 63);
         let c = scratch(s, n + 1);
@@ -803,7 +810,7 @@ pub fn empty_folder<S: Sys>(s: &S, path: Wide, only_files: bool) -> Result<bool,
     Ok(all)
 }
 /// Why the last thing didn't work, never 0.
-fn reason<S: Sys>(s: &S) -> Answer { let e = crate::k_base::GetLastError(s)?; Ok(if e == 0 { 5 } else { e }) }
+pub fn reason<S: Sys>(s: &S) -> Answer { let e = crate::k_base::GetLastError(s)?; Ok(if e == 0 { 5 } else { e }) }
 /// Copies or moves a file or a folder to a name, 0 or an error. A folder that is there by that name keeps what it has and gets what
 /// the other one has. Without `deep` the folders in a folder are left out.
 fn transfer<S: Sys>(s: &S, from: Wide, to: Wide, moves: bool, deep: bool) -> Answer {
@@ -843,7 +850,7 @@ fn transfer<S: Sys>(s: &S, from: Wide, to: Wide, moves: bool, deep: bool) -> Ans
     Ok(failed)
 }
 /// A path as the comparisons here need it: whole, without `\\?\`, and without a backslash at its end unless it is a drive's.
-fn plain<S: Sys>(s: &S, w: Wide) -> Wide {
+pub fn plain<S: Sys>(s: &S, w: Wide) -> Wide {
     let mut w = crate::path::full(s, if w.starts(b"\\\\?\\") && w.get(5) == 58 { w.from(4) } else { w });
     while w.count > 3 && w.get(w.count - 1) == 92 { w = w.first(w.count - 1); }
     w
@@ -853,7 +860,7 @@ fn within(path: Wide, folder: Wide) -> bool {
     path.count > folder.count && same_path(path.first(folder.count), folder) && (path.get(folder.count) == 92 || folder.get(folder.count - 1) == 92)
 }
 /// The first name like a path's that is free: `name (2).ext`, as PathMakeUniqueName's page has them.
-fn free_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Result<Wide, Fault> {
+pub fn free_name<S: Sys>(s: &S, path: Wide, folder: bool) -> Result<Wide, Fault> {
     let start = path.after_last(92);
     let dot = path.from(start).after_last(46);
     let stem = if folder || dot < 2 { path.count } else { start + dot - 1 };
@@ -887,7 +894,7 @@ fn list_of_texts<S: Sys>(s: &S, at: u64, narrow: bool) -> Result<(u64, u64), Fau
 }
 /// One thing to a place, as FO_COPY, FO_MOVE or FO_RENAME: 0 or an error. What got another name, since its own was taken, goes to `renamed`:
 /// the path that it would have had and the one that it has.
-fn place_one<S: Sys>(s: &S, what: u64, flags: u64, item: Wide, folder: bool, target: Wide, renamed: &mut Buffer<S>) -> Answer {
+pub fn place_one<S: Sys>(s: &S, what: u64, flags: u64, item: Wide, folder: bool, target: Wide, renamed: &mut Buffer<S>) -> Answer {
     let mut target = target;
     let same = same_path(item, target);
     if what == FO_RENAME && !same_path(item.first(item.after_last(92)), target.first(target.after_last(92))) { return Ok(DE_DIFFDIR); }
@@ -1060,13 +1067,70 @@ pub fn SHEmptyRecycleBinW<S: Sys>(_s: &S, _owner: u64, _root: u64, _flags: u64) 
 pub fn unused_codes() -> u64 { E_FAIL }
 
 /// SHOpenFolderAndSelectItems: the Finder shows the first item selected in its folder; with no items, the list
-/// itself is the item. Mast's item lists hold whole paths, so a child's list is enough by itself.
+const NO_WORDS: Wide = Wide { at: 0, count: 0 };
+/// SHOpenFolderAndSelectItems: the folder in the Finder with its items selected. An item is a list from the folder on, or a whole
+/// one. Without items the list is that of what is to be selected in its own folder.
 pub fn SHOpenFolderAndSelectItems<S: Sys>(s: &S, folder: u64, count: u64, items: u64, _flags: u64) -> Answer {
-    let first = if count & 0xFFFFFFFF != 0 && items != 0 { s.r64(items)? } else { 0 };
-    let (which, how) = match if first != 0 { path_of_list(s, first)? } else { None } {
-        Some(p) => (p, 2),
-        None => match path_of_list(s, folder)? { Some(p) => (p, 2), None => return Ok(0x80070057) },
-    };
-    let opened = match crate::grants::mac_of(s, which) { Some(mac) => s.ui(window::UI_OPEN, mac, how, 0, 0, 0, 0) != 0, None => false };
-    Ok(if opened { 0 } else { 0x80004005 })
+    if folder == 0 { return Ok(E_INVALIDARG); }
+    let count = count & 0xFFFFFFFF;
+    if count != 0 && items == 0 { return Ok(E_INVALIDARG); }
+    let mut i = 0u64;
+    let mut shown = false;
+    // The Finder shows one: the first that there is.
+    while i < count && !shown {
+        let whole = ILCombine(s, folder, s.r64(items + 8 * i)?)?;
+        if whole == 0 { return Ok(E_OUTOFMEMORY); }
+        let path = path_of_list(s, whole)?;
+        ILFree(s, whole)?;
+        if let Some(p) = path { shown = reveal(s, p)?; }
+        i += 1;
+    }
+    if shown { return Ok(S_OK); }
+    let Some(p) = path_of_list(s, folder)? else { return Ok(E_INVALIDARG); };
+    Ok(if reveal(s, p)? { S_OK } else { 0x80070002 })
+}
+/// Shows a file or folder in the Finder, selected in the folder that it is in. False if it isn't there.
+fn reveal<S: Sys>(s: &S, path: Wide) -> Result<bool, Fault> {
+    if crate::k_files::get_attributes(s, path)? & 0xFFFFFFFF == 0xFFFFFFFF { return Ok(false); }
+    Ok(match crate::grants::mac_of(s, path) { Some(mac) => s.ui(window::UI_OPEN, mac, 2, 0, 0, 0, 0) != 0, None => false })
+}
+
+/// explorer.exe, by "How to use a shortcut file to open a rooted view of Windows Explorer": `/select,` and a path shows it in its
+/// folder, and the other switches say how Windows' own window looks. Whatever follows is opened as ShellExecute does, and
+/// nothing is C:. Partial: the windows are the Finder's, and nothing here is a desktop.
+pub fn ExplorerStart<S: Sys>(s: &S, _peb: u64) -> Answer {
+    let line = keep_wide(crate::msi_main::command_line(s));
+    let (what, select) = explorer_words(line);
+    let what = if what.count != 0 { what } else { ascii(s, b"C:\\") };
+    if !select { let _ = open(s, NO_WORDS, what, NO_WORDS, NO_WORDS, 1, 0)?; return crate::process::exit(s, 0); }
+    let path = match crate::shell::named(s, what) { Some(p) => p, None => crate::path::full(s, what) };
+    if !reveal(s, path)? {
+        // What isn't there: the folder that it would be in, or the user's documents, as Windows shows them.
+        let parent = path.first(path.after_last(92));
+        let there = parent.count != 0 && crate::k_files::get_attributes(s, parent)? & 0xFFFFFFFF != 0xFFFFFFFF;
+        let _ = open(s, NO_WORDS, if there { parent } else { ascii(s, b"shell:Personal") }, NO_WORDS, NO_WORDS, 1, 0)?;
+    }
+    crate::process::exit(s, 0)
+}
+/// What an explorer.exe's command line is about, and whether that is to be selected. A comma or a space ends a switch, and a
+/// path may stand in quotes, also with its switch, or have spaces without them.
+fn explorer_words(line: Wide) -> (Wide, bool) {
+    let mut rest = line;
+    let mut select = false;
+    loop {
+        while rest.count != 0 && (rest.get(0) <= 32 || rest.get(0) == 44) { rest = rest.from(1); }
+        let quoted = rest.get(0) == 34 && (rest.get(1) == 47 || rest.get(1) == 45);
+        if quoted { rest = rest.from(1); rest = rest.first(rest.find(34)); }
+        if rest.count == 0 || (rest.get(0) != 47 && rest.get(0) != 45) { break; }
+        let mut n = 1u64;
+        while n < rest.count && rest.get(n) > 32 && rest.get(n) != 44 && rest.get(n) != 34 { n += 1; }
+        if lower_is(rest.first(n).from(1), b"select") { select = true; }
+        rest = rest.from(n);
+    }
+    if rest.get(0) == 34 { let w = rest.from(1); return (w.first(w.find(34)), select); }
+    // Without quotes: up to the next switch.
+    let mut n = 0u64;
+    while n < rest.count && !(rest.get(n) == 44 && (rest.get(n + 1) == 47 || rest.get(n + 1) == 45)) { n += 1; }
+    while n != 0 && rest.get(n - 1) <= 32 { n -= 1; }
+    (rest.first(n), select)
 }

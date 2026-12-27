@@ -13,6 +13,7 @@ mast=${MAST_FRAMEWORK:-$PWD/build/mast.framework}/Helpers/mast
 ${KIND:-x86_64}-w64-mingw32-g++ -s -O2 -Wall -Wno-missing-field-initializers -Wno-multichar -static "$here/program.cpp" -o "$out/program.exe" \
   -lws2_32 -liphlpapi -lpowrprof -lpsapi -lcredui -ldbghelp -lshlwapi -lshell32 -lole32 -luuid -lavrt -lnormaliz -lgdi32 -ladvapi32
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations" MAST_CACHES="$out/caches" MAST_AUDIO=null
+export MAST_OPEN_LOG="$out/opened.txt"     # and nothing opens
 ${KIND:-x86_64}-w64-mingw32-gcc -s -O2 -Wall "$here/sdl.c" -o "$out/sdl.exe"
 mkdir -p "$out/elsewhere" && ln -s "$out/elsewhere" "$out/caches"    # behind a link, as for caches on another disk
 cd "$out"        # the program sees the folder that it was started in
