@@ -159,6 +159,20 @@ int main(void) {
     CHECK(t->v->Release(t) == 2 && o->v->Release(o) == 1);
     CHECK(t->v->Clone(t, &clone) == 0 && clone->v->Get(clone) == 26);
     CHECK(clone->v->Release(clone) == 0);
+#ifdef __x86_64__
+    // From code in each place that a program can have some: a method of the bridge's object, Get.
+    static const uintptr_t places[] = { 0x10000000, 0x7100000000, 0x9000000000, 0x1FFF0000000, 0x7FF650000000 };
+    int had = 0;
+    for (int i = 0; i < 5; i++) {
+        unsigned char *code = VirtualAlloc((void *)places[i], 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        if (!code) continue;        // the main build has nothing so low
+        had++;
+        // sub rsp, 28h; mov rax, [rcx]; call [rax+8]; add rsp, 28h; ret: AddRef
+        memcpy(code, "\x48\x83\xEC\x28\x48\x8B\x01\xFF\x50\x08\x48\x83\xC4\x28\xC3", 15);
+        CHECK(((uint32_t (*)(Thing *))code)(t) == 2 && t->v->Release(t) == 1, "code at %llx", (unsigned long long)places[i]);
+    }
+    CHECK(had >= 4, "%d places", had);
+#endif
     uint64_t d[3] = { 0 };
     t->v->Describe(t, d);
     CHECK(d[0] == 7 && d[1] == 25 && d[2] == 9);
