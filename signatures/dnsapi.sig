@@ -6,6 +6,7 @@ DnsQuery_W i32(wstr,u16,u32,ptr,ptr,ptr) partial
 DnsQuery_A i32(str,u16,u32,ptr,ptr,ptr) partial
 DnsQuery_UTF8 i32(ptr,u16,u32,ptr,ptr,ptr) partial
 DnsQueryEx i32(ptr,ptr,ptr) partial
+DnsQueryConfig i32(i32,u32,wstr,ptr,ptr,ptr) implemented
 DnsCancelQuery i32(ptr) implemented
 DnsFree void(ptr,u32) implemented
 DnsRecordListFree void(ptr,u32) implemented

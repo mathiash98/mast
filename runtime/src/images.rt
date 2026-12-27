@@ -9,7 +9,7 @@ use crate::k_base::fail;
 use crate::k_memory::free_guest;
 use crate::k_resources::checksum;
 use crate::k_volumes::whole_file;
-use crate::own::{Wide, give_back};
+use crate::own::{Wide, copy, fill, give_back, scratch};
 use crate::process::guest_keep;
 use crate::rtl::last_error;
 use crate::state::*;
@@ -198,6 +198,63 @@ pub fn DnsQueryEx<S: Sys>(s: &S, request: u64, result: u64, cancel: u64) -> Answ
     s.w32(result + 4, r)?;
     s.w64(result + 8, options)?;
     Ok(r)
+}
+/// DnsQueryConfig: what the Mac's network settings say, in a buffer of the program's or, with DNS_CONFIG_FLAG_ALLOC 1, in one that LocalFree
+/// frees. For all adapters, whichever is asked for. The Mac registers no names with a server, and three kinds aren't there on Windows either.
+pub fn DnsQueryConfig<S: Sys>(s: &S, what: u64, flag: u64, _adapter: u64, _reserved: u64, to: u64, size_at: u64) -> Answer {
+    if size_at == 0 { return Ok(ERROR_BAD_PARAMETER); }
+    let what = what & 0xFFFFFFFF;
+    let made = scratch(s, 1024);
+    fill(made, 0, 1024);
+    let size = match what {
+        6 => {
+            let known = crate::iphlpapi::facts(s);
+            let n = least(crate::iphlpapi::server_addresses(&known, 0), 255);
+            // Without a network there are none, which is no list.
+            if n == 0 { return Ok(9852); }
+            let all = scratch(s, 4 * known.count + 4);
+            crate::iphlpapi::server_addresses(&known, all);
+            poke32(made, n);
+            copy(made + 4, all, 4 * n);
+            4 + 4 * n
+        }
+        9..=11 => 4,
+        0..=2 | 12..=17 => {
+            // The domain, the computer's name, or both with a dot between them.
+            let mut n = 0u64;
+            if what >= 12 {
+                let _ = s.net(crate::winsock::NET_HOST_NAME, made, 255, 0, 0, 0, 0);
+                // The part before ".local", as Windows' name has no domain.
+                while n < 255 && peek8(made + n) != 0 && peek8(made + n) != 46 { n += 1; }
+            }
+            if what < 12 || what >= 15 {
+                let domain = crate::iphlpapi::facts(s).domain;
+                let more = crate::iphlpapi::c_length(domain);
+                if more != 0 && n != 0 { poke8(made + n, 46); n += 1; }
+                copy(made + n, domain, more);
+                n += more;
+            }
+            fill(made + n, 0, 2);
+            if what % 3 == 0 {
+                let mut i = n + 1;
+                while i > 0 { i -= 1; poke16(made + 512 + 2 * i, if i == n { 0 } else { peek8(made + i) }); }
+                copy(made, made + 512, 2 * n + 2);
+                2 * n + 2
+            } else { n + 1 }
+        }
+        _ => return Ok(50)
+    };
+    let room = if flag & 0xFFFFFFFF != 0 { size } else { s.r32(size_at)? };
+    s.w32(size_at, size)?;
+    if to == 0 || room < size { return Ok(234); }
+    let mut at = to;
+    if flag & 0xFFFFFFFF != 0 {
+        at = crate::k_base::LocalAlloc(s, 0, size)?;
+        if at == 0 { return Ok(8); }
+        s.wp(to, at)?;
+    }
+    copy(s.span(at, size, WRITE)?, made, size);
+    Ok(0)
 }
 /// DnsCancelQuery: every query is done when its call returns.
 pub fn DnsCancelQuery<S: Sys>(_s: &S, cancel: u64) -> Answer { Ok(if cancel == 0 { ERROR_BAD_PARAMETER } else { 0 }) }

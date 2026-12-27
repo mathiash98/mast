@@ -4158,6 +4158,7 @@ mast_images_DnsQuery_W runtime::api::images_DnsQuery_W iiiiiii>i
 mast_images_DnsQuery_A runtime::api::images_DnsQuery_A iiiiiii>i
 mast_images_DnsQuery_UTF8 runtime::api::images_DnsQuery_UTF8 iiiiiii>i
 mast_images_DnsQueryEx runtime::api::images_DnsQueryEx iiii>i
+mast_images_DnsQueryConfig runtime::api::images_DnsQueryConfig iiiiiii>i
 mast_images_DnsCancelQuery runtime::api::images_DnsCancelQuery ii>i
 mast_images_DnsFree runtime::api::images_DnsFree iii>i
 mast_images_DnsRecordListFree runtime::api::images_DnsRecordListFree iii>i

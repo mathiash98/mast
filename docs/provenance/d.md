@@ -355,6 +355,7 @@ Made by `tools/signatures.py provenance`. [PROVENANCE.md](../../PROVENANCE.md) s
 | `DnsQuery_A` | dnsapi.dll | partial | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsquery_a) | – | Waits | Waits |
 | `DnsQuery_UTF8` | dnsapi.dll | partial | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsquery_utf8) | – | Waits | Waits |
 | `DnsQuery_W` | dnsapi.dll | partial | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsquery_w) | – | Waits | Waits |
+| `DnsQueryConfig` | dnsapi.dll | implemented | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsqueryconfig) | – | Waits | Waits |
 | `DnsQueryEx` | dnsapi.dll | partial | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsqueryex) | – | Waits | Waits |
 | `DnsRecordListFree` | dnsapi.dll | implemented | `runtime/src/images.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/windns/nf-windns-dnsrecordlistfree) | – | Waits | Waits |
 | `DocumentPropertiesA` | winspool.drv | implemented | `runtime/src/printing.rt` | [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/api/winspool/nf-winspool-documentpropertiesa) | – | Waits | Waits |
