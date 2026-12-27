@@ -13,6 +13,9 @@ mkdir -p "$out/32" && i686-w64-mingw32-gcc -O2 -Wall -static tests/processes/pro
 export MAST_CONTAINERS="$out/containers" MAST_TRANSLATIONS="$out/translations"
 mast=${MAST:-$PWD/build/mast.framework/Helpers/mast}
 failed=0
+# Links into a folder, for the part `batches`.
+mkdir -p "$out/stays/deep" "$out/linked" && echo 1 > "$out/stays/one.txt" && echo 2 > "$out/stays/deep/two.txt"
+ln -s ../stays "$out/linked/way" && ln -s ../stays/one.txt "$out/linked/file" && ln -s stays "$out/link"
 echo "translated:"
 (cd "$out" && "$mast" run procs.exe ${1:+"$1"}) || failed=$((failed + 1))
 # As the Finder starts them: with 256 descriptors at most.

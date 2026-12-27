@@ -1466,6 +1466,14 @@ fn command_rename<S: Sys>(s: &S, args: Wide, std: [u64; 3]) -> Result<(), u64> {
 }
 /// A folder and all in it.
 fn remove_tree<S: Sys>(s: &S, folder: Wide) -> bool {
+    // A link of the Mac's goes itself, and nothing of what it leads to.
+    let cut = folder.after_last(92);
+    let beside = listing(s, folder.first(cut), folder.from(cut));
+    if beside.size == 24 && peek(beside.at + 16) & 0x400 != 0 { return unlink(s, folder); }
+    remove_below(s, folder)
+}
+fn unlink<S: Sys>(s: &S, link: Wide) -> bool { match crate::path::resolve(s, link) { Ok(spot) => file::remove(s, spot.drive, spot.path, false).is_ok(), Err(_) => false } }
+fn remove_below<S: Sys>(s: &S, folder: Wide) -> bool {
     let Ok(f) = k_files::found(s, folder) else { return false; };
     if f.stat.kind != FOLDER { return k_files::delete_file(s, folder).unwrap_or(0) != 0; }
     let spot = match crate::path::resolve(s, folder) { Ok(spot) => spot, Err(_) => return false };
@@ -1478,7 +1486,8 @@ fn remove_tree<S: Sys>(s: &S, folder: Wide) -> bool {
         while peek8(list + i + 1 + n) != 0 { n += 1; }
         let (name, _) = text::widen(s, text::UTF8, list + i + 1, n);
         let sep = ascii(s, b"\\");
-        remove_tree(s, joined(s, &[folder, sep, name]));
+        let one = joined(s, &[folder, sep, name]);
+        if peek8(list + i) == 10 { unlink(s, one); } else { remove_below(s, one); }
         i += n + 2;
     }
     give_back(list);

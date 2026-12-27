@@ -1108,6 +1108,12 @@ static void batches(void) {
     CHECK(by_cmd("echo %date%,%time%", stamp, sizeof stamp) == 0 && strchr(stamp, '/') && strchr(stamp, ':') && !strchr(stamp, '%'));
     CHECK(SetCurrentDirectoryA(here));
     CHECK(says("rd /s /q batches", 0, ""));
+    // Links of the Mac's, which run.sh made, go themselves: what they lead to stays.
+    if (GetFileAttributesA("linked") != INVALID_FILE_ATTRIBUTES) {
+        CHECK(says("rd /s /q linked", 0, "") && says("rd /s /q link", 0, ""));
+        CHECK(GetFileAttributesA("linked") == INVALID_FILE_ATTRIBUTES && GetFileAttributesA("link") == INVALID_FILE_ATTRIBUTES);
+        CHECK(says("dir /b stays stays\\deep", 0, "deep\none.txt\ntwo.txt\n"));
+    }
 }
 
 static void named_pipes(void) {
