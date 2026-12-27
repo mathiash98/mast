@@ -830,7 +830,13 @@ fn loaded<S: Sys>(s: &S, t: u64, good: bool, to: u64) -> Answer {
     }
     Ok(if good { S_OK } else { S_FALSE })
 }
-fn load_bytes<S: Sys>(s: &S, o: u64, at: u64, size: u64, to: u64) -> Answer { let w = text_of_bytes(s, at, size); load_text(s, o, w, to) }
+fn load_bytes<S: Sys>(s: &S, o: u64, at: u64, size: u64, to: u64) -> Answer {
+    if let Some(w) = text_of_bytes(s, at, size) { return load_text(s, o, w, to); }
+    let t = tree(s, o)?;
+    emptied(t);
+    set_error(t, NO_ENCODING, NOTHING, 0);
+    loaded(s, t, false, to)
+}
 fn load_missing<S: Sys>(s: &S, o: u64, to: u64) -> Answer {
     let t = tree(s, o)?;
     emptied(t);
