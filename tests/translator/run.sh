@@ -40,10 +40,12 @@ done
 # AVX, AVX2, FMA, F16C, BMI, AES and what comes with them, the same way: each form against SSE's or against C, faults at the
 # ends of pages, cpuid, and the upper halves of the registers in threads' and exceptions' contexts. Also as a processor
 # without FEAT_AFP translates them.
+early=()
+if [ -n "${MAST_NO_AFP:-}" ] || [ "$(sysctl -n hw.optional.arm.FEAT_AFP 2>/dev/null)" = 0 ]; then early=(all early); fi
 for kind in x86_64 i686; do
   $kind-w64-mingw32-gcc -O1 -msse2 -static "$here/avx.c" -o "$out/avx-$kind.exe"
-  "$mast" run "$out/avx-$kind.exe" 12
-  MAST_NO_AFP=1 "$mast" run "$out/avx-$kind.exe" 6
+  "$mast" run "$out/avx-$kind.exe" 12 ${early[@]+"${early[@]}"}
+  MAST_NO_AFP=1 "$mast" run "$out/avx-$kind.exe" 6 all early
   MAST_INTERPRET=1 "$mast" run "$out/avx-$kind.exe" 6
 done
 

@@ -182,6 +182,7 @@ pub fn translate(t: &mut T, insn: &Insn) -> bool {
                 t.plain_mxcsr(insn.at);
                 let b = low_vector_source(t, insn, 4);
                 let n = free(t);
+                if t.traps { trapped(t, ODD_WIDEN | (n << MORE), b, b, insn.reg, insn.at); set_upper(t, insn.reg, n); return true; }
                 let from = t.stubs;
                 vector_range(t, b, false, 1, 255, true, insn.at);
                 t.put(v_narrow(V_FCVTL, true, 1, n, b));
@@ -605,6 +606,11 @@ fn fused(t: &mut T, insn: &Insn) -> bool {
     // as on x86, to infinity.
     let (low, high, least, most) = if double { (1023 - 459, 2046, 54, 2046) } else { (127 - 40, 254, 25, 254) };
     let what = ODD_FUSED | (z << 32) | (kind << MORE) | if double { DOUBLE } else { 0 };
+    if t.traps {
+        trapped(t, what | if insn.x == 0 { LANE } else { 0 }, x, y, if insn.x == 0 { QR } else { d }, rip);
+        if insn.x == 0 { left_to_do(t, lane_to_do(size, d, d, QR)); t.put(v_insert_low(size, d, QR)); } else if t.vex == 1 { left_to_do(t, d); }
+        return true;
+    }
     let from = t.stubs;
     if insn.x == 0 {
         if !t.alternate {
@@ -636,6 +642,17 @@ fn from_half(t: &mut T, insn: &Insn) -> bool {
     t.plain_mxcsr(insn.at);
     let wide = insn.vex == 2;
     let b = low_vector_source(t, insn, if wide { 4 } else { 3 });
+    if t.traps {
+        // A NaN that signals would trap: twice its bits are above 0xF800 and below 0xFC00.
+        t.put(v_shift_left(1, QX, b, 1));
+        t.constant(T1, 0x07FF);
+        t.put(v_dup(1, QY, T1));
+        t.put(v3(V_ADD, 1, QX, QX, QY));
+        t.constant(T1, 0x03FF);
+        t.put(v_dup(1, QY, T1));
+        t.put(v3(V_CMHI, 1, QX, QY, QX));
+        any_lane(t, QX, insn.at);
+    }
     let n = if wide { free(t) } else { HALF };
     if wide { t.put(v_narrow(V_FCVTL, true, 0, n, b)); }
     t.put(v_narrow(V_FCVTL, false, 0, insn.reg, b));
@@ -648,8 +665,10 @@ fn to_half(t: &mut T, insn: &Insn) -> bool {
     t.plain_mxcsr(insn.at);
     let high = if wide { upper(t, insn.reg, HALF) } else { HALF };
     // Without FEAT_AFP what becomes a denormal, or one that MXCSR says is 0, goes to the interpreter. From 2^-14 on it is a normal one.
-    vector_range(t, insn.reg, false, 113, 255, true, insn.at);
-    if wide { vector_range(t, high, false, 113, 255, true, insn.at); }
+    // With traps a NaN that signals mustn't get there.
+    let most = if t.traps { 254 } else { 255 };
+    vector_range(t, insn.reg, false, 113, most, true, insn.at);
+    if wide { vector_range(t, high, false, 113, most, true, insn.at); }
     if !insn.direct { t.address(insn, true); t.check(insn, if wide { 4 } else { 3 }, WRITE); }
     let own = insn.imm & 4 == 0;
     if own {

@@ -294,6 +294,9 @@ If a check fails, the block is left before the instruction has done anything, an
   <img src="../assets/docs/code-cache-light.svg" width="100%" alt="The code cache has four generations: the oldest goes next, two are full, and the newest is being filled. When the newest has no room, every thread is held where a block begins, the oldest generation's blocks and the jumps into them are dropped, and what is needed again is translated again.">
 </picture>
 
+Most code of a program runs a few times and never again. So a block is first made simply, with one conditional jump that it goes on after and one turn of a loop. It counts its
+runs, and after 64 of them it is made anew, as good as it can be.
+
 The memory for translated code is 512 MB, or what `MAST_CODE_CACHE` says, in generations of 16 MB that fill in turn. Several threads translate side by side into
 memory of their own, and only putting a block into the cache takes the lock.
 
@@ -335,11 +338,14 @@ is shared in the same way. `MAST_OWN_IMAGES` gives each process its own. `runtim
 - **x87.** Its results are exact to the last bit, in all three precisions. Numbers that are doubles are computed by the
   processor's own arithmetic, others of 80 bits by [short routines on whole numbers](#x87). Sines, logarithms and the
   like are software.
-- **SSE's rounding and exceptions.** On M3 and later the processor is set to x86's rules, and any number goes. On M1 and M2 the code
-  looks at MXCSR and at each operand before the arm64 instruction. Denormals, NaNs, infinities and numbers whose result may be
-  denormal take a detour at the end of the block: a routine in `cpu/host.s` gives x86's result and flags for all lanes at once,
-  and the code goes on after the instruction. Only other rounding modes, exceptions that aren't masked, and results that round up to the
-  least normal number are the interpreter's, which takes a hundred times as long.
+- **SSE's rounding and exceptions.** On M3 and later the processor is set to x86's rules, and any number goes. On M1 and M2 the processor
+  is set to trap where its arithmetic isn't x86's. A place that trapped has a detour at the end of the block from then on, which looks at the operands first: a
+  routine in `cpu/host.s` gives x86's result and flags for all lanes at once, and the code goes on after the instruction. Only other rounding modes, exceptions
+  that aren't masked, and results that round up to the least normal number are the interpreter's, which takes a hundred times as long.
+  `MAST_NO_AFP` makes a later Mac behave so, and `MAST_NO_TRAPS` has the code look at each operand instead.
+- **What MXCSR may say on M1 and M2.** Numbers and results are always x86's. Two of its flags may not be: underflow may be there for a number just below the least
+  normal one that was rounded up to it, and once 64 numbers were odd, a denormal operand is no longer told of until the program loads other flags. No program is
+  known that reads them for that.
 
 ### x87
 
@@ -2109,7 +2115,7 @@ A signed-in Steam, from its start to the picture of the library page, with what 
 
 ### Known costs
 
-- Scalar floats of SSE are checked for zeros, denormals and NaNs before each operation.
+- On M1 and M2 each product of SSE is looked at for a zero, as the processor rounds the smallest ones otherwise than x86.
 - The first run of a program is mostly freshly translated.
 - [x87](#x87) numbers that aren't doubles take about 4 ns an operation.
 - A window of another process gets a copy of each frame.

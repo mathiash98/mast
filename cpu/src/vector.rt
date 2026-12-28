@@ -808,6 +808,7 @@ fn states(cpu: Cpu, insn: &Insn) -> Result<bool, Stop> {
         ops::LDMXCSR => {
             let x = read(cpu, insn.address, 2)?;
             if x & !0xFFFF != 0 { return Err(PROTECTION); }
+            cpu.set(crate::state::UNDERFLOWS, 0);
             cpu.set(MXCSR, x);
         }
         ops::STMXCSR => write(cpu, insn.address, 2, cpu.get(MXCSR))?,
@@ -867,6 +868,7 @@ fn restore_parts(cpu: Cpu, at: u64) -> Result<(), Stop> {
     if wanted & 6 != 0 {
         let x = peek(at.wrapping_add(24), 2);
         if x & !0xFFFF != 0 { return Err(PROTECTION); }
+        cpu.set(crate::state::UNDERFLOWS, 0);
         cpu.set(MXCSR, x);
     }
     if wanted & 1 != 0 {
@@ -930,6 +932,7 @@ fn save_x87(cpu: Cpu, at: u64) {
 
 pub fn restore(cpu: Cpu, at: u64) {
     restore_x87(cpu, at);
+    cpu.set(crate::state::UNDERFLOWS, 0);
     cpu.set(MXCSR, peek(at.wrapping_add(24), 2));
     copy_in(cpu, VECTORS, at.wrapping_add(160), true);
 }

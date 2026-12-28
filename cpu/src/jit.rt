@@ -27,10 +27,10 @@
 use core::operations::{compare_exchange, copy_nonoverlapping, load, store};
 use crate::emit::*;
 use crate::host;
-use crate::decode::{Insn, MEMO_SIZE, decode_any, point};
+use crate::decode::{Insn, MEMO_SIZE, decode_to, point};
 use crate::memory::{EXECUTE, GUARD, allowed, peek};
 use crate::state::{Cpu, FAULT_AT, PAGES, RIP, Stop};
-use crate::translate::{self, PAST_SAFEPOINT, CHECK_KINDS, WIDE_KINDS, EXIT_BRANCH, EXIT_CALL, EXIT_CALL_ONWARD, EXIT_INDIRECT, EXIT_INTERPRET, EXIT_ONWARD, EXIT_RETURN, EXIT_SAFEPOINT, EXIT_FIRST, EXIT_AGAIN, EXIT_TAKEN, EXIT_TAKEN_ONWARD, EXIT_STOP, LAST_EXIT, T, exit_slot};
+use crate::translate::{self, LISTS_SIZE, PAST_SAFEPOINT, CHECK_KINDS, WIDE_KINDS, EXIT_BRANCH, EXIT_CALL, EXIT_CALL_ONWARD, EXIT_INDIRECT, EXIT_INTERPRET, EXIT_ONWARD, EXIT_RETURN, EXIT_SAFEPOINT, EXIT_FIRST, EXIT_AGAIN, EXIT_TAKEN, EXIT_TAKEN_ONWARD, EXIT_STOP, LAST_EXIT, T, exit_slot};
 
 const ENTRY_BITS: u64 = translate::LOOKUP_BITS;
 const ENTRIES: u64 = 1 << ENTRY_BITS;
@@ -147,7 +147,12 @@ const SEEN_BYTES: u64 = 1056;
 /// Of pages that have code and data that is written, see `written`; and how many times a block was put in the lists.
 const CALM: u64 = 1064;
 const ENLISTED: u64 = 1072;
-const RECORD: u64 = 1080;
+/// Memory with a byte for each block that was made quickly, by its address: how often it ran. Two that share one are made anew the sooner.
+const HEAT: u64 = 1080;
+const HEAT_PLACES: u64 = 65536;
+/// How many blocks were made anew as they ran often.
+const RENEWED: u64 = 1088;
+const RECORD: u64 = 1096;
 const KNOWN_PLACES: u64 = 1 << 14;
 const KNOWN_RECORDS: u64 = 1 << 15;
 /// Of a record: the instruction's address, the 16 bytes there, and the instruction.
@@ -300,12 +305,14 @@ fn make() -> u64 {
     let index = host::memory(BUCKETS << 3);
     let exits = host::memory(EXIT_TABLE * (MOST_GENERATIONS + 1));
     let words = host::memory(3 * (256 << 4));
-    let seen = host::memory(LONGEST + MEMO_SIZE);
+    let seen = host::memory(LONGEST + MEMO_SIZE + LISTS_SIZE);
     let calm = host::memory(CALM_PLACES * CALM_SIZE);
+    let heat = host::memory(HEAT_PLACES);
     set(r.wrapping_add(SEEN_BYTES), seen);
     set(r.wrapping_add(CALM), calm);
+    set(r.wrapping_add(HEAT), heat);
     set(r.wrapping_add(ENLISTED), 1);
-    if failed(calm) || failed(seen) || failed(words) || failed(exits) || failed(table) || failed(cache) || failed(chains) || failed(aliases) || failed(log) || failed(index) { set(r.wrapping_add(OFF), 1); return r; }
+    if failed(heat) || failed(calm) || failed(seen) || failed(words) || failed(exits) || failed(table) || failed(cache) || failed(chains) || failed(aliases) || failed(log) || failed(index) { set(r.wrapping_add(OFF), 1); return r; }
     set(r.wrapping_add(ALIASES), aliases);
     let mut lane = 0u64;
     while lane < 1024 {
@@ -631,8 +638,9 @@ pub fn find(cpu: Cpu, r: u64, rip: u64) -> u64 {
         host::unlock();
         let seen = bench.wrapping_add(BENCH_SEEN);
         let size = see(cpu, rip, seen);
-        let mut t = T::new(bench.wrapping_add(BENCH_CODE), bench.wrapping_add(BENCH_CODE + MOST_BLOCK), bench.wrapping_add(FAKE_EXITS));
+        let mut t = T::new(bench.wrapping_add(BENCH_CODE), bench.wrapping_add(BENCH_CODE + MOST_BLOCK), bench.wrapping_add(FAKE_EXITS), seen.wrapping_add(LONGEST + MEMO_SIZE));
         t.unlocked = true;
+        t.heat = heat_for(r, rip);
         t.memo = seen.wrapping_add(LONGEST);
         let stop = translate::block(cpu, &mut t, rip, translate::MOST_INSTRUCTIONS);
         host::lock();
@@ -726,7 +734,7 @@ fn take_bench(r: u64) -> u64 {
     let b = get(r.wrapping_add(BENCHES));
     if b != 0 { set(r.wrapping_add(BENCHES), get(b)); return b; }
     if get(r.wrapping_add(BENCH_COUNT)) >= MOST_BENCHES { return 0; }
-    let b = host::memory(BENCH_SEEN + LONGEST + MEMO_SIZE);
+    let b = host::memory(BENCH_SEEN + LONGEST + MEMO_SIZE + LISTS_SIZE);
     if failed(b) { return 0; }
     more(r, BENCH_COUNT);
     fake_exits(b);
@@ -813,7 +821,7 @@ pub fn known(cpu: Cpu, r: u64, insn: &mut Insn) -> Stop {
     let table = get(r.wrapping_add(KNOWN));
     let whole = rip & 0xFFF <= 0xFF0 && allowed(cpu.get(PAGES), rip) & (EXECUTE | GUARD) == EXECUTE;
     if table == 0 || !whole {
-        match decode_any(cpu, rip) { Ok(it) => { *insn = it; } Err(stop) => return stop }
+        if let Err(stop) = decode_to(cpu, rip, insn) { return stop; }
         return 0;
     }
     let (low, high) = (peek(rip, 3), peek(rip.wrapping_add(8), 3));
@@ -831,7 +839,7 @@ pub fn known(cpu: Cpu, r: u64, insn: &mut Insn) -> Stop {
         point(cpu, insn);
         return 0;
     }
-    match decode_any(cpu, rip) { Ok(it) => { *insn = it; } Err(stop) => return stop }
+    if let Err(stop) = decode_to(cpu, rip, insn) { return stop; }
     // Another thread may have written the bytes since: what was decoded has to be what was read.
     if place == 0 || peek(rip, 3) != low || peek(rip.wrapping_add(8), 3) != high { return 0; }
     host::lock();
@@ -952,8 +960,10 @@ fn translate(cpu: Cpu, r: u64, rip: u64) -> u64 {
     host::writable(1);
     let code = at.wrapping_add(BLOCK_RECORD);
     let seen = get(r.wrapping_add(SEEN_BYTES));
-    let mut t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code));
+    let mut t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code), seen.wrapping_add(LONGEST + MEMO_SIZE));
     t.memo = seen.wrapping_add(LONGEST);
+    let heat = heat_for(r, rip);
+    t.heat = heat;
     let mut stop = 0u64;
     let mut tries = 0u64;
     expect(cpu, rip);
@@ -966,8 +976,9 @@ fn translate(cpu: Cpu, r: u64, rip: u64) -> u64 {
         // Bytes that never rest: `find` is asked again after that instruction, as nothing is put in the table.
         tries = tries.wrapping_add(1);
         if tries == 4 { host::writable(0); return 0; }
-        t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code));
+        t = T::new(code, at.wrapping_add(MOST_BLOCK), exits_near(r, code), seen.wrapping_add(LONGEST + MEMO_SIZE));
         t.memo = seen.wrapping_add(LONGEST);
+        t.heat = heat;
     }
     more(r, TRANSLATED);
     note(r, rip);
@@ -1135,6 +1146,41 @@ fn remove(r: u64, rip: u64, e: u64) {
         n = get(it.wrapping_add(8)) & 0xFFFFFFFF;
     }
     vacate(r, e);
+}
+
+fn heat_at(r: u64, rip: u64) -> u64 { get(r.wrapping_add(HEAT)).wrapping_add((rip ^ (rip >> 16)) & (HEAT_PLACES - 1)) }
+/// Where the block that is now made at `rip` counts, or 0 if it is to be as good as it can be: then it was there and ran often.
+fn heat_for(r: u64, rip: u64) -> u64 {
+    let at = heat_at(r, rip);
+    if byte_at(at) >> (translate::HOT as u32) == 0 { return at; }
+    unsafe { store(at as usize as *mut u8, 0) }
+    0
+}
+/// The block at `rip` left before its first instruction. If it has run often, it is dropped, and the next look for it makes a better one.
+pub fn renewed(cpu: Cpu, r: u64, rip: u64) {
+    if byte_at(heat_at(r, rip)) >> (translate::HOT as u32) == 0 { return; }
+    host::lock();
+    let e = entry(r, rip);
+    let code = if e == 0 { 0 } else { code_of(e) };
+    if e != 0 && code != get(r.wrapping_add(HERE)) && byte_at(heat_at(r, rip)) >> (translate::HOT as u32) != 0 {
+        let record = code.wrapping_sub(BLOCK_RECORD);
+        // An address that has the block of another, see `alias`, keeps it.
+        if get(record.wrapping_add(BLOCK_START)) == rip {
+            host::writable(1);
+            let other = get(record.wrapping_add(BLOCK_INNER_NODE));
+            if other != 0 {
+                set(record.wrapping_add(BLOCK_INNER_NODE), 0);
+                unlink(r, other, inner_list(r, get(record.wrapping_add(BLOCK_INNER))));
+            }
+            remove(r, rip, e);
+            loosen(r, record, 0, 0);
+            // What it called may still return to it when others have written its code, and nothing would find it then.
+            cut(record);
+            host::writable(0);
+            more(r, RENEWED);
+        }
+    }
+    host::unlock();
 }
 
 /// Makes the jumps to a block go to EXIT_BRANCH again, but those at `low` to before `high`, and forgets them. One whose
@@ -1528,6 +1574,9 @@ pub fn cache_facts(what: u64) -> u64 {
         8 => get(r.wrapping_add(FORGOTTEN)),
         9 => get(r.wrapping_add(MADE)),
         10 => if can_trim(r) { 1 } else { 0 },
+        11 => get(r.wrapping_add(RENEWED)),
+        // For tests, which fill it.
+        12 => get(r.wrapping_add(HEAT)),
         _ => 0,
     }
 }
@@ -1730,7 +1779,9 @@ pub fn stopped(cpu: Cpu) -> u64 {
 pub fn template(state: u64, to: u64, size: u64) -> u64 {
     let cpu = Cpu { at: state };
     let insn = match crate::decode::decode_at(cpu, cpu.get(crate::state::RIP)) { Ok(insn) => insn, Err(_) => return 0 };
-    let mut t = T::new(to, to.wrapping_add(size), 0);
+    let r = translator();
+    if r == 0 || get(r.wrapping_add(SEEN_BYTES)) == 0 { return 0; }
+    let mut t = T::new(to, to.wrapping_add(size), 0, get(r.wrapping_add(SEEN_BYTES)).wrapping_add(LONGEST + MEMO_SIZE));
     if translate::branches(insn.op) || !translate::instruction(&mut t, &insn) || t.fail { return 0; }
     t.c.at.wrapping_sub(to)
 }
@@ -1767,7 +1818,8 @@ pub fn translated(state: u64, count: u64) -> u64 {
     let at = get(r.wrapping_add(END));
     host::lock();
     host::writable(1);
-    let mut t = T::new(at, at.wrapping_add(TEST_AREA - EXIT_ROOM), exits_near(r, at));
+    let mut t = T::new(at, at.wrapping_add(TEST_AREA - EXIT_ROOM), exits_near(r, at), get(r.wrapping_add(SEEN_BYTES)).wrapping_add(LONGEST + MEMO_SIZE));
+    t.memo = get(r.wrapping_add(SEEN_BYTES)).wrapping_add(LONGEST);
     let stop = translate::block(cpu, &mut t, rip, count);
     host::writable(0);
     host::flush(at, t.c.at.wrapping_sub(at));
@@ -1815,7 +1867,7 @@ pub fn version() -> u64 {
     let narrow = if r == 0 { 0 } else { get(r.wrapping_add(MODE)) };
     // Blocks that count on the table's place aren't for a process that has it elsewhere, see `host::table`.
     crate::memory::plain_table_of(crate::memory::reach_of(narrow != 0));
-    ((crate::ops::SOURCES ^ crate::integer::stamp_shift()) << 3) | (host::ends() << 2) | (narrow << 1) | host::alternate()
+    ((crate::ops::SOURCES ^ crate::integer::stamp_shift()) << 4) | (host::alternate() >> 1 << 3) | (host::ends() << 2) | (narrow << 1) | (host::alternate() & 1)
 }
 
 fn word_at(at: u64) -> u64 { let w: u32 = unsafe { load(at as usize as *const u32) }; w as u64 }
@@ -1862,7 +1914,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
     if failed(scratch) || failed(seen) || failed(work) || failed(blocks) || failed(moves) { return 0; }
     let mut moved = 0u64;
     // Each block is made in one place, near to its exits, and then moved to the others.
-    let bench = host::memory(BENCH_SEEN + MEMO_SIZE);
+    let bench = host::memory(BENCH_SEEN + MEMO_SIZE + LISTS_SIZE);
     if failed(bench) { return 0; }
     fake_exits(bench);
     let made = bench.wrapping_add(BENCH_CODE);
@@ -1884,7 +1936,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
         let rip = get(work.wrapping_add(next << 3));
         let runs = if next < sure { 1u64 << 32 } else { 0 };
         next = next.wrapping_add(1);
-        let mut t = T::new(made, made.wrapping_add(MOST_BLOCK), bench.wrapping_add(FAKE_EXITS));
+        let mut t = T::new(made, made.wrapping_add(MOST_BLOCK), bench.wrapping_add(FAKE_EXITS), bench.wrapping_add(BENCH_SEEN + MEMO_SIZE));
         t.fixed = true;
         t.memo = bench.wrapping_add(BENCH_SEEN);
         t.image = low;
@@ -1932,7 +1984,7 @@ pub fn ahead(state: u64, what: u64) -> u64 {
         }
     }
     let written = write_out(bench, blocks, done, moves, moved, low, high, out, size);
-    host::release(bench, BENCH_SEEN + MEMO_SIZE);
+    host::release(bench, BENCH_SEEN + MEMO_SIZE + LISTS_SIZE);
     host::release(moves, MOST_RELOCATIONS << 3);
     host::release(scratch, AHEAD_CODE);
     host::release(seen, SEEN << 3);

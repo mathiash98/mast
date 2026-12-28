@@ -50,6 +50,11 @@ MAST_NO_AFP=1 EDGES=60 EACH=50 "$out/blocks" < "$out/each.txt"
 # Those ways use registers of the block's, so what it keeps in registers, such as where a function goes back to, has to be right after them.
 MAST_NO_AFP=1 EDGES=60 "$out/blocks" < "$out/within.txt"
 MAST_NO_AFP=1 EDGES=60 "$out/blocks" < "$out/kept.txt"
+# The blocks above were made quickly and anew once they ran often. Here they are as good as can be at once, and then become so while they run;
+# and without traps, as where the system doesn't let the handler write code; and as after many odd numbers, see `UNDERFLOWS` in state.rt.
+for how in HEAT=200 HEAT=60 MAST_NO_TRAPS=1 "HEAT=200 SETTLED=1"; do env MAST_NO_AFP=1 EDGES=60 $how "$out/blocks" < "$out/blocks.txt"; done
+HEAT=200 "$out/blocks" < "$out/blocks.txt"
+MAST_NO_AFP=1 HEAT=200 EDGES=60 EACH=10 "$out/blocks" < "$out/each.txt"
 # x87 in the form for numbers that aren't doubles, which otherwise only comes after a while.
 WIDE=1 "$out/blocks" < "$out/blocks.txt"
 WIDE=1 AHEAD=1 MOVED=1 "$out/blocks" < "$out/blocks.txt"

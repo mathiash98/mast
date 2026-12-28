@@ -89,6 +89,9 @@ pub const UPPERS: u64 = 0x1000;
 /// 2 if they had as the code left and are to be them again, see `x87::begin`.
 pub const PARKED: u64 = 0x1100;
 pub const X87_FORMS: u64 = 0x1128;
+/// How often arithmetic met numbers that the host doesn't take as x86 does, since MXCSR was loaded with other flags, up to 64: then nothing
+/// looks any more whether an operand is a denormal, only to say so in MXCSR, see "settled" in `translate`.
+pub const UNDERFLOWS: u64 = 0x1138;
 /// The processors that the thread bound itself to, a bit for each, or 0. The runtime writes it, for `rdtscp`.
 pub const BOUND: u64 = 0x1170;
 /// Memory for the instructions that the translator decoded for the block that it makes, see `decode::decode_at`, or 0.

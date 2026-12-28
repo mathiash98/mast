@@ -1,7 +1,7 @@
 // Made by cpu/tables.py.
 
 /// A number for all that the translator is made of, as kept translations are for one translator only.
-pub const SOURCES: u64 = 0xf05d059a43;
+pub const SOURCES: u64 = 0x89b8334b16;
 
 // The operations.
 pub const INVALID: u64 = 0;

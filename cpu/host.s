@@ -420,8 +420,16 @@ _x86_host_address_bits:
     and x15, x14, #1
     ubfx x16, x14, #1, #4
     orr x15, x15, x16, lsl #2
+    // Without FEAT_AFP the code says itself what was denormal, and a result made 0 is inexact too.
+    adrp x16, _x86_alternate@PAGE
+    ldr x16, [x16, _x86_alternate@PAGEOFF]
+    cmp x16, #1
     ubfx x16, x14, #7, #1
-    orr x15, x15, x16, lsl #1
+    lsl x16, x16, #1
+    ubfx x14, x14, #3, #1
+    lsl x14, x14, #5
+    csel x16, x16, x14, eq
+    orr x15, x15, x16
     ldr x16, [x28, #0xA0]
     orr x16, x16, x15
     str x16, [x28, #0xA0]
@@ -565,12 +573,16 @@ _x86_host_ends:
     cset x0, eq
     ret
 
-// x86_fault(ucontext): 1 if the thread was looking past the table's end, and goes on now. Who sets a handler for SIGSEGV or
-// SIGBUS after x86_host_table asks this first. The one instruction that looks is ldrb w12, [x29, x12, lsl #0]. x29 is the table only in
-// translated code; there the instruction itself can be read.
+// x86_fault(ucontext): 1 if the thread was looking past the table's end, or its arithmetic trapped, see below, and goes on now. Who sets
+// a handler for SIGSEGV, SIGBUS, SIGILL or SIGFPE after x86_host_table or x86_host_alternate asks this first. The one instruction that
+// looks is ldrb w12, [x29, x12, lsl #0]. x29 is the table only in translated code; there the instruction itself can be read.
 .globl _x86_fault
 _x86_fault:
     ldr x9, [x0, #48]
+    ldr w10, [x9, #8]
+    lsr w10, w10, #26
+    cmp w10, #0x2C
+    b.eq Ltrapped
     mov x0, #0
     adrp x10, _x86_plains@PAGE
     ldr x10, [x10, _x86_plains@PAGEOFF]
@@ -590,6 +602,76 @@ _x86_fault:
     mov x0, #1
 1:  ret
 
+// Arithmetic of translated code trapped, see `trapped` in `src/translate.rt`. The place begins with a NOP, fewer than 32 words before. After
+// the block it has a way of its own, with 0x5AFE before it and how many bytes back the place is. The NOP becomes a jump to that way, so that
+// the place traps once, and the thread goes on there. By another thread it may be the jump already. In x9: the machine's context.
+Ltrapped:
+    mov x0, #0
+    adrp x10, _x86_plains@PAGE
+    ldr x10, [x10, _x86_plains@PAGEOFF]
+    cbz x10, 9f
+    ldr x11, [x9, #248]
+    cmp x10, x11
+    b.ne 9f
+    ldr x10, [x9, #272]
+    movz w12, #0x201F
+    movk w12, #0xD503, lsl #16
+    mov x13, #1
+1:  sub x14, x10, x13, lsl #2
+    ldr w15, [x14]
+    cmp w15, w12
+    b.eq 2f
+    lsr w16, w15, #26
+    cmp w16, #5
+    b.eq 2f
+    add x13, x13, #1
+    cmp x13, #32
+    b.lo 1b
+    b 9f
+2:  movz w12, #0x5AFE
+    mov x15, x10
+    add x16, x10, #16, lsl #12
+3:  ldr w17, [x15], #4
+    cmp w17, w12
+    b.ne 4f
+    ldr w17, [x15]
+    add x11, x15, #4
+    sub x11, x11, x14
+    cmp x11, x17
+    b.eq 5f
+4:  cmp x15, x16
+    b.lo 3b
+    b 9f
+5:  stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    str x21, [sp, #32]
+    mov x19, x9
+    mov x20, x14
+    mov x21, x11
+    mov w0, #0
+    bl _pthread_jit_write_protect_np
+    ubfx x11, x21, #2, #26
+    movz w12, #0x1400, lsl #16
+    orr w11, w11, w12
+    str w11, [x20]
+    mov w0, #1
+    bl _pthread_jit_write_protect_np
+    mov x0, x20
+    mov x1, #4
+    bl _sys_icache_invalidate
+    add x10, x20, x21
+    str x10, [x19, #272]
+    adrp x9, _x86_traps@PAGE
+    add x9, x9, _x86_traps@PAGEOFF
+    mov x10, #1
+    ldadd x10, x10, [x9]
+    ldp x19, x20, [sp, #16]
+    ldr x21, [sp, #32]
+    ldp x29, x30, [sp], #48
+    mov x0, #1
+9:  ret
+
 _x86_answer:
     stp x29, x30, [sp, #-48]!
     mov x29, sp
@@ -604,9 +686,16 @@ _x86_answer:
     cbnz x9, 1f
     adrp x9, _x86_before@PAGE
     add x9, x9, _x86_before@PAGEOFF
+    // In the order of the signals 10, 11, 4 and 8.
     cmp w0, #11
-    add x10, x9, #16
-    csel x9, x10, x9, eq
+    csinc w10, wzr, wzr, ne
+    cmp w0, #4
+    mov w11, #2
+    csel w10, w11, w10, eq
+    cmp w0, #8
+    mov w11, #3
+    csel w10, w11, w10, eq
+    add x9, x9, w10, uxtw #4
     ldr x9, [x9]
     cmp x9, #1
     b.ls 2f
@@ -738,8 +827,7 @@ _x86_host_alternate:
     adrp x0, Lplain@PAGE
     add x0, x0, Lplain@PAGEOFF
     bl _getenv
-    mov x11, #0
-    cbnz x0, 2f
+    cbnz x0, 3f
     mrs x9, fpcr
     mov x10, #7
     msr fpcr, x10
@@ -748,6 +836,40 @@ _x86_host_alternate:
     and x10, x10, #7
     cmp x10, #7
     cset x11, eq
+    b.eq 2f
+    // 2 if FPCR has the traps for invalid, tiny and denormal, see `trapped` in `src/translate.rt`. MAST_NO_TRAPS says that it hasn't.
+3:  adrp x0, Ltraps@PAGE
+    add x0, x0, Ltraps@PAGEOFF
+    bl _getenv
+    mov x11, #0
+    cbnz x0, 2f
+    mrs x9, fpcr
+    mov x10, #0x8900
+    msr fpcr, x10
+    mrs x12, fpcr
+    msr fpcr, x9
+    and x12, x12, x10
+    cmp x12, x10
+    b.ne 2f
+    // Not on a system where translated code can't be written like here, as iOS.
+    adrp x9, _x86_untrapped@PAGE
+    ldr x9, [x9, _x86_untrapped@PAGEOFF]
+    cbnz x9, 2f
+    mov w0, #4
+    adrp x1, _x86_answers@PAGE
+    add x1, x1, _x86_answers@PAGEOFF
+    adrp x2, _x86_before@PAGE
+    add x2, x2, _x86_before@PAGEOFF
+    add x2, x2, #32
+    bl _sigaction
+    mov w0, #8
+    adrp x1, _x86_answers@PAGE
+    add x1, x1, _x86_answers@PAGEOFF
+    adrp x2, _x86_before@PAGE
+    add x2, x2, _x86_before@PAGEOFF
+    add x2, x2, #48
+    bl _sigaction
+    mov x11, #2
 2:  adrp x9, _x86_alternate@PAGE
     str x11, [x9, _x86_alternate@PAGEOFF]
     mov x0, x11
@@ -798,16 +920,18 @@ Linterpret: .asciz "MAST_INTERPRET"
 Lbudget: .asciz "MAST_CODE_CACHE"
 Lcounting: .asciz "MAST_JIT_STATS"
 Lplain: .asciz "MAST_NO_AFP"
+Ltraps: .asciz "MAST_NO_TRAPS"
 Lno_end: .asciz "MAST_NO_TABLE_END"
 
 .data
 .p2align 3
 _x86_translator: .quad 0
 _x86_plains: .quad 0
-// struct sigaction: the handler, no other signals held back, and SA_SIGINFO with SA_ONSTACK.
+// struct sigaction: the handler, all other signals held back, as whoever had these before may count on that when it is asked from here: another
+// signal in the middle of it would take the host's own code for the program's. And SA_SIGINFO with SA_ONSTACK and SA_RESTART.
 _x86_answers: .quad _x86_answer
-    .long 0, 0x41
-_x86_before: .quad 0, 0, 0, 0
+    .long 0xFFFFFFFF, 0x43
+_x86_before: .quad 0, 0, 0, 0, 0, 0, 0, 0
 // PTHREAD_MUTEX_INITIALIZER
 _x86_translator_lock: .quad 0x32AAABA7
     .space 56
@@ -818,6 +942,11 @@ _x86_alternate: .quad -1
 _x86_unpacker: .quad 0
 .globl _x86_tape
 _x86_tape: .quad 0
+// How often arithmetic trapped; and not 0 if it never may, which a host says before the first instruction runs.
+.globl _x86_traps
+_x86_traps: .quad 0
+.globl _x86_untrapped
+_x86_untrapped: .quad 0
 .globl _x86_low_memory
 _x86_low_memory: .quad 0
 .globl _x86_address_bits

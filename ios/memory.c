@@ -46,9 +46,12 @@ static uint64_t take(uint64_t at, uint64_t size) {
 // How many bits the addresses of the guest have, for the translator's table of plain pages, see cpu/host.s. iOS has 39. A
 // thread's stack says it, as the tests may run where there are 47.
 extern uint64_t x86_address_bits;
+// Whether arithmetic of translated code may never trap: the handler in cpu/host.s writes into the code as only macOS lets it.
+extern uint64_t x86_untrapped;
 
 // The runtime asks once for each program, before that is there. 0 if iOS has no room, not even 2 GB.
 uint64_t mast_own_places(void) {
+    x86_untrapped = 1;
     x86_address_bits = (uint64_t)__builtin_frame_address(0) >> 39 ? 47 : 39;
     if (places[SHARED]) return (uint64_t)places;
     for (block_size = 32 * GB; block_size >= 2 * GB; block_size /= 2) if ((block = take(0, block_size))) break;

@@ -266,6 +266,7 @@ AES1("aesimc", "", 4) AES1("aeskeygenassist", "$0x36, ", 5)
 CARRYLESS(0x00, 6) CARRYLESS(0x01, 7) CARRYLESS(0x10, 8) CARRYLESS(0x11, 9)
 
 static int checks, failed, told;
+static int early;
 static u32 state_ = 1;
 static u32 next(void) { state_ ^= state_ << 13; state_ ^= state_ >> 17; state_ ^= state_ << 5; return state_; }
 static u64 next64(void) { return (u64)next() << 32 | next(); }
@@ -617,6 +618,8 @@ static void test(const Entry *e, int rounds) {
         }
         if (memcmp(t.r, want.r, sizeof t.r)) k += snprintf(why + k, sizeof why - k, " bx %llx not %llx", (u64)t.r[1], (u64)want.r[1]);
         if ((t.flags ^ want.flags) & 0xCD5) k += snprintf(why + k, sizeof why - k, " flags %x not %x", (u32)t.flags, (u32)want.flags);
+        // M1 and M2 trap before they round, so underflow may be told of for a number that was rounded up to the least normal one. run.sh allows it only there.
+        if (t.mxcsr == (want.mxcsr | 0x10) && t.mxcsr != want.mxcsr) { early++; t.mxcsr = want.mxcsr; }
         if (t.mxcsr != want.mxcsr) k += snprintf(why + k, sizeof why - k, " mxcsr %x not %x", t.mxcsr, want.mxcsr);
         if (memcmp(m, expected, size)) k += snprintf(why + k, sizeof why - k, " memory differs");
         for (int j = wide ? 7 : 3; e->kind == COMPARE && k && j >= 0; j--) if (k < 220) k += snprintf(why + k, sizeof why - k, " (%08x %08x)", get4(a + 4 * j), get4(b + 4 * j));
@@ -1043,15 +1046,15 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) if (!memcmp(h[i].Name, ".avxt", 6)) {
         const Entry *e = (const void *)(image + h[i].VirtualAddress);
         for (; (const u8 *)(e + 1) <= image + h[i].VirtualAddress + h[i].Misc.VirtualSize && e->code; e++) {
-            if (argc > 2 && !strstr(e->name, argv[2])) continue;
+            if (argc == 3 && !strstr(e->name, argv[2])) continue;
             test(e, rounds); entries++;
         }
     }
     int before = failed;
-    if (argc <= 2) {
+    if (argc != 3) {
         CHECK(entries > 1500);
         moves(); unpacks(); masked(); gathers(); bits(); encodings(); features(); threads(); exceptions();
     }
-    printf("avx: %d forms, %d checks, %d failed (%d of the forms)\n", entries, checks, failed, before);
-    return failed != 0;
+    printf("avx: %d forms, %d checks, %d failed (%d of the forms), %d said underflow too early\n", entries, checks, failed, before, early);
+    return failed || early > (argc > 3 ? 3 + checks / 1000 : 0);
 }

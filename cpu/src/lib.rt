@@ -111,7 +111,11 @@ fn go(cpu: Cpu, state: u64, count: u64) -> u64 {
                     match step_once(cpu, r) { Ok(()) => jit::called(cpu, r, site, cpu.get(RIP)), Err(stop) => return stop }
                     continue;
                 }
-                if why == translate::EXIT_SAFEPOINT { return SAFEPOINT_STOP; }
+                if why == translate::EXIT_SAFEPOINT {
+                    jit::renewed(cpu, r, cpu.get(RIP));
+                    if cpu.get(translate::SAFEPOINT) != 0 { return SAFEPOINT_STOP; }
+                    continue;
+                }
                 if why == translate::EXIT_STOP { return jit::stopped(cpu); }
             }
         }

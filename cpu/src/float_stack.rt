@@ -242,9 +242,9 @@ fn claim(t: &mut T, insn: &Insn) {
     let at = t.here();
     t.put(0);
     t.put(memory(3, LOAD, T1, STATE, MXCSR));
-    if t.alternate {
-        // In 64-bit code always, see `plain_mxcsr`.
-        t.put(if t.low { extract(true, false, T2, T1, 13, 2) } else { read_control(T2) });
+    if t.alternate || t.traps {
+        // In 64-bit code always, see `plain_mxcsr`, and with traps.
+        t.put(if t.low && t.alternate { extract(true, false, T2, T1, 13, 2) } else { read_control(T2) });
         let at = t.here();
         t.put(branch_zero(at, at + 8, T2, false));
         t.put(write_control(ZR));
@@ -256,8 +256,8 @@ fn claim(t: &mut T, insn: &Insn) {
     t.put(logic(true, ORR, false, T1, T1, T3, LSL, 0));
     t.put(extract(true, false, T3, T2, 1, 4));
     t.put(logic(true, ORR, false, T1, T1, T3, LSL, 2));
-    t.put(extract(true, false, T3, T2, 7, 1));
-    t.put(logic(true, ORR, false, T1, T1, T3, LSL, 1));
+    t.put(extract(true, false, T3, T2, if t.alternate { 7 } else { 3 }, 1));
+    t.put(logic(true, ORR, false, T1, T1, T3, LSL, if t.alternate { 1 } else { 5 }));
     t.put(memory(3, STORE, T1, STATE, MXCSR));
     t.put(write_raised(ZR));
     patch(clear, branch_zero(clear, t.c.here(), T2, false));

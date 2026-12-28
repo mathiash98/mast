@@ -17,7 +17,8 @@
 //! `proof` are about 64-bit code: of the templates that both use they say the same, but nothing of a 32-bit block's
 //! memory, stack or x87. That rests on the tests alone, which compare it with the interpreter and the model.
 
-use crate::decode::{ABSOLUTE, ACC, CL, IMM, Insn, NO_REGISTER, ONE, OPCODE, REG, RIP_BASE, RM, decode_at};
+use core::operations::{load, store};
+use crate::decode::{ABSOLUTE, ACC, CL, IMM, Insn, NO_REGISTER, ONE, OPCODE, REG, RIP_BASE, RM, looked_at};
 use crate::emit::*;
 use crate::float_stack;
 use crate::ops;
@@ -93,6 +94,12 @@ pub const EXIT_AGAIN: u64 = 12;
 pub const LAST_EXIT: u64 = EXIT_AGAIN;
 /// No exit, but the stub of an instruction whose numbers aren't what its template takes, see `odd_way`.
 const ODD: u64 = 64;
+/// A block that ran `1 << HOT` times is made anew, see QUICK_SIDES.
+pub const HOT: u64 = 6;
+/// Nor this: the way of a place where the processor may trap, see `trapped`.
+const TRAP: u64 = 65;
+/// What is before that way, with how far back the place is.
+const TRAP_MARK: u64 = 0x5AFE;
 pub const PAST_SAFEPOINT: u64 = 8;
 /// Where a table of exits has that of `kind`. The first four are together, and the others after what `jit` has there.
 pub fn exit_slot(kind: u64) -> u64 { match kind { EXIT_STOP => 80, EXIT_CALL => 96, EXIT_RETURN => 104, EXIT_ONWARD => 112, EXIT_CALL_ONWARD => 120, EXIT_TAKEN => 136, EXIT_TAKEN_ONWARD => 144, EXIT_FIRST => 152, EXIT_AGAIN => 160, _ => kind << 3 } }
@@ -151,9 +158,31 @@ const MOST_SIDES: u64 = 6;
 /// How many more turns of a loop are in the block with its first, if they fit. They share its look whether the thread is to stop,
 /// and mostly its checks of memory.
 const MOST_TURNS: u64 = 3;
+/// A block that is made for the first time goes on after no more, and has one turn of a loop: most code of a program runs a few times and
+/// never again, and half the time of its first run went into that. It counts how often it runs, see `HEAT` in `jit`, and is made anew once
+/// that is often.
+const QUICK_SIDES: u64 = 1;
 /// How many calls a block goes on after.
 const MOST_CALLS: u64 = 6;
-const MOST_STUBS: u64 = 160;
+const MOST_STUBS: u64 = 320;
+// What each stub has, see `T::stub`: where it is branched from, the instruction it is for, what it does, x87's registers as they are there, what
+// `owe` and the others left for it, and for the ways of `trapped` what is after and still to do.
+const STUB_SITES: u64 = 0;
+const STUB_RIPS: u64 = 1;
+const STUB_KINDS: u64 = 2;
+const STUB_STACKS: u64 = 3;
+const STUB_LASTS: u64 = 4;
+const STUB_WANTS: u64 = 5;
+const STUB_BACKS: u64 = 6;
+const STUB_OWES: u64 = 7;
+const STUB_VALUES: u64 = 8;
+const STUB_NEXTS: u64 = 9;
+const STUB_FIXES: u64 = 10;
+/// The memory at `T::lists`: 128 bytes for each stub, then `relocations`, and 64 bytes for each of `reached`. It isn't in the record, as that is made
+/// anew for every block: to clear and copy as much took a sixth of the time that code needs when it runs first.
+const LIST_MOVES: u64 = MOST_STUBS << 7;
+const LIST_REACHED: u64 = LIST_MOVES + 64 * 8;
+pub const LISTS_SIZE: u64 = LIST_REACHED + 48 * 64;
 /// Enough words for any instruction's template and its stubs.
 const ROOM: u64 = 384;
 /// A block with this many bytes of code gets no further instruction, as tbz has to reach the stubs.
@@ -166,12 +195,7 @@ pub struct T {
     /// Where the block's code begins.
     first: u64,
     pub exits: u64,
-    sites: [u64; 160],
-    rips: [u64; 160],
-    kinds: [u64; 160],
     /// What x87 did up to there, see `float_stack::flush`.
-    stacks: [u64; 160],
-    lasts: [u64; 160],
     pub stubs: u64,
     /// Where the block goes on to by itself: the addresses of its jumps to EXIT_BRANCH, for `jit::ahead`.
     targets: [u64; 12],
@@ -186,7 +210,6 @@ pub struct T {
     /// moves with the image starts there.
     pub image: u64,
     pub places: u64,
-    relocations: [u64; 64],
     relocation_count: u64,
     /// Whether the block has looked at MXCSR yet, see `plain_mxcsr`.
     pub mxcsr_plain: bool,
@@ -213,11 +236,12 @@ pub struct T {
     pairs: [u64; 4],
     pair: u64,
     /// For the stub of a check: what it still has to look at, see `check_bytes`, and where it goes on. Else 0.
-    wants: [u64; 160],
-    backs: [u64; 160],
     /// What `survey` found of the block's instructions: where each has its operand in memory, what is done to the guest's
     /// registers, and how many there are. `number` is the one underway.
-    reached: [Reach; 48],
+    /// Where the block counts its runs, or 0, see QUICK_SIDES.
+    pub heat: u64,
+    /// Memory of LISTS_SIZE bytes.
+    lists: u64,
     surveyed: u64,
     number: u64,
     /// The place and the offset that AT is, if it is known.
@@ -283,10 +307,18 @@ pub struct T {
     /// Whether what is owed is for the way that jumps, see EARLY.
     early: bool,
     /// What the stubs owe, see `pay_there`: how, whether of a borrow, how wide, and which registers, and a constant.
-    owes: [u64; MOST_STUBS as usize],
-    values: [u64; MOST_STUBS as usize],
     /// Whether the host's arithmetic can be x86's, see `host::alternate`.
     pub alternate: bool,
+    /// Else, whether FPCR can have odd numbers trap, see `trapped`, and how many places the block has where one may.
+    pub traps: bool,
+    later: u64,
+    /// With `traps`: what is known of the SIMD unit's registers, a bit for each in six numbers. That no lane is a denormal, as floats; not
+    /// the lowest; the same as doubles; and that all above the low 32 bits is 0, and above the low 64. See `note_vector`.
+    known: [u64; 6],
+    /// Whether that may be used: not in the ways after the block. The prefix of the instruction underway.
+    learns: bool,
+    pub vex: u64,
+    /// For the ways of `trapped`: the instruction after, and what is still to do for this one, see `leave_after`.
     /// Whether a look past the end of the table of plain pages gives 0, see `host::table`.
     ends: bool,
     /// The upper halves of ymm registers that v16 to v23 have, those known to be 0, the last of the eight that was given
@@ -480,17 +512,22 @@ pub fn put_check(c: &mut Code, kind: u64, interpret: u64) {
     while i < 5 { patch(sites[i as usize], branch_zero(sites[i as usize], no, byte, i != 1 && i != 3)); i = i.wrapping_add(1); }
 }
 
+/// The instruction that `looked_at` gave the address of. It stays until another is looked at.
+fn insn_at(at: u64) -> &'static Insn { unsafe { &*(at as usize as *const Insn) } }
+
 impl T {
-    pub fn new(at: u64, end: u64, exits: u64) -> T {
-        T { c: Code { at: at, end: end }, first: at, exits: exits, sites: [0u64; 160], rips: [0u64; 160], kinds: [0u64; 160], stacks: [0u64; 160], lasts: [0u64; 160], stubs: 0, targets: [0u64; 12], target_count: 0, fail: false, ended: 0,
-            fixed: false, image: 0, places: 0, relocations: [0u64; 64], relocation_count: 0, mxcsr_plain: false, low: false, above: 0, bits: 47, stack: float_stack::nothing(), wide: false, mmx: 0, flags_dead: false, parity: true, carry: true, fused: false, condition: 0, borrowed: false, returns: false, inner: 0, inner_end: 0, inner_bytes: [0u64; 4], unlocked: false, image_end: 0, memo: 0, held: [0u64; 32], lazy: false, cpu: 0, next: 0, left: 0, hold: 0, single: 0, turned: false, early: false, owes: [0u64; MOST_STUBS as usize], values: [0u64; MOST_STUBS as usize], late: false, owed: 0, owed_a: 0, owed_b: 0, owed_value: 0, owed_wide: false,
+    pub fn new(at: u64, end: u64, exits: u64, lists: u64) -> T {
+        T { c: Code { at: at, end: end }, first: at, exits: exits, stubs: 0, targets: [0u64; 12], target_count: 0, fail: false, ended: 0,
+            fixed: false, image: 0, places: 0, relocation_count: 0, mxcsr_plain: false, low: false, above: 0, bits: 47, stack: float_stack::nothing(), wide: false, mmx: 0, flags_dead: false, parity: true, carry: true, fused: false, condition: 0, borrowed: false, returns: false, inner: 0, inner_end: 0, inner_bytes: [0u64; 4], unlocked: false, image_end: 0, memo: 0, held: [0u64; 32], lazy: false, cpu: 0, next: 0, left: 0, hold: 0, single: 0, turned: false, early: false, late: false, owed: 0, owed_a: 0, owed_b: 0, owed_value: 0, owed_wide: false,
             read_from: [0u64; 21], read_to: [0u64; 21], write_from: [0u64; 21], write_to: [0u64; 21], lasts_of: [0u64; 21], at_place: NOWHERE, at_offset: 0, forked: false, steady: false, kept: [0u64; 4], kept_at: [0u64; 4], kept_next: 0, split: false, at_held: 0, at_key: 0,
-            pairs: [0u64; 4], pair: 0, wants: [0u64; 160], backs: [0u64; 160], reached: [UNREACHED; 48], surveyed: 0, number: 0,
-            alternate: crate::host::alternate() != 0, ends: crate::host::ends() != 0, uppers: [wide::NONE; 8], cleared: 0, dirty: 0, turn: 0, busy: 0 }
+            pairs: [0u64; 4], pair: 0, heat: 0, lists: lists, surveyed: 0, number: 0,
+            alternate: crate::host::alternate() == 1, traps: crate::host::alternate() == 2, later: 0, known: [0u64; 6], learns: true, vex: 0, ends: crate::host::ends() != 0, uppers: [wide::NONE; 8], cleared: 0, dirty: 0, turn: 0, busy: 0 }
     }
     /// The places of guest addresses in four words, for `jit::ahead`.
     pub fn relocation_count(&self) -> u64 { self.relocation_count }
-    pub fn relocation(&self, i: u64) -> u64 { self.relocations[i as usize] }
+    pub fn relocation(&self, i: u64) -> u64 { unsafe { load(self.lists.wrapping_add(LIST_MOVES).wrapping_add(i << 3) as usize as *const u64) } }
+    fn stub(&self, what: u64, i: u64) -> u64 { unsafe { load(self.lists.wrapping_add(i << 7).wrapping_add(what << 3) as usize as *const u64) } }
+    fn set_stub(&mut self, what: u64, i: u64, value: u64) { unsafe { store(self.lists.wrapping_add(i << 7).wrapping_add(what << 3) as usize as *mut u64, value) } }
     pub fn put(&mut self, word: u64) {
         if self.at_held != 0 && self.ends_hold(word) { self.bring_at(); }
         if self.lazy { self.put_lazily(word); return; }
@@ -630,11 +667,11 @@ impl T {
         let mut pc = self.next;
         let mut n = 1u64;
         while n <= 8 && n < self.left {
-            let insn = match decode_at(Cpu { at: self.cpu }, pc) { Ok(insn) => insn, Err(_) => return false };
+            let insn = match looked_at(Cpu { at: self.cpu }, pc) { Ok(at) => insn_at(at), Err(_) => return false };
             if insn.op == ops::NOP && insn.opcode != 0xAE && insn.opcode != 0x90 { pc = insn.next; n = n.wrapping_add(1); continue; }
-            if !calculates(&insn) || insn.op == ops::IMUL { return false; }
+            if !calculates(insn) || insn.op == ops::IMUL { return false; }
             let direct = insn.op != ops::LEA;
-            let (a, b) = (if direct { register_of(&insn, insn.a) } else { insn.reg }, if direct { register_of(&insn, insn.b) } else { 32 });
+            let (a, b) = (if direct { register_of(insn, insn.a) } else { insn.reg }, if direct { register_of(insn, insn.b) } else { 32 });
             // These write their first operand without reading it.
             let fresh = !direct || insn.op == ops::MOV || insn.op == ops::EXTEND;
             let a = if insn.op == ops::EXTEND { insn.reg } else { a };
@@ -658,6 +695,9 @@ impl T {
         self.at_key = 0;
         self.c.at = mark;
         self.stubs = stubs;
+        let mut n = 0u64;
+        self.later = 0;
+        while n < stubs { if self.stub(STUB_KINDS, n) == TRAP { self.later = self.later.wrapping_add(1); } n = n.wrapping_add(1); }
     }
 
     /// A load or store at AT, which nothing uses after it. If AT was only just made of a register, that has the address itself.
@@ -814,6 +854,7 @@ impl T {
         self.owed = 0;
     }
     fn all_lost(&mut self) {
+        self.known = [0u64; 6];
         let mut i = 0u64;
         while i < PLACES { self.read_to[i as usize] = 0; self.write_to[i as usize] = 0; self.lasts_of[i as usize] = 0; i = i.wrapping_add(1); }
         self.pairs = [0u64; 4];
@@ -870,10 +911,84 @@ impl T {
         self.write_from[to] = self.write_from[from].wrapping_sub(more);
         self.write_to[to] = if self.write_to[from] == 0 { 0 } else { self.write_to[from].wrapping_sub(more) };
     }
+    /// Nothing is noted for a block that is made quickly, see QUICK_SIDES.
+    fn knows(&self, what: usize, q: u64) -> bool { self.heat == 0 && (self.known[what] >> (q as u32)) & 1 != 0 }
+    fn set_known(&mut self, what: usize, q: u64, is: bool) {
+        let bit = 1u64 << (q as u32);
+        if is { self.known[what] |= bit; } else { self.known[what] &= !bit; }
+    }
+    /// Whether no lane of `q`, or not the low one, is a denormal.
+    fn is_plain(&self, q: u64, double: bool, one: bool) -> bool {
+        let k = if double { 2 } else { 0 };
+        self.knows(k, q) || (self.knows(k + 1, q) && (one || self.knows(if double { 5 } else { 4 }, q)))
+    }
+    fn now_plain(&mut self, q: u64, double: bool, one: bool) {
+        let k = if double { 2 } else { 0 };
+        self.set_known(if one { k + 1 } else { k }, q, true);
+    }
+    /// What an instruction leaves in the SIMD unit's register that it writes, for `known`.
+    fn note_vector(&mut self, word: u64) {
+        let (d, n, m) = (word & 31, (word >> 5) & 31, (word >> 16) & 31);
+        let size = (word >> 22) & 3;
+        let mut k = [false; 6];
+        if (word >> 25) & 5 == 4 {
+            if (word >> 24) & 0x3B == 0x18 { let mut i = 0usize; while i < 6 { self.set_known(i, d, false); i += 1; } return; }
+            // Stores change nothing. A load of one register of 4 or 8 bytes clears the rest.
+            if size & 1 == 0 && (word >> 28) & 3 == 3 && size == 0 { return; }
+            if (word >> 28) & 3 == 3 {
+                if size == 2 { return; }
+                if size == 1 { k[4] = word >> 30 == 2; k[5] = word >> 30 >= 2; }
+            } else if (word >> 22) & 1 == 0 { return; }
+            else { let u = (word >> 10) & 31; let mut i = 0usize; while i < 6 { self.set_known(i, u, false); i += 1; } }
+        } else {
+            let top = (word >> 24) & 0xFF;
+            // To a general register, or the flags.
+            if (top & 0x7F == 0x1E && (((word >> 10) & 63 == 0 && !(word & 0x7FBFFC00 == 0x1E220000 || word & 0xFFFFFC00 == 0x1E270000 || word & 0xFFFFFC00 == 0x9E670000)) || (word >> 21) & 1 == 0 || (word >> 10) & 15 == 8))
+                || (top & 0xBF == 0x0E && (word >> 21) & 7 == 0 && (word >> 10) & 63 == 15) { return; }
+            let field = (word >> 16) & 31;
+            let mut i = 0usize;
+            if word & 0xFFE0FC00 == 0x4EA01C00 && n == m { while i < 6 { k[i] = self.knows(i, n); i += 1; } }
+            else if word & 0xFFFFFFE0 == 0x6F00E400 { k = [true; 6]; }
+            else if word & 0xFFFFFC00 == 0x1E270000 { k[4] = true; k[5] = true; }
+            else if word & 0xFFFFFC00 == 0x9E670000 { k[5] = true; }
+            else if word & 0xFFFFFC00 == 0x1E604000 { k[1] = self.is_plain(n, false, true); k[3] = self.is_plain(n, true, true); k[4] = self.knows(4, n); k[5] = true; }
+            // scvtf.
+            else if word & 0x7FBFFC00 == 0x1E220000 { let wide = size & 1; k[1 + 2 * wide as usize] = true; k[4] = wide == 0; k[5] = true; }
+            else if word & 0xFFFFFC00 == 0x4E21D800 { k[0] = true; }
+            else if word & 0xFFFFFC00 == 0x4E61D800 { k[2] = true; }
+            // ins of the low lane into the low lane.
+            else if word & 0xFFFFFC00 == 0x6E040400 {
+                k[1] = self.is_plain(n, false, true); k[0] = self.is_plain(d, false, false) && k[1]; k[4] = self.knows(4, d); k[5] = self.knows(5, d);
+            } else if word & 0xFFFFFC00 == 0x6E080400 {
+                k[1] = self.is_plain(n, false, true); k[0] = self.is_plain(d, false, false) && self.is_plain(n, false, false);
+                k[3] = self.is_plain(n, true, true); k[2] = self.is_plain(d, true, false) && k[3];
+                k[4] = self.knows(5, d) && self.knows(4, n); k[5] = self.knows(5, d);
+            } else {
+                let (mut words, mut two, mut quads) = (false, true, false);
+                if word & 0xFF208C00 == 0x4E000800 { words = size >= 2; quads = size == 3; }
+                else if word & 0xFFE0FC00 == 0x4E000400 {
+                    // dup of a lane.
+                    two = false; words = field & 3 == 0; quads = field & 7 == 0;
+                    if field == 4 && self.is_plain(n, false, true) { k[0] = true; }
+                    if field == 8 && self.is_plain(n, true, true) { k[2] = true; }
+                } else if word & 0xFFE08400 == 0x6E000000 { let by = (word >> 11) & 15; words = by & 3 == 0; quads = by & 7 == 0; }
+                else if word & 0xFFFFFC00 == 0x4EA00800 { two = false; words = true; }
+                if words && self.is_plain(n, false, false) && (!two || self.is_plain(m, false, false)) { k[0] = true; }
+                if quads && self.is_plain(n, true, false) && (!two || self.is_plain(m, true, false)) { k[2] = true; }
+                // ins of another lane, and tbl of words from two registers, as `look_up_words` has it.
+                if word & 0xFFE08400 == 0x6E000400 && field & 3 == 0 && self.is_plain(n, false, false) && self.is_plain(d, false, false) { k[0] = true; }
+                if word & 0xFFE08400 == 0x6E000400 && field & 7 == 0 && self.is_plain(n, true, false) && self.is_plain(d, true, false) { k[2] = true; }
+                if word & 0xFFE0FC00 == 0x4E002000 && self.is_plain(n, false, false) && self.is_plain(n + 1, false, false) { k[0] = true; }
+            }
+        }
+        let mut i = 0usize;
+        while i < 6 { self.set_known(i, d, k[i]); i += 1; }
+    }
     /// What an arm64 instruction of a template does to the registers, by the classes of Arm's manual. A register that
     /// may be written is lost, unless it is another with a constant added. In 64-bit code that is so for whole registers.
     fn note(&mut self, word: u64) {
         let (d, n, class) = (word & 31, (word >> 5) & 31, (word >> 25) & 15);
+        if self.traps && self.heat == 0 && (class & 7 == 7 || (class & 5 == 4 && (word >> 26) & 1 != 0)) { self.note_vector(word); }
         // Where a branch goes later.
         if word == 0 { self.forked = true; self.split = true; return; }
         if class & 14 == 10 {
@@ -934,14 +1049,17 @@ impl T {
     /// A branch to a stub that leaves for `kind` at `rip`. `word` is the branch with its target left out.
     fn to_stub(&mut self, word: u64, rip: u64, kind: u64) {
         if self.stubs >= MOST_STUBS { self.fail = true; return; }
-        self.sites[self.stubs as usize] = self.c.here();
-        self.rips[self.stubs as usize] = rip;
-        self.kinds[self.stubs as usize] = kind;
-        self.stacks[self.stubs as usize] = self.stack.packed();
-        self.lasts[self.stubs as usize] = self.stack.last();
-        self.wants[self.stubs as usize] = 0;
-        self.backs[self.stubs as usize] = 0;
-        self.owes[self.stubs as usize] = 0;
+        self.set_stub(STUB_SITES, self.stubs, self.c.here());
+        self.set_stub(STUB_RIPS, self.stubs, rip);
+        self.set_stub(STUB_KINDS, self.stubs, kind);
+        self.set_stub(STUB_STACKS, self.stubs, self.stack.packed());
+        self.set_stub(STUB_LASTS, self.stubs, self.stack.last());
+        self.set_stub(STUB_WANTS, self.stubs, 0);
+        self.set_stub(STUB_BACKS, self.stubs, 0);
+        self.set_stub(STUB_OWES, self.stubs, 0);
+        self.set_stub(STUB_VALUES, self.stubs, 0);
+        self.set_stub(STUB_NEXTS, self.stubs, 0);
+        self.set_stub(STUB_FIXES, self.stubs, 0);
         self.stubs = self.stubs.wrapping_add(1);
         // It doesn't come back here, but for a check's, which leaves all as it was: what is known stays.
         let (forked, split, held) = (self.forked, self.split, self.at_held);
@@ -956,9 +1074,9 @@ impl T {
     pub fn odd(&mut self, from: u64, what: u64, a: u64, b: u64, d: u64) {
         let mut i = from;
         while i < self.stubs {
-            self.kinds[i as usize] = ODD;
-            self.backs[i as usize] = self.c.here();
-            self.values[i as usize] = what | (a << 16) | (b << 24) | (d << 40);
+            self.set_stub(STUB_KINDS, i, ODD);
+            self.set_stub(STUB_BACKS, i, self.c.here());
+            self.set_stub(STUB_VALUES, i, what | (a << 16) | (b << 24) | (d << 40));
             i = i.wrapping_add(1);
         }
         if from < self.stubs { self.used_by_way(); }
@@ -1035,8 +1153,8 @@ impl T {
         self.owed = 0;
         if how == 0 || self.fail { return; }
         let i = (self.stubs - 1) as usize;
-        self.owes[i] = how | ((borrowed as u64) << 2) | ((self.owed_wide as u64) << 3) | (self.owed_a << 8) | (self.owed_b << 16);
-        self.values[i] = self.owed_value;
+        self.set_stub(STUB_OWES, i as u64, how | ((borrowed as u64) << 2) | ((self.owed_wide as u64) << 3) | (self.owed_a << 8) | (self.owed_b << 16));
+        self.set_stub(STUB_VALUES, i as u64, self.owed_value);
     }
 
     /// Brings the state up to date with x87, whose registers the block is done with.
@@ -1051,11 +1169,11 @@ impl T {
     /// block's start, in 9, and how many words before this the block's address is, at `home`, in 11. False if that has no room.
     fn short_stub(&mut self, i: u64, home: u64) -> bool {
         let n = i as usize;
-        let want = self.wants[n];
-        if want == 0 || home == 0 || self.kinds[n] != EXIT_INTERPRET || self.owes[n] != 0 || self.stacks[n] != 0 || self.lasts[n] != 0 { return false; }
+        let want = self.stub(STUB_WANTS, n as u64);
+        if want == 0 || home == 0 || self.stub(STUB_KINDS, n as u64) != EXIT_INTERPRET || self.stub(STUB_OWES, n as u64) != 0 || self.stub(STUB_STACKS, n as u64) != 0 || self.stub(STUB_LASTS, n as u64) != 0 { return false; }
         let moves = want & 0xFFF != T2;
         let returns = self.c.here().wrapping_add(if moves { 8 } else { 4 });
-        let (after, back) = (self.rips[n].wrapping_sub(self.rips[0]), returns.wrapping_sub(home) >> 2);
+        let (after, back) = (self.stub(STUB_RIPS, n as u64).wrapping_sub(self.stub(STUB_RIPS, 0)), returns.wrapping_sub(home) >> 2);
         let data = ((want >> 12) & 0xFFF) | (after << 12) | (back << 21);
         // `jit::cut` looks for the one instruction by its bits.
         if after >> 9 != 0 || back >> 11 != 0 || data == RETURN_KEPT { return false; }
@@ -1063,26 +1181,36 @@ impl T {
         let at = self.c.here();
         let to = unsafe { core::operations::load(self.exits.wrapping_add(CHECKS).wrapping_add((SHORT_CHECK + ((want >> 24) & 1)) << 3) as usize as *const u64) };
         self.put(branch(at, to, true));
-        self.put(branch(at + 4, self.backs[n], false));
+        self.put(branch(at + 4, self.stub(STUB_BACKS, n as u64), false));
         self.c.put(data);
         true
     }
     /// The stubs, after the block. Those of one instruction are alike, and are put once.
     pub fn finish(&mut self) {
         self.at_held = 0;
-        let mut i = 0u64;
-        let mut here = 0u64;
+        self.learns = false;
+        // The ways of `trapped` come last, with the stubs that they have themselves, as tbz doesn't reach far.
+        let first = self.stubs;
         let mut home = 0u64;
-        while i < self.stubs {
-            let site = self.sites[i as usize];
+        self.finish_some(0, first, first, false, &mut home);
+        if self.later != 0 { self.finish_some(0, first, first, true, &mut home); }
+    }
+    fn finish_some(&mut self, start: u64, stop: u64, first: u64, trapped: bool, home_: &mut u64) {
+        let mut i = start;
+        let mut here = 0u64;
+        let mut home = *home_;
+        while i < if trapped { self.stubs } else { stop } {
+            if (self.stub(STUB_KINDS, i) == TRAP || i >= first) != trapped { i = i.wrapping_add(1); continue; }
+            if self.stub(STUB_KINDS, i) == TRAP { trapped_way(self, i); i = i.wrapping_add(1); continue; }
+            let site = self.stub(STUB_SITES, i);
             let j = i.wrapping_sub(1);
             // One for a conditional jump has before it how far back that is, see `jit::straighten`.
-            let taken = self.kinds[i as usize] == EXIT_TAKEN || self.kinds[i as usize] == EXIT_TAKEN_ONWARD;
-            let again = i != 0 && !taken && self.rips[i as usize] == self.rips[j as usize] && self.kinds[i as usize] == self.kinds[j as usize]
-                && self.stacks[i as usize] == self.stacks[j as usize] && self.lasts[i as usize] == self.lasts[j as usize]
-                && self.wants[i as usize] == self.wants[j as usize] && self.backs[i as usize] == self.backs[j as usize]
-                && (self.kinds[i as usize] != ODD || self.values[i as usize] == self.values[j as usize]);
-            let owes = self.owes[i as usize];
+            let taken = self.stub(STUB_KINDS, i) == EXIT_TAKEN || self.stub(STUB_KINDS, i) == EXIT_TAKEN_ONWARD;
+            let again = i != 0 && i != first && !taken && self.stub(STUB_RIPS, i) == self.stub(STUB_RIPS, j) && self.stub(STUB_KINDS, i) == self.stub(STUB_KINDS, j)
+                && self.stub(STUB_STACKS, i) == self.stub(STUB_STACKS, j) && self.stub(STUB_LASTS, i) == self.stub(STUB_LASTS, j)
+                && self.stub(STUB_WANTS, i) == self.stub(STUB_WANTS, j) && self.stub(STUB_BACKS, i) == self.stub(STUB_BACKS, j)
+                && (self.stub(STUB_KINDS, i) != ODD || self.stub(STUB_VALUES, i) == self.stub(STUB_VALUES, j));
+            let owes = self.stub(STUB_OWES, i);
             if taken && owes == 0 { self.c.put(self.c.here().wrapping_add(4).wrapping_sub(site)); }
             if !again { here = self.c.here(); }
             if owes != 0 {
@@ -1091,7 +1219,7 @@ impl T {
                 self.owed_wide = owes & 8 != 0;
                 self.owed_a = (owes >> 8) & 0xFF;
                 self.owed_b = owes >> 16;
-                self.owed_value = self.values[i as usize];
+                self.owed_value = self.stub(STUB_VALUES, i);
                 self.pay(owes & 4 != 0);
                 self.c.put(STAYS);
             }
@@ -1102,21 +1230,21 @@ impl T {
                 unsafe { core::operations::store(site as usize as *mut u32, retarget(word, site, if word >> 24 == 0x58 { here.wrapping_add(4) } else { here }) as u32) }
             }
             // The first is the look whether the thread is to stop, and has the block's address after its `bl`.
-            if i == 0 && self.kinds[0] == EXIT_SAFEPOINT && owes == 0 { home = here.wrapping_add(4); }
+            if i == 0 && self.stub(STUB_KINDS, 0) == EXIT_SAFEPOINT && owes == 0 { home = here.wrapping_add(4); *home_ = home; }
             if !again && self.short_stub(i, home) { i = i.wrapping_add(1); continue; }
-            if !again && self.wants[i as usize] != 0 {
+            if !again && self.stub(STUB_WANTS, i) != 0 {
                 // What wasn't plain: the bytes from the register that `want`'s first bits name, as many and 1 as the next 12 say.
-                let want = self.wants[i as usize];
+                let want = self.stub(STUB_WANTS, i);
                 if want & 0xFFF != T2 { self.put(mov(!self.apart(), T2, want & 0xFFF)); }
                 self.put(movz(true, false, T1, (want >> 12) & 0xFFF, 0));
                 let at = self.c.here();
                 let to = unsafe { core::operations::load(self.exits.wrapping_add(CHECKS).wrapping_add(((want >> 24) & 1) << 3) as usize as *const u64) };
                 self.put(branch(at, to, true));
-                self.put(branch_zero(at + 4, self.backs[i as usize], T1, false));
+                self.put(branch_zero(at + 4, self.stub(STUB_BACKS, i), T1, false));
             }
-            if self.kinds[i as usize] == ODD {
+            if self.stub(STUB_KINDS, i) == ODD {
                 if !again { odd_way(self, i); }
-            } else if self.kinds[i as usize] == EXIT_INDIRECT {
+            } else if self.stub(STUB_KINDS, i) == EXIT_INDIRECT {
                 // The first place of the table has another address. It goes on as if it had this one, with the code that looks
                 // further, unless the address is none that x86 jumps to.
                 let mut bad = 0u64;
@@ -1129,24 +1257,24 @@ impl T {
                 }
                 let at = self.c.here();
                 self.put(adr(16, at, at + 8));
-                self.put(branch(at + 4, self.backs[i as usize], false));
+                self.put(branch(at + 4, self.stub(STUB_BACKS, i), false));
                 self.put(branch(at + 8, self.exit(EXIT_INDIRECT), false));
                 if bad != 0 {
                     patch(bad, branch_zero(bad, self.c.here(), T1, true));
-                    self.leave(self.rips[i as usize], EXIT_INTERPRET);
+                    self.leave(self.stub(STUB_RIPS, i), EXIT_INTERPRET);
                 }
             } else if !again {
-                let (packed, last) = (self.stacks[i as usize], self.lasts[i as usize]);
+                let (packed, last) = (self.stub(STUB_STACKS, i), self.stub(STUB_LASTS, i));
                 float_stack::flush(self, packed, last);
                 let at = self.c.here();
-                self.leave(self.rips[i as usize], self.kinds[i as usize]);
-                if self.kinds[i as usize] == EXIT_FIRST {
+                self.leave(self.stub(STUB_RIPS, i), self.stub(STUB_KINDS, i));
+                if self.stub(STUB_KINDS, i) == EXIT_FIRST {
                     // What the call compares its target with, see `jit::called`: how far back its `bl` is, as no address of the guest's is
                     // so low. It is written while others read it, so all eight bytes at once.
                     if self.c.here() < site_target(at) { self.put(NOP); }
-                    let compared = self.values[i as usize];
+                    let compared = self.stub(STUB_VALUES, i);
                     patch(compared, load_near(16, compared, self.c.here()));
-                    self.c.quad(at.wrapping_sub(self.backs[i as usize]));
+                    self.c.quad(at.wrapping_sub(self.stub(STUB_BACKS, i)));
                 }
             }
             i = i.wrapping_add(1);
@@ -1182,7 +1310,8 @@ impl T {
         if self.relocation_count >= 64 { self.fail = true; return; }
         // The four words stay together, and where it says.
         if self.lazy { self.release(); }
-        self.relocations[self.relocation_count as usize] = self.c.here();
+        let at = self.c.here();
+        unsafe { store(self.lists.wrapping_add(LIST_MOVES).wrapping_add(self.relocation_count << 3) as usize as *mut u64, at) }
         self.relocation_count = self.relocation_count.wrapping_add(1);
         let mut part = 0u64;
         while part < 4 {
@@ -1347,8 +1476,8 @@ impl T {
         self.surveyed = 0;
         self.number = 0;
         while self.surveyed < most && self.surveyed < MOST_INSTRUCTIONS {
-            let insn = match decode_at(cpu, pc) { Ok(insn) => insn, Err(_) => return };
-            self.reached[self.surveyed as usize] = reach(&insn);
+            let insn = match looked_at(cpu, pc) { Ok(at) => insn_at(at), Err(_) => return };
+            unsafe { store(self.lists.wrapping_add(LIST_REACHED).wrapping_add(self.surveyed << 6) as usize as *mut Reach, reach(insn)) }
             self.surveyed = self.surveyed.wrapping_add(1);
             if insn.op == ops::JCC && turns < MOST_TURNS && insn.wrap(insn.next.wrapping_add(insn.imm)) == start {
                 // A loop, whose next turn is in this block as well.
@@ -1374,7 +1503,7 @@ impl T {
         let mut by = 0u64;
         let mut i = self.number;
         while i < self.surveyed {
-            let r = self.reached[i as usize];
+            let r = unsafe { load(self.lists.wrapping_add(LIST_REACHED).wrapping_add(i << 6) as usize as *const Reach) };
             if r.from == key {
                 let a = r.at.wrapping_add(by);
                 let b = a.wrapping_add(r.bytes);
@@ -1450,7 +1579,7 @@ impl T {
             self.check_stub(branch_zero(0, 0, T1, true), rip, want);
         }
         let mut i = stub;
-        while i < self.stubs { self.backs[i as usize] = self.c.here(); i = i.wrapping_add(1); }
+        while i < self.stubs { self.set_stub(STUB_BACKS, i, self.c.here()); i = i.wrapping_add(1); }
         self.real(AT);
         self.at_held = held;
         if !known { return; }
@@ -1463,7 +1592,7 @@ impl T {
     fn check_stub(&mut self, word: u64, rip: u64, want: u64) {
         let i = self.stubs;
         self.to_stub(word, rip, EXIT_INTERPRET);
-        if i < self.stubs { self.wants[i as usize] = want; }
+        if i < self.stubs { self.set_stub(STUB_WANTS, i, want); }
     }
 
     /// Goes to the interpreter unless AT is a multiple of 16, or it is known to be from an earlier operand there.
@@ -1516,12 +1645,40 @@ impl T {
             self.mxcsr_plain = true;
             return;
         }
+        let mut at = 0u64;
+        if self.traps {
+            self.put(read_control(T1));
+            at = self.c.here();
+            self.put(0);
+        }
         self.put(memory(3, LOAD, T1, STATE, MXCSR));
         self.put(movz(true, false, T2, 0x7F80, 0));
         self.put(logic(true, AND, false, T1, T1, T2, LSL, 0));
         self.put(movz(true, false, T2, 0x1F80, 0));
         self.put(logic(true, EOR, false, T1, T1, T2, LSL, 0));
         self.slow_zero(T1, true, rip);
+        if self.traps {
+            // IOE; and FZ with FTZ, with IDE unless DAZ, or else UFE, unless neither and MXCSR has DE already. See `trapped`.
+            self.put(memory(3, LOAD, T1, STATE, MXCSR));
+            // Bit 1: DE, or 64 UNDERFLOWS; and not DAZ; or FTZ.
+            self.put(mov(true, T2, T1));
+            self.put(memory(3, LOAD, T3, STATE, crate::state::UNDERFLOWS));
+            self.put(logic(true, ORR, false, T2, T2, T3, LSR, 5));
+            self.put(logic(true, AND, true, T2, T2, T1, LSR, 5));
+            self.put(logic(true, ORR, false, T2, T2, T1, LSR, 14));
+            self.put(extract(true, false, T3, T2, 1, 1));
+            self.put(movz(true, false, T2, 1, 0));
+            self.put(logic(true, EOR, false, T3, T3, T2, LSL, 0));
+            self.put(movz(true, false, T2, 0x100, 0));
+            self.put(logic(true, ORR, false, T3, T2, T3, LSL, 11));
+            self.put(extract(true, false, T2, T1, 15, 1));
+            self.put(logic(true, ORR, false, T3, T3, T2, LSL, 24));
+            self.put(lsr_imm(true, T1, T1, 6));
+            self.put(logic(true, AND, true, T1, T2, T1, LSL, 0));
+            self.put(logic(true, ORR, false, T3, T3, T1, LSL, 15));
+            self.put(write_control(T3));
+            patch(at, branch_zero(at, self.c.here(), T1, true));
+        }
         self.mxcsr_plain = true;
     }
 
@@ -1572,7 +1729,7 @@ impl T {
         self.put(logic(true, EOR, false, 17, 17, T3, LSL, 0));
         let i = self.stubs;
         self.to_stub(branch_zero(0, 0, 17, true), rip, EXIT_INDIRECT);
-        if i < self.stubs { self.backs[i as usize] = self.c.here(); }
+        if i < self.stubs { self.set_stub(STUB_BACKS, i, self.c.here()); }
     }
 
     /// Leaves unless a call to the address in T3 goes where it went first. It gives the number of the stub, which wants to know where
@@ -1583,7 +1740,7 @@ impl T {
         self.put(logic(true, EOR, false, 16, 16, T3, LSL, 0));
         let i = self.stubs;
         self.to_stub(branch_zero(0, 0, 16, true), rip, EXIT_FIRST);
-        if i < self.stubs { self.values[i as usize] = compared; }
+        if i < self.stubs { self.set_stub(STUB_VALUES, i, compared); }
         i
     }
 
@@ -1743,7 +1900,7 @@ const OWED_TEST: u64 = 2;
 /// they are set again soon. There a load or a store may come before that, so if it faults, or if the thread is stopped at
 /// the block, CF, PF, AF and SF of the context may be others than x86's. The program itself never sees that, and going on from
 /// such a context is as good.
-fn flags_dead(cpu: Cpu, insn: &Insn, after: &mut Insn, condition: &mut u64, back: u64) -> u64 {
+fn flags_dead(cpu: Cpu, insn: &Insn, condition: &mut u64, back: u64) -> u64 {
     // It matters only to what sets flags.
     if insn.op == ops::MOV || insn.op == ops::EXTEND || insn.op == ops::PUSH || insn.op == ops::POP || insn.op >= ops::FXSAVE || flag_free(insn) { return SEEN; }
     let mut pc = insn.next;
@@ -1752,14 +1909,12 @@ fn flags_dead(cpu: Cpu, insn: &Insn, after: &mut Insn, condition: &mut u64, back
     // Whether all that came between can't fault, and whether none of it sets a flag.
     let (mut free, mut silent) = (true, true);
     while n < 16 {
-        let next = match decode_at(cpu, pc) { Ok(i) => i, Err(_) => return SEEN };
-        // The first is what the block has next.
-        if n == 0 { *after = next; }
+        let next = match looked_at(cpu, pc) { Ok(at) => insn_at(at), Err(_) => return SEEN };
         // On the page of `insn`, so that code written there takes this block's translation away as well.
         if (next.next.wrapping_sub(1) >> 12) != page { return SEEN; }
         // Or on that of the call that it is within, whose block this is as well.
         if next.op == ops::RET && back != 0 { pc = back; page = back >> 12; back = 0; n = n.wrapping_add(1); continue; }
-        if sets_all_flags(&next) || resets_flags(&next) { return DEAD; }
+        if sets_all_flags(next) || resets_flags(next) { return DEAD; }
         if next.op == ops::JCC {
             // PF needs the result, which only the whole template keeps.
             if next.sub & 14 == 10 || insn.lock || (insn.op != ops::ALU && insn.op != ops::TEST && insn.op != ops::UNARY) { return SEEN; }
@@ -1767,14 +1922,14 @@ fn flags_dead(cpu: Cpu, insn: &Insn, after: &mut Insn, condition: &mut u64, back
             // the opposite, see `borrowed`.
             if !silent || (!free && (next.sub & 14 == 2 || next.sub & 14 == 6)) { return SEEN; }
             *condition = next.sub;
-            let target = next.wrap(next.next.wrapping_add(next.imm));
-            let (there, here) = (passes_flags(cpu, target, page), passes_flags(cpu, next.next, page));
+            let (target, follows) = (next.wrap(next.next.wrapping_add(next.imm)), next.next);
+            let (there, here) = (passes_flags(cpu, target, page), passes_flags(cpu, follows, page));
             if there && here { return BRANCH_ONLY; }
             let compares = n == 0 && insn.size >= 2 && ((insn.op == ops::ALU && insn.sub == 7) || insn.op == ops::TEST);
             return if !compares { SEEN } else if there { LATE } else if here { EARLY } else { SEEN };
         }
-        if !leaves_flags(&next) { return SEEN; }
-        if !flag_free(&next) { free = false; if !moves(&next) { silent = false; } }
+        if !leaves_flags(next) { return SEEN; }
+        if !flag_free(next) { free = false; if !moves(next) { silent = false; } }
         pc = next.next;
         n = n.wrapping_add(1);
     }
@@ -1806,8 +1961,8 @@ fn wanted(cpu: Cpu, pc: u64, page: u64, open: u64, jumps: u64, back: u64) -> u64
     let (mut pc, mut page, mut open, mut back) = (pc, page, open, back);
     let mut n = 0u64;
     while n < 10 {
-        let next = match decode_at(cpu, pc) { Ok(i) => i, Err(_) => return open };
-        if pc >> 12 != page || (next.next.wrapping_sub(1) >> 12) != page || next.lock || shortened(&next) { return open; }
+        let next = match looked_at(cpu, pc) { Ok(at) => insn_at(at), Err(_) => return open };
+        if pc >> 12 != page || (next.next.wrapping_sub(1) >> 12) != page || next.lock || shortened(next) { return open; }
         if next.op == ops::RET && back != 0 { pc = back; page = back >> 12; back = 0; n = n.wrapping_add(1); continue; }
         let looks = next.op == ops::CMOV || next.op == ops::SETCC || next.op == ops::JCC;
         if looks {
@@ -1815,11 +1970,11 @@ fn wanted(cpu: Cpu, pc: u64, page: u64, open: u64, jumps: u64, back: u64) -> u64
             if (kind == 10 && open & WANTS_PARITY != 0) || ((kind == 2 || kind == 6) && open & WANTS_CARRY != 0) { return open; }
             if next.op == ops::JCC {
                 if jumps == 0 { return open; }
-                let there = wanted(cpu, next.wrap(next.next.wrapping_add(next.imm)), page, open, jumps - 1, 0);
-                return there | wanted(cpu, next.next, page, open, jumps - 1, 0);
+                let (target, follows) = (next.wrap(next.next.wrapping_add(next.imm)), next.next);
+                return wanted(cpu, target, page, open, jumps - 1, 0) | wanted(cpu, follows, page, open, jumps - 1, 0);
             }
         } else {
-            if sets_all_flags(&next) || resets_flags(&next) { return 0; }
+            if sets_all_flags(next) || resets_flags(next) { return 0; }
             // adc and sbb see CF and set all.
             if next.op == ops::ALU { return open & WANTS_CARRY; }
             if next.op == ops::UNARY && next.sub == 2 { return 0; }
@@ -1827,7 +1982,7 @@ fn wanted(cpu: Cpu, pc: u64, page: u64, open: u64, jumps: u64, back: u64) -> u64
             if next.op == ops::UNARY && next.sub < 2 { open &= WANTS_CARRY; if open == 0 { return 0; } }
             let goes = (next.op == ops::JMP || next.op == ops::CALL) && next.a == IMM;
             if goes { pc = next.wrap(next.next.wrapping_add(next.imm)); n = n.wrapping_add(1); continue; }
-            if !leaves_flags(&next) { return open; }
+            if !leaves_flags(next) { return open; }
         }
         pc = next.next;
         n = n.wrapping_add(1);
@@ -1839,12 +1994,12 @@ fn passes_flags(cpu: Cpu, pc: u64, page: u64) -> bool {
     let mut pc = pc;
     let mut n = 0u64;
     while n < 16 {
-        let next = match decode_at(cpu, pc) { Ok(i) => i, Err(_) => return false };
+        let next = match looked_at(cpu, pc) { Ok(at) => insn_at(at), Err(_) => return false };
         if pc >> 12 != page || (next.next.wrapping_sub(1) >> 12) != page { return false; }
-        if sets_all_flags(&next) || resets_flags(&next) { return true; }
+        if sets_all_flags(next) || resets_flags(next) { return true; }
         // Straight on with a jump or a call to where it says.
-        let goes = (next.op == ops::JMP || next.op == ops::CALL) && next.a == IMM && !next.lock && !shortened(&next);
-        if !goes && !leaves_flags(&next) { return false; }
+        let goes = (next.op == ops::JMP || next.op == ops::CALL) && next.a == IMM && !next.lock && !shortened(next);
+        if !goes && !leaves_flags(next) { return false; }
         pc = if goes { next.wrap(next.next.wrapping_add(next.imm)) } else { next.next };
         n = n.wrapping_add(1);
     }
@@ -2077,14 +2232,21 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             // FPCR is set again when it is next needed. It stays if all but the flags of what was raised is as it was: most code
             // that loads MXCSR puts back what it had, and each write takes 10 ns.
             t.put(logic(true, EOR, false, T2, T2, T3, LSL, 0));
-            t.put(extract(true, false, T2, T2, 6, 10));
+            if t.traps {
+                // Also if DE or UE is another: whether it is settled hangs on them.
+                t.put(movz(true, false, T1, 0xFFD2, 0));
+                t.put(logic(true, AND, false, T2, T2, T1, LSL, 0));
+            } else { t.put(extract(true, false, T2, T2, 6, 10)); }
             let kept = t.here();
             t.put(0);
+            if t.traps { t.put(memory(3, STORE, ZR, STATE, crate::state::UNDERFLOWS)); }
             t.put(read_control(T1));
             let at = t.here();
             t.put(branch_zero(at, at + 8, T1, false));
             t.put(write_control(ZR));
             patch(kept, branch_zero(kept, t.c.here(), T2, false));
+            // What is known counts on no denormal having been let by since DE was there.
+            t.known = [0u64; 6];
             t.mxcsr_plain = false;
             true
         }
@@ -2099,8 +2261,9 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             t.put(logic(true, ORR, false, T3, T3, T2, LSL, 0));
             t.put(extract(true, false, T2, T1, 1, 4));
             t.put(logic(true, ORR, false, T3, T3, T2, LSL, 2));
-            t.put(extract(true, false, T2, T1, 7, 1));
-            t.put(logic(true, ORR, false, T3, T3, T2, LSL, 1));
+            // Without FEAT_AFP a denormal operand is told of by the code itself, and a result made 0 is inexact.
+            t.put(extract(true, false, T2, T1, if t.alternate { 7 } else { 3 }, 1));
+            t.put(logic(true, ORR, false, T3, T3, T2, LSL, if t.alternate { 1 } else { 5 }));
             t.through(memory(2, STORE, T3, AT, 0));
             true
         }
@@ -3432,7 +3595,7 @@ pub fn ending(t: &mut T, insn: &Insn) -> bool {
             patch(address, adr(A, address, at + 4));
             if one {
                 t.put(branch(at, t.exit(EXIT_AGAIN), true));
-                if stub < t.stubs { t.backs[stub as usize] = at; }
+                if stub < t.stubs { t.set_stub(STUB_BACKS, stub, at); }
             } else if r != 32 { t.put(branch_link_register(16)); }
             if t.returns {
                 // What follows is in this block, see `jit::cut` for what happens if it changes meanwhile.
@@ -3632,10 +3795,10 @@ fn within(cpu: Cpu, t: &mut T, insn: &Insn) -> u64 {
     let mut n = 0u64;
     let mut pure = 3u64;
     while n < INNER_MOST {
-        let next = match decode_at(cpu, pc) { Ok(i) => i, Err(_) => return 0 };
+        let next = match looked_at(cpu, pc) { Ok(at) => insn_at(at), Err(_) => return 0 };
         if next.next.wrapping_sub(target) > INNER_BYTES { return 0; }
         if next.op == ops::RET {
-            if next.lock || shortened(&next) || (next.low && next.size < 2) || next.imm & 0xFFFF > 4000 { return 0; }
+            if next.lock || shortened(next) || (next.low && next.size < 2) || next.imm & 0xFFFF > 4000 { return 0; }
             if t.inner == 0 {
                 t.inner = target;
                 t.inner_end = next.next;
@@ -3648,8 +3811,8 @@ fn within(cpu: Cpu, t: &mut T, insn: &Insn) -> u64 {
             }
             return pure;
         }
-        if !simple(&next) { return 0; }
-        if !only_reads(&next) { pure = 1; }
+        if !simple(next) { return 0; }
+        if !only_reads(next) { pure = 1; }
         pc = next.next;
         n = n.wrapping_add(1);
     }
@@ -3706,8 +3869,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
     // How many conditional jumps the block goes on after, and the first instruction that `survey` looked at last.
     let mut sides = 0u64;
     let mut base = 0u64;
-    // The next instruction, if `flags_dead` had to look at it.
-    let mut after = crate::decode::BLANK;
+    let mut insn = crate::decode::BLANK;
     // How many calls the block goes on after.
     let mut calls = 0u64;
     // In a function that the block has within it: where that returns to, else 0, and whether it leaves memory as it is.
@@ -3721,15 +3883,29 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
     t.hold = 0;
     t.returns = false;
     t.knows_nothing();
-    t.survey(cpu, rip, most, rip);
+    // Where the block's loop goes back to, for `survey`, if it may have more than one turn.
+    let turning = if t.heat == 0 { rip } else { 0xFFFFFFFFFFFFFFFF };
+    t.survey(cpu, rip, most, turning);
     // If the block is a loop: how many more turns of it are in here, with how many instructions before this one, and where it ends.
     let (mut turns, mut before, mut far) = (0u64, 0u64, 0u64);
     // A thread that is asked to stop leaves before the block.
     t.put(memory(3, LOAD, 16, STATE, SAFEPOINT));
     t.to_stub(branch_zero(0, 0, 16, true), rip, EXIT_SAFEPOINT);
+    if t.heat != 0 {
+        // One that ran often leaves the same way, and `lib` asks `jit::renewed` first. A count that is lost between two threads doesn't matter.
+        let heat = t.heat;
+        t.constant(16, heat);
+        t.put(memory(0, LOAD, 17, 16, 0));
+        t.put(add_sub_imm(true, false, false, 17, 17, 1, false));
+        t.put(memory(0, STORE, 17, 16, 0));
+        t.put(lsr_imm(true, 17, 17, HOT));
+        t.to_stub(branch_zero(0, 0, 17, true), rip, EXIT_SAFEPOINT);
+    }
+    let most_sides = if t.heat == 0 { MOST_SIDES } else { QUICK_SIDES };
     loop {
-        if t.hold == 0 && (!t.c.room(ROOM * 2) || t.stubs + 20 > MOST_STUBS || t.c.here().wrapping_sub(start) > LONG) { wide::keep(t); t.release(); t.repay(); t.settle(); t.go(rip, pc); break; }
-        let insn = match if count != 0 && after.at == pc && after.op != ops::INVALID { Ok(after) } else { decode_at(cpu, pc) } { Ok(insn) => insn, Err(_) => {
+        if t.hold == 0 && (!t.c.room(ROOM * 2 + t.later * 100) || t.stubs + t.later * 4 + 20 > MOST_STUBS || t.c.here().wrapping_sub(start) > LONG) { wide::keep(t); t.release(); t.repay(); t.settle(); t.go(rip, pc); break; }
+        // Copied, as an instruction that is looked at later may take its place.
+        insn = match looked_at(cpu, pc) { Ok(at) => unsafe { load(at as usize as *const Insn) }, Err(_) => {
             if count == 0 { t.c.at = start; t.stubs = 0; return 0; }
             wide::keep(t);
             t.release();
@@ -3747,9 +3923,9 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
         if t.stack.parked && insn.op != ops::X87 { t.settle(); }
         if branches(insn.op) { t.release(); }
         // One more turn, if as many instructions fit again.
-        let again = insn.op == ops::JCC && insn.wrap(insn.next.wrapping_add(insn.imm)) == rip && turns < MOST_TURNS
+        let again = insn.op == ops::JCC && insn.wrap(insn.next.wrapping_add(insn.imm)) == turning && turns < MOST_TURNS
             && count.wrapping_mul(2).wrapping_add(2).wrapping_sub(before) < most;
-        if insn.op == ops::JCC && count != 0 && count.wrapping_add(1) < most && (again || sides < MOST_SIDES) && t.stubs + 40 < MOST_STUBS {
+        if insn.op == ops::JCC && count != 0 && count.wrapping_add(1) < most && (again || sides < most_sides) && t.stubs + t.later * 4 + 40 < MOST_STUBS {
             // What follows stays in this block.
             t.settle();
             t.forked = false;
@@ -3770,7 +3946,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
                     pc = insn.next;
                 }
                 base = count;
-                t.survey(cpu, pc, most.wrapping_sub(count), if again { rip } else { 0xFFFFFFFFFFFFFFFF });
+                t.survey(cpu, pc, most.wrapping_sub(count), if again { turning } else { 0xFFFFFFFFFFFFFFFF });
                 continue;
             }
             t.back(mark, stubs);
@@ -3784,10 +3960,10 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
             count = count.wrapping_add(1);
             if count >= most { t.settle(); t.go(rip, pc); break; }
             base = count;
-            t.survey(cpu, pc, most.wrapping_sub(count), rip);
+            t.survey(cpu, pc, most.wrapping_sub(count), turning);
             continue;
         }
-        if insn.op == ops::CALL && back == 0 && count.wrapping_add(INNER_MOST + 3) < most && t.stubs + 60 < MOST_STUBS {
+        if insn.op == ops::CALL && back == 0 && count.wrapping_add(INNER_MOST + 3) < most && t.stubs + t.later * 4 + 60 < MOST_STUBS {
             let how = within(cpu, t, &insn);
             if how != 0 {
                 t.at_place = NOWHERE;
@@ -3801,7 +3977,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
                 continue;
             }
         }
-        if insn.op == ops::CALL && count.wrapping_add(1) < most && calls < MOST_CALLS && t.stubs + 40 < MOST_STUBS {
+        if insn.op == ops::CALL && count.wrapping_add(1) < most && calls < MOST_CALLS && t.stubs + t.later * 4 + 40 < MOST_STUBS {
             // What it returns to stays in this block too.
             t.settle();
             t.forked = false;
@@ -3843,7 +4019,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
         let (plain, stack, borrowed) = (t.mxcsr_plain, t.stack, t.borrowed);
         // What follows the call is seen too, if that is on the page of the call itself.
         let beyond = if pure && back != 0 && back.wrapping_sub(1) >> 12 == back >> 12 { back } else { 0 };
-        let seen = flags_dead(cpu, &insn, &mut after, &mut t.condition, beyond);
+        let seen = flags_dead(cpu, &insn, &mut t.condition, beyond);
         t.flags_dead = seen == DEAD;
         t.early = seen == EARLY;
         t.late = seen == LATE || t.early;
@@ -3856,6 +4032,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
         t.lazy = calculates(&insn) && (t.flags_dead || flag_free(&insn));
         if !t.lazy && insn.op != ops::NOP { t.release(); }
         t.next = insn.next;
+        t.vex = insn.vex;
         t.left = most.wrapping_sub(count);
         let mut mark = t.c.here();
         t.at_place = NOWHERE;
@@ -4219,6 +4396,29 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
     // The source is `b`, and B has its bits, for the checks alone: what computes with them waits for the way out of the SIMD unit
     // and back, 3 ns a step on an M6 for 0.6. The same for A and `a`, the first source.
     let mut b = QS;
+    if rm_xmm && t.traps {
+        let b = low_vector_source(t, insn, size);
+        let a = insn.v;
+        let kind = LANE | if double { DOUBLE } else { 0 };
+        let narrow = op == ops::FLOAT_TO_FLOAT && double || op != ops::FLOAT_TO_FLOAT && !double;
+        // With zeros above the low lane the host makes the whole register, with nothing to put together.
+        let r = if op == ops::FCMP { Q2 } else if op == ops::FROUND { QR } else { lane_result(t, narrow, insn.reg, a) };
+        let mut width = size;
+        match op {
+            ops::FARITH => trapped(t, insn.sub | kind, a, b, r, rip),
+            ops::FSQRT => trapped(t, ODD_ROOT | kind, b, b, r, rip),
+            ops::FCOMI => { trapped(t, ODD_FLAGS | kind | if insn.sub != 0 { 1 << MORE } else { 0 }, a, b, QR, rip); left_to_do(t, FIX_FLAGS); ordered_flags(t); return true; }
+            ops::FCMP => { trapped(t, ODD_COMPARE | kind | (relation(insn) << MORE), a, b, Q2, rip); }
+            ops::FROUND => trapped(t, ODD_ROUND | kind | ((insn.imm & 15) << MORE), b, b, QR, rip),
+            ops::FLOAT_TO_GPR => { trapped(t, ODD_TO_GENERAL | kind | ((((insn.x == 3) as u64) | if insn.sub != 0 { 2 } else { 0 }) << MORE), b, b, insn.reg, rip); return true; }
+            _ => { trapped(t, if double { ODD_NARROW } else { ODD_WIDEN } | kind, b, b, r, rip); width = if double { 2 } else { 3 }; }
+        }
+        if r == insn.reg { if insn.vex != 0 { left_to_do(t, insn.reg); } return true; }
+        left_to_do(t, lane_to_do(width, insn.reg, insn.v, r));
+        vector_copy(t, insn.reg, insn.v);
+        t.put(v_insert_low(width, insn.reg, r));
+        return true;
+    }
     if rm_xmm {
         b = low_vector_source(t, insn, size);
         t.put(fp_to(double, B, b));
@@ -4293,6 +4493,7 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
             vector_copy(t, insn.reg, insn.v);
             t.put(v_insert_low(size, insn.reg, QR));
         }
+        ops::INT_TO_FLOAT if t.traps && lane_result(t, !double, insn.reg, insn.v) == insn.reg => t.put(fp_from_int(insn.x == 3, double, insn.reg, B)),
         ops::INT_TO_FLOAT => {
             t.put(fp_from_int(insn.x == 3, double, QR, B));
             vector_copy(t, insn.reg, insn.v);
@@ -4318,6 +4519,9 @@ fn scalar_float(t: &mut T, insn: &Insn) -> bool {
     }
     true
 }
+
+/// Where a result of one lane goes: to `d`, if it keeps nothing but zeros of `v` above it, or else to QR.
+fn lane_result(t: &T, narrow: bool, d: u64, v: u64) -> u64 { if t.knows(if narrow { 4 } else { 5 }, v) || narrow && t.knows(4, v) || !narrow && t.knows(4, v) { d } else { QR } }
 
 /// `scalar_float` where the host's arithmetic is x86's, see `plain_mxcsr`: any operand goes, and FPCR.NEP keeps the
 /// lanes of the destination above the result, as x86 does.
@@ -4469,7 +4673,7 @@ pub const Q2: u64 = 26;
 pub const Q3: u64 = 27;
 pub const Q4: u64 = 28;
 pub const QX: u64 = 30;
-const QY: u64 = 31;
+pub const QY: u64 = 31;
 
 /// Whether `packed` has a template for the instruction. It has to say so before anything is put.
 pub fn packed_fits(insn: &Insn) -> bool {
@@ -4580,7 +4784,7 @@ fn outside(t: &mut T, q: u64, double: bool, low: u64, high: u64, zero: bool) {
     }
 }
 /// Goes to the interpreter if any bit of `q` is set.
-fn any_lane(t: &mut T, q: u64, rip: u64) {
+pub fn any_lane(t: &mut T, q: u64, rip: u64) {
     t.put(fp_to(true, T1, q));
     t.put(v_high_to(T2, q));
     t.put(logic(true, ORR, false, T1, T1, T2, LSL, 0));
@@ -4851,6 +5055,12 @@ pub fn packed(t: &mut T, insn: &Insn) -> bool {
             let (low, high, low_b, high_b) = arithmetic_range(if insn.op == ops::FSQRT { 6 } else { sub }, double);
             let top = if double { 2047 } else { 255 };
             let kind = if double { DOUBLE } else { 0 };
+            if t.traps {
+                let what = match insn.op { ops::FSQRT => ODD_ROOT, ops::FCMP => ODD_COMPARE | ((how & 31) << MORE), _ => sub };
+                trapped(t, what | kind, if insn.op == ops::FSQRT { b } else { a }, b, d, rip);
+                left_to_do(t, d);
+                return true;
+            }
             let from = t.stubs;
             match insn.op {
                 ops::FSQRT => {
@@ -5052,6 +5262,131 @@ const ROUTINE_NARROW: u64 = 31;
 const ROUTINE_ESTIMATE: u64 = 32;
 const ROUTINE_FUSED: u64 = 34;
 
+/// The start of an odd way with traps. If FPCR makes denormals 0 as they are read and written, which is what games mostly ask for, only NaNs,
+/// infinities and results that round up to the least normal number are odd: the rest is done here. It leaves FPCR in RAISED, and 0 in it.
+fn near_way(t: &mut T, v: u64, back: u64) {
+    let (what, double, one, more) = (v & 0xFF, v & DOUBLE != 0, v & LANE != 0, v >> MORE);
+    let (a, b, c, d) = ((v >> 16) & 0xFF, (v >> 24) & 0xFF, (v >> 32) & 0xFF, (v >> 40) & 0xFF);
+    let (size, s) = if double { (3, 1) } else { (2, 0) };
+    t.put(read_control(T1));
+    t.put(memory(3, STORE, T1, STATE, crate::state::RAISED));
+    let mut out = [0u64; 4];
+    let reads = what == 3 || what == 5 || what == ODD_COMPARE || what == ODD_FLAGS;
+    let spare = if one { Q2 } else { Q3 };
+    if (what < 6 || reads || what == ODD_NARROW || (what == ODD_FUSED && a != Q2 && b != Q2 && c != Q2)) {
+        t.put(movz(true, false, T2, 0x100, 0));
+        t.put(movz(true, true, T2, 0x100, 1));
+        t.put(logic(true, EOR, false, T2, T2, T1, LSL, 0));
+        out[0] = t.here();
+        t.put(0);
+        let binary = what != ODD_NARROW;
+        // The operands, in every lane if it is one alone.
+        let (mut p, mut q, mut z) = (a, b, c);
+        if one {
+            if binary { t.put(v_dup_lane(size, Q3, a, 0)); p = Q3; }
+            t.put(v_dup_lane(size, Q4, b, 0));
+            q = Q4;
+        }
+        // Twice the greatest of them: from infinity's on, or past it.
+        t.put(v_shift_left(size, QX, q, 1));
+        if binary && p != q { t.put(v_shift_left(size, QY, p, 1)); if !double { t.put(v3(V_UMAX, 2, QX, QX, QY)); } else { greater(t, QX, QY, spare); } }
+        if what == ODD_FUSED {
+            t.put(v_shift_left(size, QY, z, 1));
+            if one { t.put(v_dup_lane(size, QY, QY, 0)); }
+            if !double { t.put(v3(V_UMAX, 2, QX, QX, QY)); } else { greater(t, QX, QY, spare); }
+        }
+        every(t, QY, double, if double { 0xFFE0000000000000 } else { 0xFF000000 });
+        t.put(v3(if reads { V_CMHI } else { V_CMHS }, size, QX, QX, QY));
+        if what == 4 {
+            // Nor a divisor that is 0, or will be. A comparison of floats would trap on a NaN.
+            t.put(v_shift_left(size, QY, q, 1));
+            every(t, spare, double, if double { 1 << 53 } else { 1 << 24 });
+            t.put(v3(V_CMHI, size, QY, spare, QY));
+            t.put(v_logic(VORR, QX, QX, QY));
+        }
+        if what == ODD_NARROW {
+            // From half a step below the least normal float to that.
+            t.put(v_shift_left(3, Q2, q, 1));
+            every(t, QY, true, ((896 << 52) | ((1 << 52) - (1 << 28))) << 1);
+            t.put(v3(V_CMHS, 3, Q2, Q2, QY));
+            every(t, QY, true, 897 << 53);
+            t.put(v_shift_left(3, Q3, q, 1));
+            t.put(v3(V_CMHI, 3, QY, QY, Q3));
+            t.put(v_logic(VAND, Q2, Q2, QY));
+            t.put(v_logic(VORR, QX, QX, Q2));
+        }
+        some(t, QX);
+        out[1] = t.here();
+        t.put(0);
+        if what == 1 {
+            t.put(v3(V_FMUL, s, Q2, p, q));
+            // Where a product of two numbers that aren't 0 is 0, both are below 1, and one of them times 2^100 or 2^600 still has room.
+            t.put(is_zero(QX, Q2, double, false));
+            t.put(is_zero(QY, p, double, false));
+            t.put(v_logic(VBIC, QX, QX, QY));
+            t.put(is_zero(QY, q, double, false));
+            t.put(v_logic(VBIC, QX, QX, QY));
+            t.put(v_logic(VAND, QX, QX, p));
+            every(t, QY, double, if double { (1023 + 600) << 52 } else { (127 + 100) << 23 });
+            t.put(v3(V_FMUL, s, QX, QX, QY));
+            t.put(v3(V_FMUL, s, QX, QX, q));
+            t.put(v_shift_left(size, QX, QX, 1));
+            every(t, QY, double, if double { (1023 - 422) << 53 } else { (127 - 26) << 24 });
+            t.put(v3(V_CMHS, size, QX, QX, QY));
+            some(t, QX);
+            out[2] = t.here();
+            t.put(0);
+            if one { t.put(if d == QR { v_logic(VORR, QR, Q2, Q2) } else if double { fp_move(d, Q2) } else { 0x1E204000 | (Q2 << 5) | d }); } else { vector_copy(t, d, Q2); }
+        } else if what == ODD_FUSED {
+            // The same for a sum with a product, all of it times 2^60 or 2^500 if the factor and the addend have room for that.
+            addend(t, more, double, Q2, z);
+            if one { t.put(v_dup_lane(size, Q2, Q2, 0)); }
+            z = Q2;
+            if one { t.put(v_dup_lane(size, Q3, a, 0)); t.put(v_dup_lane(size, Q4, b, 0)); }
+            t.put(v_logic(VORR, QR, z, z));
+            let fma = v3(V_FMLA, if more == 2 || more == 3 { 2 | s } else { s }, QR, p, q);
+            t.put(fma);
+            t.put(is_zero(QX, QR, double, false));
+            t.put(v_logic(VAND, z, z, QX));
+            t.put(v_logic(VAND, QX, QX, p));
+            // Is there room?
+            t.put(v_logic(VORR, Q3, z, QX));
+            t.put(v_shift_left(size, Q3, Q3, 1));
+            every(t, QY, double, if double { (1023 + 500) << 53 } else { (127 + 60) << 24 });
+            t.put(v3(V_CMHS, size, Q3, Q3, QY));
+            some(t, Q3);
+            out[2] = t.here();
+            t.put(0);
+            every(t, QY, double, if double { (1023 + 500) << 52 } else { (127 + 60) << 23 });
+            t.put(v3(V_FMUL, s, QX, QX, QY));
+            t.put(v3(V_FMUL, s, z, z, QY));
+            t.put(v3(V_FMLA, if more == 2 || more == 3 { 2 | s } else { s }, z, QX, q));
+            t.put(v_shift_left(size, QX, z, 1));
+            every(t, QY, double, if double { (1023 - 522) << 53 } else { (127 - 66) << 24 });
+            t.put(v3(V_CMHS, size, QX, QX, QY));
+            some(t, QX);
+            out[3] = t.here();
+            t.put(0);
+            vector_copy(t, d, QR);
+        } else { compute(t, v & !LEAVES | THIRD, a, b, d); }
+        let at = t.here();
+        t.put(branch(at, back, false));
+    }
+    let mut k = 0usize;
+    while k < 4 { if out[k] != 0 { patch(out[k], branch_zero(out[k], t.here(), if k == 0 { T2 } else { T1 }, true)); } k += 1; }
+    t.put(write_control(ZR));
+}
+/// `value` in every lane of `q`.
+fn every(t: &mut T, q: u64, double: bool, value: u64) { t.constant(T1, value); t.put(v_dup(if double { 3 } else { 2 }, q, T1)); }
+/// T1 isn't 0 if any bit of `q` is set, which changes.
+fn some(t: &mut T, q: u64) { t.put(v3(V_UMAXP, 2, q, q, q)); t.put(fp_to(true, T1, q)); }
+/// The greater of the lanes of two registers of doublewords, in the first.
+fn greater(t: &mut T, x: u64, y: u64, q: u64) {
+    t.put(v3(V_CMHI, 3, q, x, y));
+    t.put(v_logic(VBSL, q, x, y));
+    t.put(v_logic(VORR, x, q, q));
+}
+
 fn odd_routine(t: &mut T, which: u64) {
     let at = t.here();
     let to = unsafe { core::operations::load(t.exits.wrapping_add(WIDES).wrapping_add(which << 3) as usize as *const u64) };
@@ -5068,11 +5403,17 @@ fn odd_try(t: &mut T, which: u64, fails: &mut [u64; 4]) {
 /// The stub `i` for odd numbers.
 fn odd_way(t: &mut T, i: u64) {
     let n = i as usize;
-    let v = t.values[n];
+    let v = t.stub(STUB_VALUES, n as u64);
     let (what, double, one, more) = (v & 0xFF, v & DOUBLE != 0, v & LANE != 0, v >> MORE);
     let (a, b, c, d) = ((v >> 16) & 0xFF, (v >> 24) & 0xFF, (v >> 32) & 0xFF, (v >> 40) & 0xFF);
     let (size, s) = if double { (3, 1) } else { (2, 0) };
     let mut fails = [0u64; 4];
+    // One lane whose result goes to the guest's register itself, see `lane_result`.
+    let final_ = d;
+    let d = if one && d < 16 && what != ODD_TO_GENERAL { QR } else { d };
+    if t.traps {
+        near_way(t, v, t.stub(STUB_BACKS, n as u64));
+    }
     if what == ODD_FUSED {
         // The product's opposite is that of one factor's. NaNs go to the interpreter as they were.
         addend(t, more, double, Q4, c);
@@ -5160,8 +5501,37 @@ fn odd_way(t: &mut T, i: u64) {
             vector_copy(t, d, QR);
         }
     }
+    if final_ != d {
+        // The low lane alone, and zeros above it.
+        let double = if what == ODD_WIDEN { true } else if what == ODD_NARROW { false } else { double };
+        t.put(if double { fp_move(final_, QR) } else { 0x1E204000 | (QR << 5) | final_ });
+    }
+    if t.traps {
+        t.put(memory(3, LOAD, T1, STATE, crate::state::RAISED));
+        // Settled from now on, if it said that an operand was a denormal, or none was for long, without FTZ and DAZ.
+        t.put(memory(3, LOAD, T2, STATE, crate::state::UNDERFLOWS));
+        t.put(movz(true, false, T3, 1, 0));
+        t.put(logic(true, AND, true, T3, T3, T2, LSR, 6));
+        t.put(add_sub(true, false, false, T3, T2, T3, LSL, 0));
+        t.put(memory(3, STORE, T3, STATE, crate::state::UNDERFLOWS));
+        t.put(lsr_imm(true, T3, T3, 5));
+        t.put(memory(3, LOAD, T2, STATE, MXCSR));
+        t.put(logic(true, ORR, false, T2, T2, T3, LSL, 0));
+        t.put(movz(true, false, T3, 0x8042, 0));
+        t.put(logic(true, AND, false, T2, T2, T3, LSL, 0));
+        t.put(add_sub_imm(true, true, false, T2, T2, 2, false));
+        // Only if FPCR traps for that: it is 0 before what doesn't need it, such as rcpps, and that of x87's.
+        t.put(movz(true, false, T3, 0x900, 0));
+        t.put(logic(true, EOR, false, T3, T3, T1, LSL, 0));
+        t.put(logic(true, ORR, false, T2, T2, T3, LSL, 0));
+        let at = t.here();
+        t.put(branch_zero(at, at + 8, T2, true));
+        t.put(movz(true, false, T1, SETTLED_CONTROL, 0));
+        t.put(write_control(T1));
+        if v & LEAVES != 0 { leave_after(t, n, t.stub(STUB_BACKS, n as u64)); }
+    }
     let at = t.here();
-    t.put(branch(at, t.backs[n], false));
+    t.put(branch(at, t.stub(STUB_BACKS, n as u64), false));
     let mut k = 0u64;
     let mut any = false;
     while k < 4 {
@@ -5170,10 +5540,347 @@ fn odd_way(t: &mut T, i: u64) {
         k = k.wrapping_add(1);
     }
     if any {
-        let (packed, last) = (t.stacks[n], t.lasts[n]);
+        let (packed, last) = (t.stub(STUB_STACKS, n as u64), t.stub(STUB_LASTS, n as u64));
         float_stack::flush(t, packed, last);
-        t.leave(t.rips[n], EXIT_INTERPRET);
+        t.leave(t.stub(STUB_RIPS, n as u64), EXIT_INTERPRET);
     }
+}
+
+// The same without looking first. Without FEAT_AFP the host can still say by itself that a number is odd: FPCR has traps. With MXCSR's
+// four ways to treat denormals it is set, see `plain_mxcsr`, to
+//   FTZ and DAZ:   FZ, IOE.        Denormals are 0 as they are read and written, as on x86.
+//   FTZ alone:     FZ, IDE, IOE.   A denormal operand traps.
+//   DAZ or none:   UFE, IOE.       A result that is denormal, or was before it was rounded, traps, also an exact one.
+//   none, with DE: IOE.            Settled, also after 64 UNDERFLOWS: the numbers are x86's by themselves, and all that a trap could still tell of a denormal is there.
+//                                  What says UE is the host then, also for a result that was rounded up to the least normal number.
+// So what is left without a trap is what x86 gives, but for these, which `trapped` sees to:
+// - without FZ a denormal operand doesn't trap by itself. The lesser of a number and itself is a denormal then, and traps.
+// - with FZ the host makes 0 of a product, a sum with a product, or a narrowed number that is just below the least normal number, where x86
+//   first rounds it up to that. So a result of 0 traps, by a comparison of the mask, a NaN where it is 0, with itself. No sum,
+//   difference, quotient or root is there.
+// - fused arithmetic takes its NaNs in another order, so one in the result traps too.
+// A trap is a signal, which costs microseconds. So `x86_trapped` puts a jump in the place of the NOP that each such place has before it, to
+// a way of its own from then on. For products that has the same again, but lets a 0 pass that comes from one, and after that, or for others at once,
+// it is the look at the operands, with `odd_way` for what that doesn't let in.
+/// The second and the last way.
+const SECOND: u64 = 0x400;
+const THIRD: u64 = 0x800;
+/// Whether the block goes on as if neither the operands nor the result were denormals. Without FZ, where they matter, the odd way leaves it if
+/// one is, and code that knows nothing of them goes on, see `leave_after`.
+const LEAVES: u64 = 0x1000;
+/// With THIRD: nothing was looked at, see "settled" above.
+const SETTLED: u64 = 0x2000;
+/// FPCR then.
+const SETTLED_CONTROL: u64 = 0x100;
+/// What is left to do after `trapped`, for that: to put the low `1 << width` bytes of `r` into `d`, with what `v` has above them, or to make the flags
+/// of comisd; and with VEX the upper half is 0.
+const FIX_LANE: u64 = 1 << 32;
+const FIX_FLAGS: u64 = 1 << 33;
+const FIX_UPPER: u64 = 1 << 34;
+pub fn left_to_do(t: &mut T, what: u64) {
+    if t.stubs == 0 || t.fail { return; }
+    let n = (t.stubs - 1) as usize;
+    t.set_stub(STUB_FIXES, n as u64, what | if t.vex != 0 && what & FIX_FLAGS == 0 { FIX_UPPER } else { 0 });
+}
+pub fn lane_to_do(width: u64, d: u64, v: u64, r: u64) -> u64 { FIX_LANE | d | (v << 8) | (width << 16) | (r << 24) }
+/// The end of an odd way, with FPCR in T1.
+fn leave_after(t: &mut T, n: usize, back: u64) {
+    let v = t.stub(STUB_VALUES, n as u64);
+    let (what, double, one, c) = (v & 0xFF, v & DOUBLE != 0, v & LANE != 0, (v >> 32) & 0xFF);
+    let (a, b, d) = ((v >> 16) & 0xFF, (v >> 24) & 0xFF, (v >> 40) & 0xFF);
+    // Only with UFE.
+    t.put(extract(true, false, T2, T1, 11, 1));
+    let at = t.here();
+    t.put(branch_zero(at, back, T2, false));
+    t.put(v_zero(Q3));
+    let general = what == ODD_FLAGS || what == ODD_TO_GENERAL;
+    let mut i = 0u64;
+    while i < 4 {
+        let q = match i { 0 => a, 1 => b, 2 => c, _ => d };
+        let of = if i < 3 || (what != ODD_WIDEN && what != ODD_NARROW) { double } else { what == ODD_WIDEN };
+        // Registers of the guest, and the result wherever it is.
+        if (q < 16 && !(i == 2 && what != ODD_FUSED) && !(i == 3 && general)) || (i == 3 && !general && what != ODD_COMPARE && what != ODD_WHOLE) {
+            let size = if of { 3 } else { 2 };
+            let mut x = q;
+            if one { t.put(v_dup_lane(size, Q2 + 2, q, 0)); x = Q2 + 2; }
+            // Twice the number less 1, below the least normal number's.
+            t.put(v_shift_left(size, QX, x, 1));
+            t.put(v_bytes(QY, 0xFF));
+            t.put(v3(V_ADD, size, QX, QX, QY));
+            t.constant(T1, if of { (1 << 53) - 1 } else { (1 << 24) - 1 });
+            t.put(v_dup(size, QY, T1));
+            t.put(v3(V_CMHI, size, QX, QY, QX));
+            t.put(v_logic(VORR, Q3, Q3, QX));
+        }
+        i = i.wrapping_add(1);
+    }
+    t.put(v3(V_UMAXP, 2, Q3, Q3, Q3));
+    t.put(fp_to(true, T1, Q3));
+    let at = t.here();
+    t.put(branch_zero(at, back, T1, false));
+    let fix = t.stub(STUB_FIXES, n as u64);
+    if fix & FIX_LANE != 0 {
+        vector_copy(t, fix & 0xFF, (fix >> 8) & 0xFF);
+        t.put(v_insert_low((fix >> 16) & 0xFF, fix & 0xFF, (fix >> 24) & 0xFF));
+    }
+    if fix & FIX_FLAGS != 0 { ordered_flags(t); }
+    if fix & FIX_UPPER != 0 { t.put(v_zero(QX)); t.put(fp_memory(4, false, QX, STATE, crate::state::UPPERS.wrapping_add((fix & 0xFF) << 4))); }
+    let (packed, last) = (t.stub(STUB_STACKS, n as u64), t.stub(STUB_LASTS, n as u64));
+    float_stack::flush(t, packed, last);
+    let at = t.here();
+    let to = t.exit(EXIT_ONWARD);
+    t.put(branch(at, to, true));
+    let next = t.stub(STUB_NEXTS, n as u64);
+    t.c.quad(next);
+}
+/// Computes as `what` says, see `odd_way`, with the result in `d`, where the host may trap.
+pub fn trapped(t: &mut T, what: u64, a: u64, b: u64, d: u64, rip: u64) {
+    // The upper halves of 256 bits have no way to leave in between, so nothing is learned from them.
+    let what = if t.vex != 2 { what | LEAVES } else { what };
+    let at = t.here();
+    t.put(NOP);
+    compute(t, what, a, b, d);
+    trap_way(t, at, what, a, b, d, rip);
+    t.used_by_way();
+    if what & LEAVES == 0 || t.heat != 0 { return; }
+    let (op, double, one, c) = (what & 0xFF, what & DOUBLE != 0, what & LANE != 0, (what >> 32) & 0xFF);
+    let binary = op < 6 || op == ODD_COMPARE || op == ODD_FLAGS || op == ODD_FUSED;
+    let general = op == ODD_FLAGS || op == ODD_TO_GENERAL;
+    if binary && (general || a != d) { t.now_plain(a, double, one); }
+    if general || b != d { t.now_plain(b, double, one); }
+    if op == ODD_FUSED && c != d { t.now_plain(c, double, one); }
+    if general || op == ODD_COMPARE || op == ODD_WHOLE { return; }
+    t.now_plain(d, if op == ODD_WIDEN { true } else if op == ODD_NARROW { false } else { double }, one);
+    if one && d < 16 { t.set_known(5, d, true); if !double && op != ODD_WIDEN || op == ODD_NARROW { t.set_known(4, d, true); } }
+    if op == ODD_NARROW && !one { t.set_known(5, d, true); }
+}
+fn trap_way(t: &mut T, at: u64, what: u64, a: u64, b: u64, d: u64, rip: u64) {
+    if t.stubs >= MOST_STUBS { t.fail = true; return; }
+    let n = t.stubs as usize;
+    t.set_stub(STUB_SITES, n as u64, at);
+    t.set_stub(STUB_RIPS, n as u64, rip);
+    t.set_stub(STUB_KINDS, n as u64, TRAP);
+    t.set_stub(STUB_STACKS, n as u64, t.stack.packed());
+    t.set_stub(STUB_LASTS, n as u64, t.stack.last());
+    t.set_stub(STUB_WANTS, n as u64, 0);
+    t.set_stub(STUB_OWES, n as u64, 0);
+    t.set_stub(STUB_BACKS, n as u64, t.c.here());
+    t.set_stub(STUB_VALUES, n as u64, what | (a << 16) | (b << 24) | (d << 40));
+    t.set_stub(STUB_NEXTS, n as u64, t.next);
+    t.set_stub(STUB_FIXES, n as u64, 0);
+    t.stubs = t.stubs.wrapping_add(1);
+    t.later = t.later.wrapping_add(1);
+}
+/// Traps if a lane of `x` is a denormal that FPCR doesn't make 0, or a NaN that signals.
+fn no_denormal(t: &mut T, x: u64, double: bool, one: bool) {
+    if t.learns && t.is_plain(x, double, one) { return; }
+    let s = if double { 1 } else { 0 };
+    t.put(if one { fp_arith(double, FMIN, QX, x, x) } else { v3(V_FMAX, 2 | s, QX, x, x) });
+}
+fn is_zero(d: u64, x: u64, double: bool, one: bool) -> u64 {
+    let s = if double { 1 } else { 0 };
+    if one { 0x5EA0D800 | (s << 22) | (x << 5) | d } else { v2(0x0D, 2 | s, d, x) }
+}
+/// Traps if a lane of `q` is a NaN.
+fn no_nan(t: &mut T, q: u64, double: bool, one: bool) {
+    t.put(if one { fp_mask(double, FCMGE, QX, q, q) } else { v3(V_FCMGE, if double { 1 } else { 0 }, QX, q, q) });
+}
+fn compute(t: &mut T, value: u64, a: u64, b: u64, d: u64) {
+    let (what, double, one, more, c) = (value & 0xFF, value & DOUBLE != 0, value & LANE != 0, value >> MORE, (value >> 32) & 0xFF);
+    let (second, third) = (value & SECOND != 0, value & THIRD != 0);
+    let s = if double { 1 } else { 0 };
+    if !third {
+        if what < 6 || what == ODD_COMPARE || what == ODD_FLAGS || what == ODD_FUSED { no_denormal(t, a, double, one); }
+        if b != a || what >= 6 && what != ODD_COMPARE && what != ODD_FLAGS && what != ODD_FUSED { no_denormal(t, b, double, one); }
+        if what == ODD_FUSED && c != a && c != b { no_denormal(t, c, double, one); }
+    }
+    match what {
+        0 | 1 | 2 | 4 => {
+            let r = if what == 1 && !third && (d == a || d == b) { QR } else { d };
+            t.put(match what {
+                0 => if one { fp_arith(double, FADD, r, a, b) } else { v3(V_FADD, s, r, a, b) },
+                1 => if one { fp_arith(double, FMUL, r, a, b) } else { v3(V_FMUL, s, r, a, b) },
+                2 => if one { fp_arith(double, FSUB, r, a, b) } else { v3(V_FADD, 2 | s, r, a, b) },
+                _ => if one { fp_arith(double, FDIV, r, a, b) } else { v3(V_FDIV, s, r, a, b) },
+            });
+            if what == 1 && !third {
+                t.put(is_zero(QX, r, double, one));
+                if second {
+                    t.put(is_zero(QY, a, double, one));
+                    t.put(v_logic(VBIC, QX, QX, QY));
+                    if a != b { t.put(is_zero(QY, b, double, one)); t.put(v_logic(VBIC, QX, QX, QY)); }
+                }
+                no_nan(t, QX, double, one);
+                vector_copy(t, d, r);
+            }
+        }
+        ODD_ROOT => t.put(if one { fp_sqrt(double, d, b) } else { v2(V_FSQRT, 2 | s, d, b) }),
+        3 | 5 => {
+            // As `lesser`, and then the lesser of the result and itself, which is 0 for a denormal with DAZ.
+            if one {
+                t.put(if what == 3 { fp_mask(double, FCMGT, Q2, b, a) } else { fp_mask(double, FCMGT, Q2, a, b) });
+                t.put(vlogic(VBSL, Q2, a, b));
+                t.put(fp_arith(double, FMIN, d, Q2, Q2));
+            } else {
+                t.put(if what == 3 { v3(V_FCMGE, 2 | s, Q2, b, a) } else { v3(V_FCMGE, 2 | s, Q2, a, b) });
+                t.put(v_logic(VBSL, Q2, a, b));
+                t.put(v3(V_FMAX, 2 | s, d, Q2, Q2));
+            }
+        }
+        ODD_COMPARE => { if one { compare_scalar(t, more, double, a, b); } else { compare_all(t, more, double, d, a, b); } }
+        ODD_FLAGS => t.put(fp_compare(double, a, b, more != 0)),
+        ODD_WIDEN => {
+            if one { t.put(fp_convert(true, d, b)); } else {
+                if more != 0 { t.put(v_narrow(V_FCVTL, true, 1, more, b)); }
+                t.put(v_narrow(V_FCVTL, false, 1, d, b));
+            }
+        }
+        ODD_NARROW => {
+            // `d` isn't written while it may still trap.
+            t.put(if one { fp_convert(false, QR, b) } else { v_narrow(V_FCVTN, false, 1, QR, b) });
+            if !third {
+                t.put(is_zero(QX, QR, false, one) & if one { 0xFFFFFFFF } else { 0xBFFFFFFF });
+                if second {
+                    t.put(is_zero(QY, b, true, one));
+                    if !one { t.put(v_narrow(V_XTN, false, 2, QY, QY)); }
+                    t.put(v_logic(VBIC, QX, QX, QY));
+                }
+                no_nan(t, QX, false, one);
+            }
+            vector_copy(t, d, QR);
+        }
+        ODD_ROUND => { if one { whole_number(t, more, double, b); } else { whole_all(t, more, double, d, b); } }
+        ODD_TO_GENERAL => t.put(fp_to_int(more & 1 != 0, double, more & 2 != 0, host_of(d), b)),
+        ODD_WHOLE => t.put(if more != 0 { v2(V_FCVTZS, 2, d, b) } else { v2(V_FCVTNS, 0, d, b) }),
+        _ => {
+            if one { t.put(fp_fused(double, more, QR, a, b, c)); } else {
+                addend(t, more, double, QR, c);
+                t.put(v3(V_FMLA, if more == 2 || more == 3 { 2 | s } else { s }, QR, a, b));
+            }
+            if !third {
+                t.put(is_zero(QX, QR, double, one));
+                if second {
+                    // From a factor of 0 and an addend of 0.
+                    t.put(is_zero(QY, a, double, one));
+                    t.put(is_zero(Q3, b, double, one));
+                    t.put(v_logic(VORR, QY, QY, Q3));
+                    t.put(is_zero(Q3, c, double, one));
+                    t.put(v_logic(VAND, QY, QY, Q3));
+                    t.put(v_logic(VBIC, QX, QX, QY));
+                }
+                t.put(v_logic(VORR, QX, QX, QR));
+                no_nan(t, QX, double, one);
+            } else if value & SETTLED != 0 { no_nan(t, QR, double, one); }
+            vector_copy(t, d, QR);
+        }
+    }
+}
+fn host_of(d: u64) -> u64 { host(d) }
+/// What `compute` does more with a look at the result.
+fn has_second(what: u64) -> bool { let what = what & 0xFF; what == 1 || what == ODD_NARROW || what == ODD_FUSED }
+/// The way `i` for a place that trapped once.
+fn trapped_way(t: &mut T, i: u64) {
+    let n = i as usize;
+    let v = t.stub(STUB_VALUES, n as u64);
+    let (a, b, d) = ((v >> 16) & 0xFF, (v >> 24) & 0xFF, (v >> 40) & 0xFF);
+    let what = v & !((0xFFFF << 16) | (0xFF << 40));
+    let (rip, back) = (t.stub(STUB_RIPS, n as u64), t.stub(STUB_BACKS, n as u64));
+    t.c.put(TRAP_MARK);
+    t.c.put(t.c.here().wrapping_add(4).wrapping_sub(t.stub(STUB_SITES, n as u64)));
+    let op = what & 0xFF;
+    if t.heat != 0 && (what & LEAVES != 0 || op < 3 || op == 4 || op == ODD_ROOT || op == ODD_NARROW || op == ODD_TO_GENERAL || op == ODD_FUSED) {
+        // In a block that is made quickly the interpreter does the instruction: its operands are as they were. Not where the halves of 256 bits
+        // are done one after another by what never leaves, as the first half's result may be in the place of an operand.
+        let (packed, last) = (t.stub(STUB_STACKS, n as u64), t.stub(STUB_LASTS, n as u64));
+        float_stack::flush(t, packed, last);
+        t.leave(rip, EXIT_INTERPRET);
+        return;
+    }
+    let from = t.stubs;
+    if what & SECOND == 0 {
+        // A place that trapped before that, or for a 0. What traps here has the last way.
+        t.put(read_control(T1));
+        t.put(add_sub_imm(true, true, false, T1, T1, SETTLED_CONTROL, false));
+        let other = t.here();
+        t.put(0);
+        let at = t.here();
+        t.put(NOP);
+        compute(t, what | THIRD | SETTLED, a, b, d);
+        trap_way(t, at, what | SECOND, a, b, d, rip);
+        let last = t.stubs.wrapping_sub(1);
+        t.set_stub(STUB_BACKS, last, back);
+        let here = t.here();
+        t.put(branch(here, back, false));
+        patch(other, branch_zero(other, t.here(), T1, true));
+    }
+    if has_second(what) && what & SECOND == 0 {
+        let at = t.here();
+        t.put(NOP);
+        compute(t, what | SECOND, a, b, d);
+        trap_way(t, at, what | SECOND, a, b, d, rip);
+    } else {
+        let odds = t.stubs;
+        look(t, what, a, b, rip);
+        compute(t, what & !SECOND | THIRD, a, b, d);
+        t.odd(odds, what & !SECOND, a, b, d);
+    }
+    let mut k = from;
+    while k < t.stubs { t.set_stub(STUB_STACKS, k, t.stub(STUB_STACKS, n as u64)); t.set_stub(STUB_LASTS, k, t.stub(STUB_LASTS, n as u64)); t.set_stub(STUB_NEXTS, k, t.stub(STUB_NEXTS, n as u64)); t.set_stub(STUB_FIXES, k, t.stub(STUB_FIXES, n as u64)); k = k.wrapping_add(1); }
+    let at = t.here();
+    t.put(branch(at, back, false));
+}
+/// Goes to the odd way if an operand isn't one that the host treats as x86 does, without a trap.
+fn look(t: &mut T, value: u64, a: u64, b: u64, rip: u64) {
+    let (what, double, one, more, c) = (value & 0xFF, value & DOUBLE != 0, value & LANE != 0, value >> MORE, (value >> 32) & 0xFF);
+    let size = if double { 3 } else { 2 };
+    let (bias, top) = if double { (1023, 2046) } else { (127, 254) };
+    let both = what < 6 || what == ODD_COMPARE || what == ODD_FLAGS || what == ODD_FUSED;
+    // One lane is looked at as four, or two.
+    let (mut p, mut q) = (a, b);
+    if one { if both { t.put(v_dup_lane(size, QR, a, 0)); p = QR; } t.put(v_dup_lane(size, Q2, b, 0)); q = Q2; }
+    match what {
+        0 | 1 | 2 | 4 => {
+            let (low, high, low_b, high_b) = arithmetic_range(what, double);
+            if double && what == 4 { vector_limits(t, p, double, low, high, true, rip); vector_limits(t, q, double, low_b, high_b, false, rip); }
+            else { both_range(t, p, q, double, low, if what == 4 { high_b } else { high }, what != 4, rip); }
+        }
+        ODD_ROOT => {
+            t.put(v2(V_CMLT_ZERO, size, Q3, q));
+            any_lane(t, Q3, rip);
+            vector_limits(t, q, double, 1, top, true, rip);
+        }
+        3 | 5 | ODD_COMPARE | ODD_FLAGS | ODD_WIDEN | ODD_ROUND => {
+            odd_lanes(t, Q3, q, double);
+            if both && p != q { odd_lanes(t, QX, p, double); t.put(v_logic(VORR, Q3, Q3, QX)); }
+            any_lane(t, Q3, rip);
+        }
+        ODD_NARROW => vector_limits(t, q, true, 1023 - 126, 2046, true, rip),
+        ODD_TO_GENERAL => vector_limits(t, q, double, 1, bias + if more & 1 != 0 { 61 } else { 29 }, true, rip),
+        ODD_WHOLE => vector_limits(t, q, false, 1, 127 + 29, true, rip),
+        _ => {
+            let (low, high, least, most) = if double { (1023 - 459, 2046, 54, 2046) } else { (127 - 40, 254, 25, 254) };
+            both_range(t, p, q, double, low, high, true, rip);
+            let mut z = c;
+            if one { t.put(v_dup_lane(size, Q3, c, 0)); z = Q3; }
+            vector_limits(t, z, double, least, most, true, rip);
+        }
+    }
+}
+/// Ones in the lanes of `d` where `x` is a denormal or a NaN. QY and Q4 change.
+fn odd_lanes(t: &mut T, d: u64, x: u64, double: bool) {
+    let size = if double { 3 } else { 2 };
+    // Twice the number, less 1: below the greatest denormal's, and then above infinity's.
+    t.put(v_shift_left(size, QY, x, 1));
+    t.put(v_bytes(Q4, 0xFF));
+    t.put(v3(V_ADD, size, QY, QY, Q4));
+    t.constant(T1, if double { (1 << 53) - 1 } else { (1 << 24) - 1 });
+    t.put(v_dup(size, Q4, T1));
+    t.put(v3(V_CMHI, size, d, Q4, QY));
+    t.put(v_shift_left(size, QY, x, 1));
+    t.constant(T1, if double { 0xFFE0000000000000 } else { 0xFF000000 });
+    t.put(v_dup(size, Q4, T1));
+    t.put(v3(V_CMHI, size, QY, QY, Q4));
+    t.put(v_logic(VORR, d, d, QY));
 }
 
 /// The flags of ptest: ZF if no bit of Q2 is set, CF if none of Q3 is, the others clear.
@@ -5569,6 +6276,7 @@ pub fn packed_float(t: &mut T, insn: &Insn) -> bool {
         // Only the low half counts: a denormal in the high one is no matter.
         let b = low_vector_source(t, insn, 3);
         if b != QS { t.put(fp_move(QS, b)); }
+        if t.traps { trapped(t, ODD_WIDEN, QS, QS, d, rip); left_to_do(t, d); return true; }
         let from = t.stubs;
         vector_range(t, QS, false, 1, top, true, rip);
         t.put(v_narrow(V_FCVTL, false, 1, d, QS));
@@ -5579,6 +6287,15 @@ pub fn packed_float(t: &mut T, insn: &Insn) -> bool {
     let from = t.stubs;
     match insn.op {
         ops::INT_TO_FLOATS => t.put(v2(V_SCVTF, 0, d, b)),
+        ops::FLOAT_TO_FLOAT if t.traps => { trapped(t, ODD_NARROW | DOUBLE, b, b, d, rip); left_to_do(t, d); }
+        ops::FLOATS_TO_INTS if t.traps && !double => { trapped(t, ODD_WHOLE | (((sub != 0) as u64) << MORE), b, b, d, rip); left_to_do(t, d); }
+        ops::FROUND if t.traps => { trapped(t, ODD_ROUND | kind | (how << MORE), b, b, d, rip); left_to_do(t, d); }
+        ops::FPAIRWISE if t.traps => {
+            t.put(v_permute(V_UZP1, size, QR, a, b));
+            t.put(v_permute(V_UZP2, size, Q2, a, b));
+            trapped(t, if sub != 0 { 2 } else { 0 } | kind, QR, Q2, d, rip);
+            left_to_do(t, d);
+        }
         ops::FLOAT_TO_FLOAT => {
             vector_range(t, b, true, 1023 - 126, top, true, rip);
             t.put(v_narrow(V_FCVTN, false, 1, d, b));

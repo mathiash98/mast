@@ -169,43 +169,69 @@ pub fn point(cpu: Cpu, insn: &mut Insn) {
     insn.address = if insn.op == crate::ops::LEA { sum & insn.room() } else { insn.place(sum) };
 }
 
-/// The memory at MEMO: 256 bytes for each place, the instruction's address and the instruction. Its last 6 bits say which, so that
-/// those of 64 bytes in a row have places of their own.
-const MEMO_PLACES: u64 = 64;
-pub const MEMO_SIZE: u64 = MEMO_PLACES << 8;
+/// The memory at MEMO: 256 bytes for each place, the instruction's address and the instruction. Its last 8 bits say which, so that
+/// those of 256 bytes in a row have places of their own.
+const MEMO_PLACES: u64 = 256;
+/// After the places, the number of the block that is made, which an instruction has in the upper 16 bits of its address.
+const MEMO_BLOCK: u64 = MEMO_PLACES << 8;
+pub const MEMO_SIZE: u64 = MEMO_BLOCK + 256;
 /// Before a block is made with the memory at `memo`: no place has an instruction. No code is at the address 0.
 pub fn forget_all(cpu: Cpu, memo: u64) {
-    let mut place = memo;
-    while memo != 0 && place < memo.wrapping_add(MEMO_SIZE) { unsafe { store(place as usize as *mut u64, 0) } place = place.wrapping_add(256); }
+    if memo != 0 {
+        let at = memo.wrapping_add(MEMO_BLOCK) as usize as *mut u64;
+        let block = unsafe { load(at as *const u64) }.wrapping_add(1 << 48);
+        // Once in 65,536 blocks the numbers begin again.
+        if block == 0 {
+            let mut place = memo;
+            while place < memo.wrapping_add(MEMO_BLOCK) { unsafe { store(place as usize as *mut u64, 0) } place = place.wrapping_add(256); }
+        }
+        unsafe { store(at, if block == 0 { 1 << 48 } else { block }) }
+    }
     cpu.set(crate::state::MEMO, if core::mem::size_of::<Insn>() <= 248 { memo } else { 0 });
 }
 /// The instruction at `rip`. Its `address` is worked out with the registers as they are.
 pub fn decode_at(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
-    // A block asks for each of its instructions two or three times: as it is made, for the flags, and for what it can keep in registers.
+    if cpu.get(crate::state::MEMO) == 0 {
+        if crate::jit::breaks_at(rip) { return Err(crate::state::HARDWARE); }
+        return decode_any(cpu, rip);
+    }
+    let at = looked_at(cpu, rip)?;
+    Ok(unsafe { load(at as usize as *const Insn) })
+}
+/// Where the memory at MEMO has it, for whoever only looks: until another is looked at, which may take its place. A block asks for each of its
+/// instructions two or three times, as it is made, for the flags, and for what it can keep in registers, and one is as long as 30 numbers.
+pub fn looked_at(cpu: Cpu, rip: u64) -> Result<u64, Stop> {
     let memo = cpu.get(crate::state::MEMO);
+    if memo == 0 { return Err(crate::state::HARDWARE); }
     let place = memo.wrapping_add((rip & (MEMO_PLACES - 1)) << 8);
-    let insn = if memo != 0 && unsafe { load(place as usize as *const u64) } == rip {
-        unsafe { load(place.wrapping_add(8) as usize as *const Insn) }
-    } else {
+    let key = rip ^ unsafe { load(memo.wrapping_add(MEMO_BLOCK) as usize as *const u64) };
+    let at = place.wrapping_add(8);
+    let insn = unsafe { &mut *(at as usize as *mut Insn) };
+    if unsafe { load(place as usize as *const u64) } != key {
         // One that a thread has a breakpoint on is the interpreter's, and no translated block goes over it.
         if crate::jit::breaks_at(rip) { return Err(crate::state::HARDWARE); }
-        let insn = decode_any(cpu, rip)?;
-        if memo != 0 {
-            unsafe { store(place as usize as *mut u64, rip); store(place.wrapping_add(8) as usize as *mut Insn, insn) }
-        }
-        insn
-    };
+        unsafe { store(place as usize as *mut u64, 0) }
+        decode_to(cpu, rip, insn)?;
+        unsafe { store(place as usize as *mut u64, key) }
+    }
+    let next = insn.next;
     // For `jit::looked`.
     let near = cpu.get(crate::state::NEAR_TO);
     if rip >= cpu.get(crate::state::NEAR_FROM) && rip <= near {
-        if insn.next > near { cpu.set(crate::state::NEAR_TO, insn.next); }
+        if next > near { cpu.set(crate::state::NEAR_TO, next); }
     } else {
         if rip < cpu.get(crate::state::LOOKED_FROM) { cpu.set(crate::state::LOOKED_FROM, rip); }
-        if insn.next > cpu.get(crate::state::LOOKED_TO) { cpu.set(crate::state::LOOKED_TO, insn.next); }
+        if next > cpu.get(crate::state::LOOKED_TO) { cpu.set(crate::state::LOOKED_TO, next); }
     }
-    Ok(insn)
+    Ok(at)
 }
 pub fn decode_any(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
+    let mut insn = BLANK;
+    decode_to(cpu, rip, &mut insn)?;
+    Ok(insn)
+}
+/// Puts the instruction at `rip` into `insn`, which has nothing of use if there is none.
+pub fn decode_to(cpu: Cpu, rip: u64, insn: &mut Insn) -> Result<(), Stop> {
     let bytes = Bytes::fetch(cpu, rip)?;
     let mut i = 0u64;
     let mut rex = 0u64;
@@ -303,7 +329,7 @@ pub fn decode_any(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
     if v != 0 && (form >> 44) & 3 == 0 { return Err(ILLEGAL); }
     // The general instructions with a VEX prefix have no `ah` to `bh`, as those with a REX prefix.
     let plain = rex != 0 || vex;
-    let mut insn = Insn {
+    *insn = Insn {
         op: op, sub: (form >> 8) & 0xFF, x: (form >> 16) & 0xFF, size: (form >> 24) & 0xF,
         a: (form >> 28) & 0xF, b: (form >> 32) & 0xF, imm: 0, reg: 0, rm: 0,
         own: (opcode & 7) | ((rex & 1) << 3), direct: false, address: 0, stacked: false, next: 0, rex: plain, lock: lock,
@@ -413,5 +439,5 @@ pub fn decode_any(cpu: Cpu, rip: u64) -> Result<Insn, Stop> {
         insn.displacement = insn.displacement.wrapping_add(insn.next);
     }
     insn.address = if insn.op == crate::ops::LEA { insn.address & insn.room() } else { insn.place(insn.address) };
-    Ok(insn)
+    Ok(())
 }
