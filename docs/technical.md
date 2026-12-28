@@ -115,7 +115,7 @@ src/mast-rattle/arm64-model/litmus.sh               # and how its threads see ea
 | `cpu/` | The interpreter of x86-64 code and the translator to arm64, in Rattle, the decode tables from Rattle's x86 model, the tests, and the simulation theorem in Lean (`cpu/proof`) |
 | `host/` | Assembly: mast-host's entry, the guest's threads, the thunks' frame; the C and Objective-C that faces the Mac; and how the framework is put together |
 | `bridges/` | Native libraries that implement DLLs on the Mac's own frameworks: audio, input, network, drawing, media, services |
-| `ios/` | What the core needs for iPhone and iPad: memory, translated code, the start and end of programs, several of them in the one process iOS gives, bridges, windows, input, sound, the internet and videos, and how Mullion is built for iOS, see `ios/build.sh`. The Mac's build uses none of it |
+| `ios/` | What the core needs for iPhone and iPad: memory, translated code, the start and end of programs, several of them in the one process iOS gives, bridges, windows, input, sound, the internet and videos, and how Mullion is built for iOS, and an app: see [Mast on iPhone and iPad](ios.md). The Mac's build uses none of it |
 | `third_party/` | The libraries, fonts and Mono that come along: their pinned sources, builds and licences, see [third_party_licensing.md](../third_party_licensing.md) |
 | `include/` | `mast.h`, the framework's C API, and `mbi.h`, the interface of bridges |
 | `signatures/` | The signature table: one row for each export of each DLL. See its [README](../signatures/README.md) |

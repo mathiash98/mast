@@ -8,7 +8,7 @@
 # programs that others start, see ios/shared.h: an app has as many of these as it wants programs beside the first one. A bridge's
 # library is there too, once for each program that uses it at a time, see ios/bridges.c, and its bridge.conf is among the resources.
 # The parts are core, readers, host, resources, copies and test, and without any it is all of them. And there are mullion, and
-# Mast's own bridges: input for controllers, audio, net and media, see below.
+# Mast's own bridges, which are input for controllers, audio, net and media, and app, an app of all of it: see docs/ios.md.
 #
 # LLVM is the folder of clang, lld and LLVM's tools, 18 or newer. DARWIN is one with the headers any-darwin-any and with
 # libSystem.tbd, as Zig ships them in lib/libc/include and lib/libc/darwin. CORE names a library to take for runtime/ in
@@ -149,12 +149,15 @@ apples() { # apples LOG
     [ "$how" = weak ] && with+=(-weak_library)
     with+=("$out/stubs/$part.tbd")
   done << 'END'
-libobjc.A strong ^_objc_|^___?objc_|^_class_|^_object_|^_sel_|^_OBJC_(META)?CLASS_\$_NSObject$|^_OBJC_EHTYPE
+libobjc.A strong ^_objc_|^___?objc_|^_class_|^_method_|^_object_|^_sel_|^_OBJC_(META)?CLASS_\$_NSObject$|^_OBJC_EHTYPE
 libsqlite3 strong ^_sqlite3_
+libcompression strong ^_compression_
 libz.1 strong ^_(inflate|deflate|compress|uncompress|crc32|adler32|zlib)
 Foundation strong ^_NSLog$
 CFNetwork strong ^_k?CF(Network|Proxy)
 CoreFoundation strong ^_k?CF|^___CFC
+CoreText strong ^_k?CT
+ImageIO strong ^_CGImageSource
 CoreGraphics strong ^_k?CG
 QuartzCore strong ^_CACurrentMediaTime$
 MetalFX weak ^_(OBJC_CLASS_._)?MTLFX
@@ -162,6 +165,7 @@ Metal weak ^_(OBJC_CLASS_._)?MTL
 AudioToolbox strong ^_(Audio|ExtAudio|MusicDevice)
 AVFAudio strong ^_AVAudio
 CoreMIDI strong ^_k?MIDI
+UIKit strong ^_(OBJC_(META)?CLASS_._)?UI
 GameController strong ^_(OBJC_CLASS_._)?GC
 CoreHaptics strong ^_(OBJC_CLASS_._)?CH
 Network strong ^__?nw_
@@ -240,6 +244,27 @@ media() {
 }
 # ios/test/run.c says what this is: the program for iOS, on Linux, first interpreted and then translated. Ten programs run in one
 # process, one after another, and four of them end with much going on.
+# The app of ios/app as build/ios/Mast.ipa, not signed: whoever installs it signs it. It has what the parts before it made.
+app() {
+  local folder=$out/Payload/Mast.app any with part f=System/Library/Frameworks
+  rm -rf "$out/Payload" "$out/Mast.ipa" && mkdir -p "$folder" "$out/app"
+  "$LLVM/clang" -target arm64-apple-ios17.4 -mcpu=apple-a12 -O2 -fblocks -fobjc-arc -fobjc-runtime=ios-17.0 -isysroot "$out/sdk" -Wall -Werror -Wno-nullability-completeness \
+    -Wno-objc-root-class -Wno-objc-property-no-attribute -Wno-objc-property-implementation -DMAST_MAC -I ios/app/include -I ios/include -I ios/input/include -I ios/mullion/include -I "$out/mullion/headers" -I . \
+    -c ios/app/main.m -o "$out/app/main.o"
+  local lld=("$LLVM/ld64.lld" -arch arm64 -platform_version ios 17.4 26.0 -dead_strip -no_fixup_chains "$out/app/main.o" "$out"/{libmast,runtime,libreaders}.a)
+  "${lld[@]}" -undefined dynamic_lookup -o "$out/app/first"
+  apples "$out/app"
+  "${lld[@]}" -adhoc_codesign -rpath @executable_path/Frameworks -o "$folder/Mast" "${any[@]}" "${with[@]}"
+  cp ios/app/{Info.plist,debugger.js} "$folder/"
+  cp -R "$out/Frameworks" "$folder/"
+  rm -f "$folder"/Frameworks/libengine*.dylib
+  cp -R "$out/resources" "$folder/mast"    # not "resources": tools that sign take that name for a Mac bundle's
+  rm -rf "$folder/mast/bridges/engine"
+  mkdir -p "$folder/licences"
+  cp LICENSE third_party_licensing.md "$folder/licences/"
+  [ ! -d "$out/licences" ] || cp -R "$out/licences/." "$folder/licences/"
+  (cd "$out" && zip -qry Mast.ipa Payload)
+}
 test() {
   local how part run=() container temporary
   c -c ios/test/main.c -o "$out/test-main.o"

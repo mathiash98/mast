@@ -295,4 +295,4 @@ So about 400 lines and two weeks, with the risk in the last two rows.
 
 ---
 
-← [Building and testing by command](agents.md) · [Docs](../README.md#docs) · Next: [Making a release](releasing.md) →
+← [Building and testing by command](agents.md) · [Docs](../README.md#docs) · Next: [Mast on iPhone and iPad](ios.md) →

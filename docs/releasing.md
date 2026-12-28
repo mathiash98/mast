@@ -67,4 +67,4 @@ signed it, and stops at anything else that the build didn't sign. The build for 
 
 ---
 
-← [The build for Rosetta 2](rosetta.md) · [Docs](../README.md#docs) · Next: [Blood](blood.md) →
+← [Mast on iPhone and iPad](ios.md) · [Docs](../README.md#docs) · Next: [Blood](blood.md) →

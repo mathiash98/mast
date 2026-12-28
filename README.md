@@ -88,6 +88,7 @@ ___
 - **[Building Mast](docs/technical.md)**: what you need, the commands, and what is where
 - **[Building and testing by command](docs/agents.md)**: `tools/dev`, the quick way
 - **[The build for Rosetta 2](docs/rosetta.md)**: for macOS 15 and later, which anyone can build
+- **[Mast on iPhone and iPad](docs/ios.md)**: an app for whoever works on it, and how to build it
 - **[Making a release](docs/releasing.md)**
 - **[Blood](docs/blood.md)**: the parts that are written in it
 - **[Signature table](signatures/README.md)**: how each Windows function is described
