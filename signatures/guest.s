@@ -712,22 +712,21 @@ QUICK RtlEnterCriticalSection
     xor eax, eax
     ret
 1:  mov r9d, 200
-2:  mov eax, -1
-    mov r8d, -2
+    // One that is free is taken also while others wait for it, as sync.rt does: bit 0 says it. It is read first, as to write takes it from
+    // the thread that has it and will write next. Most are held for less time than it takes to sleep.
+2:  mov eax, [rcx + 8]
+    test al, 1
+    jz 3f
+    lea r8d, [rax - 1]
     lock cmpxchg [rcx + 8], r8d
     jne 3f
     mov [rcx + 16], rdx
     mov dword ptr [rcx + 12], 1
     xor eax, eax
     ret
-    // Most are held for less time than it takes to sleep.
 3:  pause
     sub r9d, 1
-    jz 9f
-    cmp dword ptr [rcx + 8], -1
-    je 2b
-    jmp 3b
-9:
+    jnz 2b
 QUICK RtlTryEnterCriticalSection
     mov edx, gs:[0x48]
     cmp [rcx + 16], rdx
@@ -735,10 +734,12 @@ QUICK RtlTryEnterCriticalSection
     add dword ptr [rcx + 12], 1
     mov eax, 1
     ret
-1:  mov eax, -1
-    mov r8d, -2
+1:  mov eax, [rcx + 8]
+2:  test al, 1
+    jz 9f
+    lea r8d, [rax - 1]
     lock cmpxchg [rcx + 8], r8d
-    jne 9f
+    jne 2b
     mov [rcx + 16], rdx
     mov dword ptr [rcx + 12], 1
     mov eax, 1

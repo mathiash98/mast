@@ -882,8 +882,10 @@ QUICK RtlEnterCriticalSection
 1:  push ebx
     push esi
     mov esi, 200
-2:  mov eax, -1
-    mov ebx, -2
+2:  mov eax, [ecx + 4]
+    test al, 1
+    jz 3f
+    lea ebx, [eax - 1]
     lock cmpxchg [ecx + 4], ebx
     jne 3f
     pop esi
@@ -894,11 +896,8 @@ QUICK RtlEnterCriticalSection
     ret 4
 3:  pause
     sub esi, 1
-    jz 4f
-    cmp dword ptr [ecx + 4], -1
-    je 2b
-    jmp 3b
-4:  pop esi
+    jnz 2b
+    pop esi
     pop ebx
 QUICK RtlTryEnterCriticalSection
     mov ecx, [esp + 4]
@@ -909,15 +908,18 @@ QUICK RtlTryEnterCriticalSection
     mov eax, 1
     ret 4
 1:  push ebx
-    mov eax, -1
-    mov ebx, -2
+    mov eax, [ecx + 4]
+2:  test al, 1
+    jz 8f
+    lea ebx, [eax - 1]
     lock cmpxchg [ecx + 4], ebx
+    jne 2b
     pop ebx
-    jne 9f
     mov [ecx + 12], edx
     mov dword ptr [ecx + 8], 1
     mov eax, 1
     ret 4
+8:  pop ebx
 9:
 QUICK RtlLeaveCriticalSection
     mov ecx, [esp + 4]
