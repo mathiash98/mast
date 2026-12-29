@@ -301,7 +301,7 @@ memory of their own, and only putting a block into the cache takes the lock.
   whether much new code was made. If not, the oldest generation goes, and its memory is the Mac's again, as is that of the decoded instructions. What is wanted
   after all comes back from the translations on disk; if much does, the looks come half as often. A process that draws in a window of its own with the graphics
   processor, as a game does, keeps all.
-- **The table of addresses grows.** It has 65,536 places of 16 bytes at first, and twice as many each time that half are taken, up to 4 million; and half as many once
+- **The table of addresses grows.** It has 65,536 places of 16 bytes at first, and twice as many each time that a quarter are taken, up to 4 million; and half as many once
   old code went. Threads have its size in their record, which translated code looks at.
 - **`MAST_ALWAYS_CALM`** drops all code at each wait, for tests.
 

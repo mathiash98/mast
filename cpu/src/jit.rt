@@ -587,9 +587,10 @@ fn insert(r: u64, rip: u64, code: u64, mine: u64) {
             host::fence();
             host::exchange_wide(e, key, get(e.wrapping_add(8)), rip, code | past);
             put_first(r, bucket(r, page_of(r, rip, code)), rip, mine);
-            // A table three quarters full is slow to search: the oldest generation goes. One that can grow does when it is half full.
+            // A table three quarters full is slow to search: the oldest generation goes. One that can grow does when a quarter
+            // is taken: beyond that ever more jumps find their address in none of the PROBES places that translated code looks at.
             let taken = get(r.wrapping_add(LOG_COUNT)).wrapping_add(get(r.wrapping_add(TOMBS)));
-            if can_grow(r) { if taken > last_place(r) >> 1 { want_room(r); } }
+            if can_grow(r) { if taken > last_place(r) >> 2 { want_room(r); } }
             else if taken > (ENTRIES >> 2).wrapping_mul(3) { set(r.wrapping_add(WANT), 1); }
             return;
         }
@@ -1466,7 +1467,7 @@ pub fn collect(_state: u64) -> u64 {
         let which = if host::renew(low.wrapping_add(STAYS_HERE), size.wrapping_sub(STAYS_HERE), 1) != 0 { EMPTY } else { LOST };
         set(r.wrapping_add(which), get(r.wrapping_add(which)) | (1 << (old as u32)));
         let places = last_place(r).wrapping_add(1);
-        if get(r.wrapping_add(LOG_COUNT)) < places >> 3 && places > 1 << translate::LEAST_LOOKUP_BITS { resize(r, places >> 1); }
+        if get(r.wrapping_add(LOG_COUNT)) < places >> 4 && places > 1 << translate::LEAST_LOOKUP_BITS { resize(r, places >> 1); }
     } else { begin(r, old); }
     host::writable(0);
     // The decoded instructions go too, so that a program that makes code doesn't fill their room for good.

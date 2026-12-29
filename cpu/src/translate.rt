@@ -124,12 +124,12 @@ pub const LOOKUP: u64 = 0x2E0;
 /// A table of what `tbl` wants for each of the 256 ways to take two words of one register and two of another, 16 bytes each.
 pub const WORDS: u64 = 0x2E8;
 /// How many places it has, less one, times their size: it begins with 1 << LEAST_LOOKUP_BITS places, and `jit::grow` gives it twice
-/// as many when they are half taken, up to 1 << LOOKUP_BITS. A table that is small is all in use, where a large one had an
+/// as many when a quarter of them is taken, up to 1 << LOOKUP_BITS. A table that is small is all in use, where a large one had an
 /// address or two in each of its pages: Steam has seven processes that each took 64 MB for what goes into a few.
 pub const LOOKUP_MASK: u64 = 0x2F0;
 pub const LOOKUP_BITS: u64 = 22;
 pub const LEAST_LOOKUP_BITS: u64 = 16;
-const LOOKUP_MIX: u64 = 18;
+const LOOKUP_MIX: u64 = LEAST_LOOKUP_BITS;
 /// How far into the table, in bytes, the first place for an address is. Functions begin at multiples of 16, and those that a
 /// program has beside each other are beside each other here, 8 to a line of the cache: a program with thousands of them
 /// has what it calls in few lines and pages. The number of the page moves them within a page's worth, so that DLLs whose addresses are the
