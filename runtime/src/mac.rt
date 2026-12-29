@@ -26,6 +26,8 @@ impl GuestMem for Mac {
         }
         // Mast writes the guest's code itself: what was translated of it goes.
         if need & WRITE != 0 && vm::has_code(self.t(PAGES), at, size) { self.forget_code(at, size); }
+        // The page of the clocks may be shut where the program has it.
+        if vm::page(self.t(PAGES), at) & vm::CLOCKS != 0 { return Ok(at.wrapping_add(self.p(SHARED_MOVED))); }
         Ok(at)
     }
 }
@@ -73,6 +75,15 @@ impl Vm for Mac {
         let allowed = if value & vm::COMMITTED_PAGE == 0 || value & vm::GUARD != 0 || value & (READ | vm::EXECUTE) == 0 { 0 } else if value & WRITE != 0 { READ_WRITE } else { 1 };
         host::mprotect(at, size, allowed);
     }
+    fn refuse(&self) {
+        if self.narrow() { return; }
+        // The first page makes the translator's table.
+        host::x86_plain(self.thread, vm::SHARED, 4096);
+        let moved = host::mast_refuse(vm::SHARED, self.t(PAGES));
+        if moved != 0 { self.set_p(SHARED_MOVED, moved); }
+    }
+    // Where the Mac's own rights are what counts `guard` gives them.
+    fn shuts(&self, at: u64, size: u64, on: bool) { if !self.arm() && !self.mixed() { host::mast_shut(at, size, on as u64); } }
     fn make_code(&self, at: u64, size: u64) -> bool { host::mast_arm_code(at, size) != 0 }
     fn ec_start(&self, maps: u64) -> u64 { host::mast_ec_start(maps) }
     fn ec_helper(&self, which: u64) -> u64 { host::mast_ec_helper(which) }

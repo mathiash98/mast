@@ -5,7 +5,7 @@
 //! Where the model leaves a flag open, this keeps it or clears it. What only 32-bit code has is in `narrow`.
 
 use crate::decode::{ABSOLUTE, ACC, CL, IMM, Insn, ONE, OPCODE, REG, RM};
-use crate::memory::{READ, WRITE, canonical, check, exchange, peek, poke, read, write};
+use crate::memory::{READ, WRITE, canonical, check, exchange, peek, poke, read, readable, write};
 use crate::ops;
 use crate::state::*;
 
@@ -529,7 +529,7 @@ fn string(cpu: Cpu, insn: &Insn, paged: bool) -> Result<bool, Stop> {
             return Ok(false);
         }
         let mut source = insn.place(cpu.reg(RSI));
-        let target = cpu.reg(RDI) & room;
+        let mut target = cpu.reg(RDI) & room;
         // One check serves all elements up to the end of a page.
         let mut many = count;
         if reads {
@@ -541,11 +541,8 @@ fn string(cpu: Cpu, insn: &Insn, paged: bool) -> Result<bool, Stop> {
             if here < many { many = here; }
         }
         if many == 0 || trap { many = 1; }
-        if reads {
-            let found = check(cpu, source, 1u64 << (size as u32), READ)?;
-            if found & crate::memory::CLOCKS != 0 { source = source.wrapping_add(crate::host::clock_page(cpu.at, source & !0xFFF)); }
-        }
-        if what != 2 { check(cpu, target, 1u64 << (size as u32), if what < 2 { WRITE } else { READ })?; }
+        if reads { source = readable(cpu, source, 1u64 << (size as u32))?; }
+        if what < 2 { check(cpu, target, 1u64 << (size as u32), WRITE)?; } else if what > 2 { target = readable(cpu, target, 1u64 << (size as u32))?; }
         let mut i = 0u64;
         let mut offset = 0u64;
         let mut over = insn.x == 0;

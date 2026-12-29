@@ -93,6 +93,16 @@ pub const EXIT_AGAIN: u64 = 12;
 pub const LAST_EXIT: u64 = EXIT_AGAIN;
 /// No exit, but the stub of an instruction whose numbers aren't what its template takes, see `odd_way`.
 const ODD: u64 = 64;
+/// Nor this: where a load goes on that the host's pages refuse, see `T::load`.
+const REFUSED: u64 = 65;
+/// What is before that way, with how far back the load is and REFUSED_WAY; and what follows the table of those that need no way of their
+/// own, with REFUSED_COUNT and how many they are, see `refused_table`. No address, which code has after it too, has such an upper half.
+const REFUSED_MARK: u64 = 0x5AFE;
+const REFUSED_WAY: u64 = 0x40000000;
+const REFUSED_COUNT: u64 = 0xFFFF0000;
+/// A word of that table: how many words before it the load is, in 14 bits, and how far its instruction is from the block's, in 15. No branch
+/// has these top bits, as `jit::exit_of` looks for those, nor has RETURN_KEPT.
+const REFUSED_WORD: u64 = 0xC0000000;
 pub const PAST_SAFEPOINT: u64 = 8;
 /// Where a table of exits has that of `kind`. The first four are together, and the others after what `jit` has there.
 pub fn exit_slot(kind: u64) -> u64 { match kind { EXIT_STOP => 80, EXIT_CALL => 96, EXIT_RETURN => 104, EXIT_ONWARD => 112, EXIT_CALL_ONWARD => 120, EXIT_TAKEN => 136, EXIT_TAKEN_ONWARD => 144, EXIT_FIRST => 152, EXIT_AGAIN => 160, _ => kind << 3 } }
@@ -287,6 +297,8 @@ pub struct T {
     values: [u64; MOST_STUBS as usize],
     /// Whether the host's arithmetic can be x86's, see `host::alternate`.
     pub alternate: bool,
+    /// Whether the host's pages refuse a load that the table of pages does, see `host::refuses`.
+    refuses: bool,
     /// Whether a look past the end of the table of plain pages gives 0, see `host::table`.
     ends: bool,
     /// The upper halves of ymm registers that v16 to v23 have, those known to be 0, the last of the eight that was given
@@ -489,7 +501,7 @@ impl T {
             fixed: false, image: 0, places: 0, relocations: [0u64; 64], relocation_count: 0, mxcsr_plain: false, low: false, above: 0, bits: 47, stack: float_stack::nothing(), wide: false, mmx: 0, flags_dead: false, parity: true, carry: true, fused: false, condition: 0, borrowed: false, returns: false, inner: 0, inner_end: 0, inner_bytes: [0u64; 4], unlocked: false, image_end: 0, memo: 0, held: [0u64; 32], lazy: false, cpu: 0, next: 0, left: 0, hold: 0, single: 0, turned: false, early: false, owes: [0u64; MOST_STUBS as usize], values: [0u64; MOST_STUBS as usize], late: false, owed: 0, owed_a: 0, owed_b: 0, owed_value: 0, owed_wide: false,
             read_from: [0u64; 21], read_to: [0u64; 21], write_from: [0u64; 21], write_to: [0u64; 21], lasts_of: [0u64; 21], at_place: NOWHERE, at_offset: 0, forked: false, steady: false, kept: [0u64; 4], kept_at: [0u64; 4], kept_next: 0, split: false, at_held: 0, at_key: 0,
             pairs: [0u64; 4], pair: 0, wants: [0u64; 160], backs: [0u64; 160], reached: [UNREACHED; 48], surveyed: 0, number: 0,
-            alternate: crate::host::alternate() != 0, ends: crate::host::ends() != 0, uppers: [wide::NONE; 8], cleared: 0, dirty: 0, turn: 0, busy: 0 }
+            alternate: crate::host::alternate() != 0, refuses: false, ends: crate::host::ends() != 0, uppers: [wide::NONE; 8], cleared: 0, dirty: 0, turn: 0, busy: 0 }
     }
     /// The places of guest addresses in four words, for `jit::ahead`.
     pub fn relocation_count(&self) -> u64 { self.relocation_count }
@@ -664,14 +676,14 @@ impl T {
     }
 
     /// A load or store at AT, which nothing uses after it. If AT was only just made of a register, that has the address itself.
-    pub fn access(&mut self, word: u64) {
+    /// False if nothing was put, see `reuse`.
+    pub fn access(&mut self, word: u64) -> bool {
         if self.at_held != 0 {
             let one = folded(self.single, word);
             if one != 0 {
                 self.at_held = 0;
                 self.at_place = NOWHERE;
-                self.reuse(one);
-                return;
+                return self.reuse(one);
             }
             self.bring_at();
         }
@@ -681,9 +693,9 @@ impl T {
             if one != 0 {
                 self.c.at = before;
                 self.at_key = 0;
-                self.reuse(one);
+                let put = self.reuse(one);
                 self.at_place = NOWHERE;
-                return;
+                return put;
             }
         }
         // With a check between, AT stays for that, but what was added is still there. So the load doesn't wait for the sum.
@@ -694,28 +706,48 @@ impl T {
             self.at_key = 0;
             self.at_place = NOWHERE;
         }
-        self.reuse(if one != 0 { one } else { word });
+        self.reuse(if one != 0 { one } else { word })
+    }
+
+    /// `word` loads `1 << size` bytes at AT, all that this instruction reads there, and nothing uses AT after it. Where the host's pages
+    /// refuse what the table of pages does, nothing asks the table before: the handler of the fault finds this place in what is after the
+    /// block, see `refused_table`, and the interpreter does the instruction, whose registers are all as they were. x87
+    /// has nothing to bring up to date there: 64-bit code settles it before any other instruction, and x87's own loads ask.
+    pub fn load(&mut self, insn: &Insn, size: u64, word: u64) {
+        self.asked(insn, size);
+        if self.access(word) { self.refused(insn.at); }
+    }
+    /// The two halves of that, where something is between or the load is of another form: `asked`, and right after the load `refused`.
+    pub fn asked(&mut self, insn: &Insn, size: u64) { if !self.refuses { self.check(insn, size, READ); } }
+    pub fn refused(&mut self, rip: u64) {
+        if !self.refuses || self.c.at > self.c.end { return; }
+        if self.stubs >= MOST_STUBS { self.fail = true; return; }
+        let n = self.stubs as usize;
+        self.sites[n] = self.c.here().wrapping_sub(4);
+        self.rips[n] = rip;
+        self.kinds[n] = REFUSED;
+        self.stubs = self.stubs.wrapping_add(1);
     }
 
     /// A load or store at AT that isn't the only one there: AT stays. By the register that AT was made of, with its constant, if it
     /// was: the processor gives what was just stored to a load by the same register at once, and by another after five cycles.
-    pub fn through(&mut self, word: u64) {
+    pub fn through(&mut self, word: u64) -> bool {
         let one = if self.single != 0 && self.single & 0xFFE0001F != 0x8B000009 { folded(self.single, word) } else { 0 };
         let held = self.at_held;
         if one != 0 && held != 0 && ((word >> 26) & 1 != 0 || word & 31 != self.held_base()) {
             self.at_held = 0;
-            self.reuse(one);
+            let put = self.reuse(one);
             self.at_held = held;
-            return;
+            return put;
         }
-        self.reuse(if one != 0 { one } else { word });
+        self.reuse(if one != 0 { one } else { word })
     }
 
     /// Puts a load or store, but takes what the block itself stored there last, if a register still has it. x86 gives a thread its own
     /// store before others see it, as if the load came right after the store. So that is right only as long as no other load of
     /// the program is between, which might see what another thread did later: then this one would have to see that too. A
-    /// store between may be anywhere else, as loads go before it anyway. See `kept_through` for what ends it.
-    fn reuse(&mut self, word: u64) {
+    /// store between may be anywhere else, as loads go before it anyway. See `kept_through` for what ends it. False if a register had it.
+    fn reuse(&mut self, word: u64) -> bool {
         let (base, at, bytes, kind) = plain_access(word);
         if kind == 2 && !self.split && place(base) != NOWHERE {
             let mut i = 0u64;
@@ -725,12 +757,13 @@ impl T {
                     let (d, v) = (word & 31, k & 0xFF);
                     if bytes < 4 { self.put(extract(false, false, d, v, 0, bytes << 3)); }
                     else if bytes == 4 || d != v { self.put(mov(bytes == 8, d, v)); }
-                    return;
+                    return false;
                 }
                 i = i.wrapping_add(1);
             }
         }
         self.put(word);
+        true
     }
     /// The register `h` has something else.
     fn not_kept(&mut self, h: u64) {
@@ -1078,6 +1111,14 @@ impl T {
         let mut home = 0u64;
         while i < self.stubs {
             let site = self.sites[i as usize];
+            if self.kinds[i as usize] == REFUSED {
+                if self.in_table(i) { i = i.wrapping_add(1); continue; }
+                self.c.put(REFUSED_MARK);
+                self.c.put(REFUSED_WAY | self.c.here().wrapping_add(4).wrapping_sub(site));
+                self.leave(self.rips[i as usize], EXIT_INTERPRET);
+                i = i.wrapping_add(1);
+                continue;
+            }
             let j = i.wrapping_sub(1);
             // One for a conditional jump has before it how far back that is, see `jit::straighten`.
             let taken = self.kinds[i as usize] == EXIT_TAKEN || self.kinds[i as usize] == EXIT_TAKEN_ONWARD;
@@ -1154,6 +1195,28 @@ impl T {
             }
             i = i.wrapping_add(1);
         }
+        if self.refuses { self.refused_table(); }
+    }
+    /// Whether a word of the table is enough for a refused load. That of a function that the block has within it can be too far away.
+    fn in_table(&self, i: u64) -> bool {
+        let n = i as usize;
+        self.kinds[n] == REFUSED && self.rips[n].wrapping_sub(self.rips[0]).wrapping_add(0x4000) < 0x8000
+    }
+    /// The last of a block: a word for each such load, how many, and the way that they share, which leaves for the interpreter with the
+    /// block's address. `x86_fault` adds how far the load's is from that. It looks no further, as past it is what an older block left.
+    fn refused_table(&mut self) {
+        let (mut i, mut count) = (0u64, 0u64);
+        while i < self.stubs {
+            if self.in_table(i) {
+                let back = self.c.here().wrapping_sub(self.sites[i as usize]) >> 2;
+                self.c.put(REFUSED_WORD | ((self.rips[i as usize].wrapping_sub(self.rips[0]) & 0x7FFF) << 14) | back);
+                count = count.wrapping_add(1);
+            }
+            i = i.wrapping_add(1);
+        }
+        self.c.put(REFUSED_MARK);
+        self.c.put(REFUSED_COUNT | count);
+        if count != 0 { self.leave(self.rips[0], EXIT_INTERPRET); }
     }
 
     /// `value` in register `d`.
@@ -2005,9 +2068,8 @@ pub fn unprefixed(t: &mut T, insn: &Insn) -> bool {
             }
             t.put(mov(true, AT, 27));
             t.at(4, NO_REGISTER, 0, BIAS);
-            t.check(insn, size, READ);
             let to = host(register_of(insn, insn.a));
-            t.access(memory(size, LOAD, if to == 27 { T3 } else { to }, AT, 0));
+            t.load(insn, size, memory(size, LOAD, if to == 27 { T3 } else { to }, AT, 0));
             if to == 27 { t.put(mov(true, 27, T3)); } else { t.put(add_sub_imm(!insn.low, false, false, 27, 27, word_bytes(insn), false)); }
             true
         }
@@ -2717,8 +2779,7 @@ pub fn source(t: &mut T, insn: &Insn, kind: u64, temporary: u64) -> u64 {
     if r < 32 { return host(r); }
     if kind == IMM { t.constant(temporary, insn.imm); return temporary; }
     t.address(insn, true);
-    t.check(insn, insn.size, READ);
-    t.access(memory(insn.size, LOAD, temporary, AT, 0));
+    t.load(insn, insn.size, memory(insn.size, LOAD, temporary, AT, 0));
     temporary
 }
 
@@ -2737,8 +2798,7 @@ fn move_(t: &mut T, insn: &Insn) -> bool {
         if insn.b == IMM { if size == 3 && insn.opcode & 0xF8 == 0xB8 { t.wide_constant(insn, d); } else if size == 3 { t.constant(d, insn.imm); } else { t.constant(d, insn.imm & 0xFFFFFFFF); } return true; }
         if in_memory(insn, insn.b) {
             t.address(insn, true);
-            t.check(insn, size, READ);
-            t.access(memory(size, LOAD, d, AT, 0));
+            t.load(insn, size, memory(size, LOAD, d, AT, 0));
             return true;
         }
         t.put(mov(size == 3, d, host(register_of(insn, insn.b))));
@@ -2759,8 +2819,8 @@ fn alu(t: &mut T, insn: &Insn) -> bool {
     let memory_a = in_memory(insn, insn.a);
     let a = if memory_a {
         t.address(insn, true);
-        t.check(insn, size, if compare { READ } else { READ | WRITE });
-        if compare { t.access(memory(size, LOAD, A, AT, 0)); } else { t.through(memory(size, LOAD, A, AT, 0)); }
+        if compare { t.load(insn, size, memory(size, LOAD, A, AT, 0)); }
+        else { t.check(insn, size, READ | WRITE); t.through(memory(size, LOAD, A, AT, 0)); }
         A
     } else { host(register_of(insn, insn.a)) };
     if insn.b == IMM && size >= 2 && sub != 2 && sub != 3 {
@@ -3048,9 +3108,8 @@ fn extend(t: &mut T, insn: &Insn) -> bool {
     let d = host(insn.reg);
     if in_memory(insn, insn.b) {
         t.address(insn, true);
-        t.check(insn, from, READ);
         let kind = if !signed || (from == 2 && !wide) { LOAD } else if wide { LOAD_SIGNED } else { LOAD_SIGNED_32 };
-        t.access(memory(from, kind, d, AT, 0));
+        t.load(insn, from, memory(from, kind, d, AT, 0));
         return true;
     }
     let r = register_of(insn, insn.b);
@@ -3067,8 +3126,7 @@ fn extend_16(t: &mut T, insn: &Insn) -> bool {
     let d = host(insn.reg);
     if in_memory(insn, insn.b) {
         t.address(insn, true);
-        t.check(insn, from, READ);
-        t.access(memory(from, if signed { LOAD_SIGNED } else { LOAD }, T4, AT, 0));
+        t.load(insn, from, memory(from, if signed { LOAD_SIGNED } else { LOAD }, T4, AT, 0));
     } else {
         let r = register_of(insn, insn.b);
         if plain(r, from, insn.rex) { t.put(extract(true, signed, T4, host(r), 0, bits(from))); }
@@ -3098,8 +3156,7 @@ fn vector_move(t: &mut T, insn: &Insn) -> bool {
     match insn.op {
         ops::VMOV => {
             if memory_b {
-                t.check(insn, 4, READ);
-                t.access(fp_memory(4, true, insn.reg, AT, 0));
+                t.load(insn, 4, fp_memory(4, true, insn.reg, AT, 0));
             } else if insn.x != 0 { vector_copy(t, insn.rm, insn.reg); } else { vector_copy(t, insn.reg, insn.rm); }
         }
         ops::VSTORE => {
@@ -3115,8 +3172,7 @@ fn vector_move(t: &mut T, insn: &Insn) -> bool {
         _ => {
             // fmov and a load of a scalar clear the rest of the register, as movd and movq do.
             if memory_b {
-                t.check(insn, size, READ);
-                t.access(fp_memory(size, true, insn.reg, AT, 0));
+                t.load(insn, size, fp_memory(size, true, insn.reg, AT, 0));
             } else { t.put(fp_from(size == 3, insn.reg, host(insn.rm))); }
         }
     }
@@ -3454,12 +3510,13 @@ pub fn ending(t: &mut T, insn: &Insn) -> bool {
             if extra > 4000 { return false; }
             t.put(mov(true, AT, 27));
             t.at(4, NO_REGISTER, 0, BIAS);
-            t.check(insn, size, READ);
+            t.asked(insn, size);
             shadow(t, insn);
-            t.access(memory(size, LOAD, T3, AT, 0));
+            let put = t.access(memory(size, LOAD, T3, AT, 0));
             // The load takes the address off the stack as well, if it is one and reaches that far.
             let plain = t.c.at <= t.c.end && t.c.last() == memory(size, LOAD, T3, 27, 0) && bytes + extra < 256;
             if plain { patch(t.c.here() - 4, memory_next(size, true, T3, 27, bytes + extra)); }
+            if put { t.refused(insn.at); }
             t.put(memory(3, LOAD, A, T1, SHADOW));
             t.put(memory(3, LOAD, 30, T1, SHADOW + 8));
             t.put(logic(true, EOR, false, A, A, T3, LSL, 0));
@@ -3553,8 +3610,8 @@ fn indirect_target(t: &mut T, insn: &Insn) -> u64 {
     let r = register_of(insn, insn.a);
     if r < 32 { return host(r); }
     t.address(insn, true);
-    t.check(insn, word(insn), READ);
-    t.through(memory(word(insn), LOAD, T3, AT, 0));
+    t.asked(insn, word(insn));
+    if t.through(memory(word(insn), LOAD, T3, AT, 0)) { t.refused(insn.at); }
     T3
 }
 
@@ -3683,8 +3740,7 @@ fn leave_it(t: &mut T, insn: &Insn, back: u64, pure: bool) {
     if !pure {
         t.put(mov(true, AT, 27));
         t.at(4, NO_REGISTER, 0, BIAS);
-        t.check(insn, size, READ);
-        t.access(memory(size, LOAD, T3, AT, 0));
+        t.load(insn, size, memory(size, LOAD, T3, AT, 0));
         near_address(t, back);
         t.put(logic(true, EOR, false, T3, T3, T4, LSL, 0));
         t.slow_zero(T3, true, insn.at);
@@ -3713,6 +3769,7 @@ fn block_of(cpu: Cpu, t: &mut T, rip: u64, most: u64) -> u64 {
     // In a function that the block has within it: where that returns to, else 0, and whether it leaves memory as it is.
     let (mut back, mut pure) = (0u64, false);
     t.low = cpu.narrow();
+    t.refuses = !t.low && crate::host::refuses() != 0;
     if t.low { t.above = crate::host::low_memory() >> 32; }
     t.bits = crate::memory::reach(cpu);
     t.cpu = cpu.at;
@@ -4163,8 +4220,7 @@ fn scalar_move(t: &mut T, insn: &Insn) -> bool {
         ops::SCALAR_LOAD => {
             if insn.direct { return false; }
             t.address(insn, true);
-            t.check(insn, size, READ);
-            t.access(fp_memory(size, true, insn.reg, AT, 0));
+            t.load(insn, size, fp_memory(size, true, insn.reg, AT, 0));
         }
         ops::SCALAR_STORE => {
             if insn.direct { return false; }
@@ -4510,8 +4566,7 @@ pub fn vector_source(t: &mut T, insn: &Insn) -> u64 {
     if insn.vex == 0 {
         t.aligned(insn.at);
     }
-    t.check(insn, 4, READ);
-    t.access(fp_memory(4, true, QS, AT, 0));
+    t.load(insn, 4, fp_memory(4, true, QS, AT, 0));
     QS
 }
 
@@ -4895,9 +4950,8 @@ pub fn packed(t: &mut T, insn: &Insn) -> bool {
 pub fn low_vector_source(t: &mut T, insn: &Insn, size: u64) -> u64 {
     if insn.direct { return insn.rm; }
     t.address(insn, true);
-    t.check(insn, size, READ);
-    if size >= 2 { t.access(fp_memory(size, true, QS, AT, 0)); }
-    else { t.through(memory(size, LOAD, T3, AT, 0)); t.put(fp_from(true, QS, T3)); }
+    if size >= 2 { t.load(insn, size, fp_memory(size, true, QS, AT, 0)); }
+    else { t.load(insn, size, memory(size, LOAD, T3, AT, 0)); t.put(fp_from(true, QS, T3)); }
     QS
 }
 

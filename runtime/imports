@@ -286,6 +286,8 @@ mast_arm_start runtime::host::mast_arm_start >i
 mast_arm_stop runtime::host::mast_arm_stop i>i
 mast_arm_code runtime::host::mast_arm_code ii>i
 mast_arm_view runtime::host::mast_arm_view i>i
+mast_refuse runtime::host::mast_refuse ii>i
+mast_shut runtime::host::mast_shut iii>i
 mast_arm_clocks runtime::host::mast_arm_clocks ii>i
 mast_arm_apart runtime::host::mast_arm_apart ii>i
 mast_ec_start runtime::host::mast_ec_start i>i

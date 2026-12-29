@@ -289,9 +289,14 @@ fn move_both(t: &mut T, insn: &Insn) -> bool {
         t.put(extract(true, false, T2, AT, 0, 5));
         t.slow_zero(T2, true, insn.at);
     }
-    t.check(insn, 5, if stores { WRITE } else { READ });
-    t.put(fp_pair(!stores, insn.reg, q, AT, 0));
-    if !stores { set_upper(t, insn.reg, q); }
+    if stores { t.check(insn, 5, WRITE); t.put(fp_pair(false, insn.reg, q, AT, 0)); return true; }
+    t.asked(insn, 5);
+    // What a pair has loaded when half of it is refused is anybody's guess, so the program's register comes last.
+    t.put(fp_memory(4, true, q, AT, 16));
+    t.refused(insn.at);
+    t.put(fp_memory(4, true, insn.reg, AT, 0));
+    t.refused(insn.at);
+    set_upper(t, insn.reg, q);
     true
 }
 
@@ -303,8 +308,9 @@ fn broadcast(t: &mut T, insn: &Insn) -> bool {
         t.put(v_dup_lane(insn.size, d, insn.rm, 0));
     } else {
         t.address(insn, true);
-        t.check(insn, insn.size, READ);
+        t.asked(insn, insn.size);
         t.put(if insn.size > 3 { fp_memory(4, true, d, AT, 0) } else { v_load_all(insn.size, d, AT) });
+        t.refused(insn.at);
     }
     if insn.vex == 2 {
         let n = free(t);
@@ -411,8 +417,9 @@ fn both_halves(t: &mut T, insn: &Insn) {
         vector_copy(t, Q3, q);
     } else {
         t.address(insn, true);
-        t.check(insn, 5, READ);
+        t.asked(insn, 5);
         t.put(fp_pair(true, Q2, Q3, AT, 0));
+        t.refused(insn.at);
     }
 }
 /// vpermd and vpermps.
@@ -838,8 +845,7 @@ pub fn move_turned(t: &mut T, insn: &Insn) -> bool {
         return true;
     }
     t.address(insn, true);
-    t.check(insn, size, READ);
-    t.put(memory(size, LOAD, B, AT, 0));
+    t.load(insn, size, memory(size, LOAD, B, AT, 0));
     if size == 1 { t.put(unary(false, how, B, B)); t.put(insert(true, host(insn.reg), B, 0, 16)); }
     else { t.put(unary(size == 3, how, host(insn.reg), B)); }
     true

@@ -343,13 +343,22 @@ fn set_some_pages<S: Vm>(s: &S, at: u64, size: u64, value: u64) {
 fn set_like_pages<S: Vm>(s: &S, at: u64, size: u64, value: u64) {
     let mut here = at;
     while here < at + size { make_part(s.t(PAGES), here); here = part_end(here, at + size); }
+    // They open before the table says so and shut after it does: a load that the Mac refuses is made again by the table.
+    if value & COMMITTED_PAGE != 0 && !shut(value) {
+        here = at;
+        while here < at + size && !shut(page(s.t(PAGES), here)) { here += 4096; }
+        if here < at + size { s.shuts(at, size, false); }
+    }
     if !s.rights(at, size, value) {
         if has_code(s.t(PAGES), at, size) { s.forget_code(at, size); }
         here = at;
         while here < at + size { set_page(s.t(PAGES), here, value); here += 4096; }
     }
     s.guard(at, size, value);
+    if shut(value) { s.shuts(at, size, true); }
 }
+/// Whether a page is there that nobody may read, by its byte.
+fn shut(value: u64) -> bool { value & COMMITTED_PAGE != 0 && (value & GUARD != 0 || value & (READ | EXECUTE) == 0) }
 
 // Pages of ARM64EC code, see `ec`. The translator goes by the table of pages, and so none of these has EXECUTE there: the program's own
 // wish is in maps of a bit for each page. They are 4 GB each, of which a program touches a page or two.
@@ -851,6 +860,7 @@ pub fn shared<S: Vm>(s: &S) { if s.commit(shared_here(s), 4096) { set_page(s.t(P
 pub fn grow<S: Vm>(s: &S, at: u64) -> bool {
     let page_at = at & !0xFFF;
     if at < s.t(STACK_LOW) || at >= s.t(STACK_HIGH) || page(s.t(PAGES), page_at) & GUARD == 0 { return false; }
+    s.shuts(page_at, 4096, false);
     set_page(s.t(PAGES), page_at, READ | WRITE | COMMITTED_PAGE);
     s.guard(page_at, 4096, READ | WRITE | COMMITTED_PAGE);
     poke(s.t(TEB) + 0x10, page_at);
@@ -865,6 +875,7 @@ pub fn grow<S: Vm>(s: &S, at: u64) -> bool {
 pub fn unguard<S: Vm>(s: &S, at: u64) -> bool {
     let value = page(s.t(PAGES), at);
     if value & GUARD == 0 { return false; }
+    s.shuts(at & !0xFFF, 4096, false);
     set_page(s.t(PAGES), at, value & !GUARD);
     s.guard(at & !0xFFF, 4096, value & !GUARD);
     true

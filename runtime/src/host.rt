@@ -312,6 +312,8 @@ pub fn mast_arm_start() -> u64 { 0 }
 pub fn mast_arm_stop(a: u64) -> u64 { 0 }
 pub fn mast_arm_code(a: u64, b: u64) -> u64 { 0 }
 pub fn mast_arm_view(a: u64) -> u64 { 0 }
+pub fn mast_refuse(a: u64, b: u64) -> u64 { 0 }
+pub fn mast_shut(a: u64, b: u64, c: u64) -> u64 { 0 }
 pub fn mast_arm_clocks(a: u64, b: u64) -> u64 { 0 }
 pub fn mast_arm_apart(a: u64, b: u64) -> u64 { 0 }
 /// ARM64EC code, see host/ec.c.

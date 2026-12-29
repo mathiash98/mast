@@ -669,7 +669,7 @@ Ldirect_leave:
     b _x86_host_left
 
 // uint64_t mast_span_quick(thread, at, size, need): whether an access of the guest's memory that lies on one page
-// may go ahead at once: the page has the bits of `need` (READ 1, WRITE 2), no GUARD (8), and, for a write, no CODE
+// may go ahead at once: the page has the bits of `need` (READ 1, WRITE 2), no GUARD (8), isn't the clocks' (16), and, for a write, has no CODE
 // (128) of the translator's. 0 sends `GuestMem::span` in `runtime/src/mac.rt` the long way, which also explains a
 // refusal. The page table is the one `runtime/src/vm.rt` keeps: a pointer for each 4 GB, then a byte a page.
 .globl _mast_span_quick
@@ -691,10 +691,10 @@ _mast_span_quick:
     cbz x10, 1f
     ubfx x11, x1, #12, #20
     ldrb w10, [x10, x11]
-    // The bits it must have and those it must not: GUARD always, CODE for a write.
+    // The bits it must have and those it must not: GUARD and CLOCKS always, CODE for a write.
     tst x3, #2
-    mov x11, #8
-    mov x12, #(8 | 128)
+    mov x11, #(8 | 16)
+    mov x12, #(8 | 16 | 128)
     csel x11, x12, x11, ne
     orr x11, x11, x3
     and x10, x10, x11

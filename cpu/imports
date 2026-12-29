@@ -12,6 +12,7 @@ x86_host_jit_memory cpu::host::jit_memory
 x86_host_memory cpu::host::memory
 x86_host_table cpu::host::table
 x86_host_ends cpu::host::ends
+x86_host_refuses cpu::host::refuses
 x86_host_release cpu::host::release
 x86_host_renew cpu::host::renew
 x86_host_writable cpu::host::writable

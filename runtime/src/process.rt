@@ -43,7 +43,7 @@ pub const WAITERS: u64 = 0x4000;
 
 /// The PEB, its loader data and the parameters, before any image is there.
 pub fn set_up<S: Sys>(s: &S) -> Result<(), u64> {
-    if !s.arm() { vm::shared(s); }
+    if !s.arm() { vm::shared(s); s.refuse(); }
     let (b, _) = vm::allocate(s, 0, WAITERS + 0x1000, vm::MEM_COMMIT | vm::MEM_RESERVE, 4, 0)?;
     s.set_p(PEB, b);
     let Some(process_heap) = heap::create(s, 2, 0) else { return Err(NO_MEMORY); };

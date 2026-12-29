@@ -63,12 +63,15 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/ucontext.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <util.h>
+#include "cpu/state.h"
+#include "host/ec.h"
 #include "host/panel.h"
 #include "host/print.h"
 
@@ -486,13 +489,100 @@ void mast_write_clocks(u64 page) {
     write_time(page + 0x14, clock_gettime_nsec_np(CLOCK_REALTIME) / 100 + 116444736000000000);
     write_time(page + 0x320, ticks / 156250);
 }
+// Where Mast has that page, less where the program does, see mast_refuse.
+static u64 clocks_by;
 #if defined(__aarch64__)
 extern u64 *x86_host_plain(void);
+extern u64 x86_refuses, x86_host_refuses(void), mast_arm_view(u64 at);
+extern int (*x86_shut)(void *context);
 enum { TICK = 500000, OFTEN = 64, ROUNDS = 100 };   // nanoseconds; looks in 10 ms; ticks until it asks whether anybody still looks
 static os_unfair_lock clocks_lock = OS_UNFAIR_LOCK_INIT;
 static int clocks_kept, clocks_looked, clocks_never;
 static dispatch_semaphore_t clocks_wanted;
-static void clocks_plain(u64 page, int on) { u64 table = *x86_host_plain(); if (table) atomic_store((_Atomic uint8_t *)(table + (page >> 12)), on ? 1 : 0); }
+static int clocks_shown;
+static void clocks_plain(u64 page, int on) {
+    if (clocks_by && on) mprotect((void *)page, 4096, PROT_READ);
+    u64 table = *x86_host_plain();
+    if (table) atomic_store((_Atomic uint8_t *)(table + (page >> 12)), on ? 1 : 0);
+    if (clocks_by && !on && !clocks_shown) mprotect((void *)page, 4096, PROT_NONE);
+}
+// Pages that the program may not read are shut for all of the process, but only a load of translated code goes on by itself where it meets
+// one. All else asked the table before, and another thread may have shut the page since: a store, the interpreter, the runtime, a bridge. Without
+// the Mac's refusal such an access would just be made. So it is: the page opens, and a moment later shuts again if the table still says so.
+enum { PAGE_COMMITTED = 32 };       // COMMITTED_PAGE in runtime/src/vm.rt
+static uint8_t **pages_of;          // the program's table of pages
+static _Atomic u64 to_shut[4096];   // pages to shut again, each at its number or up to 7 further
+static dispatch_source_t shuts_again;
+static int shut(uint8_t is) { return is & PAGE_COMMITTED && (is & PAGE_GUARD || !(is & (PAGE_READ | PAGE_EXECUTE))); }
+static uint8_t page_at(u64 at) { uint8_t *part = at >> 47 ? NULL : pages_of[at >> 32]; return part ? part[at >> 12 & 0xFFFFF] : 0; }
+static void shut_again(void *clocks) {
+    usleep(1000);
+    os_unfair_lock_lock(&clocks_lock);
+    if (!clocks_kept) clocks_plain((u64)clocks, 0);
+    os_unfair_lock_unlock(&clocks_lock);
+    mast_runtime_lock();
+    for (int i = 0; i < 4096; i++) {
+        u64 page = atomic_load(&to_shut[i]) ? atomic_exchange(&to_shut[i], 0) : 0;
+        // It may have been given back since it opened.
+        if (page && (!(page_at(page) & PAGE_COMMITTED) || shut(page_at(page)))) mprotect((void *)page, 4096, PROT_NONE);
+    }
+    mast_runtime_unlock();
+}
+static void look_at_clocks(u64 page);
+// For x86_fault, in a signal's handler. The thread may have the runtime's lock.
+static int on_shut(void *context) {
+    static _Atomic u64 last;
+    static _Atomic int times;
+    __typeof__(((ucontext_t *)0)->uc_mcontext) m = ((ucontext_t *)context)->uc_mcontext;
+    // Only an access to data, and with ARM64EC code in the process the Mac's refusal is the program's to hear of.
+    if (m->__es.__esr >> 26 != 0x24 || mast_ec_here) return 0;
+    u64 page = m->__es.__far & ~0xFFFull;
+    uint8_t is = page_at(page);
+    int error = errno, writes = m->__es.__esr >> 6 & 1;
+    if (is & PAGE_CLOCKS) {
+        look_at_clocks(page);
+        if (writes || mprotect((void *)page, 4096, PROT_READ)) return 0;
+    } else if (shut(is)) {
+        if (mprotect((void *)page, 4096, PROT_READ | PROT_WRITE) && (writes || mprotect((void *)page, 4096, PROT_READ))) return 0;
+        // With no place left the page stays open until the program changes it.
+        for (int i = 0; i < 8; i++) { u64 there = 0; if (atomic_compare_exchange_strong(&to_shut[(page / 4096 + i) % 4096], &there, page) || there == page) break; }
+    } else {
+        // Another thread opened it since, or the memory is there and still can't be had, as with a file that got shorter: then it is no use.
+        if (!(is & PAGE_COMMITTED)) return 0;
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now - atomic_exchange(&last, now) > 1000000) atomic_store(&times, 0);
+        return atomic_fetch_add(&times, 1) < 1000;
+    }
+    atomic_store(&times, 0);
+    errno = error;
+    dispatch_source_merge_data(shuts_again, 1);
+    return 1;
+}
+// mast_refuse(page, pages): from now on translated code loads without a look at the table first, where the Mac can refuse what the table
+// does, see `T::load` in cpu/src/translate.rt. So nobody can read the page of the clocks either. It gives where Mast has that, less where the
+// program does, or 0 if all stays as it is: with a tape, which reads the program's memory on its own, and with MAST_NO_REFUSALS, which
+// tests set. Before the first instruction runs.
+u64 mast_refuse(u64 page, u64 pages) {
+    if (mast_tape || getenv("MAST_NO_REFUSALS")) return 0;
+    x86_refuses = 1;
+    if (!x86_host_refuses()) { x86_refuses = 0; return 0; }
+    pages_of = (uint8_t **)pages;
+    shuts_again = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    dispatch_set_context(shuts_again, (void *)page);
+    dispatch_source_set_event_handler_f(shuts_again, shut_again);
+    dispatch_activate(shuts_again);
+    x86_shut = on_shut;
+    clocks_by = mast_arm_view(page) - page;
+    if (!clocks_shown) mprotect((void *)page, 4096, PROT_NONE);
+    return clocks_by;
+}
+// mast_shut(at, size, on): nobody can read these pages, or whoever could before can again. A view of a file may be one that nobody can write.
+u64 mast_shut(u64 at, u64 size, u64 on) {
+    if (!x86_refuses) return 0;
+    if (on) mprotect((void *)at, size, PROT_NONE);
+    else if (mprotect((void *)at, size, PROT_READ | PROT_WRITE)) mprotect((void *)at, size, PROT_READ);
+    return 0;
+}
 static void *keep_clocks(void *page) {
     pthread_setname_np("Windows' clocks");
     mach_timebase_info_data_t t;
@@ -504,7 +594,7 @@ static void *keep_clocks(void *page) {
         dispatch_semaphore_wait(clocks_wanted, DISPATCH_TIME_FOREVER);
         for (int round = 1;; round++) {
             mach_wait_until(mach_absolute_time() + tick);
-            mast_write_clocks((u64)page);
+            mast_write_clocks((u64)page + clocks_by);
             if (round % ROUNDS == 0) {
                 // The next look comes here again, and says that somebody does.
                 os_unfair_lock_lock(&clocks_lock);
@@ -514,7 +604,8 @@ static void *keep_clocks(void *page) {
             } else if (round % ROUNDS == 10 && round > ROUNDS) {
                 os_unfair_lock_lock(&clocks_lock);
                 int over = !clocks_looked;
-                if (over) clocks_kept = 0;
+                // Something other than a look may have opened the page.
+                if (over) { clocks_kept = 0; clocks_plain((u64)page, 0); }
                 os_unfair_lock_unlock(&clocks_lock);
                 if (over) break;
             }
@@ -550,7 +641,7 @@ static int clocks_keep(u64 page, uint64_t now) {
                 if (!clocks_followed(page) || pthread_create(&t, NULL, keep_clocks, (void *)page)) clocks_never = 1; else pthread_detach(t);
             }
             looks = 0;
-            if (!clocks_never) { mast_write_clocks(page); clocks_kept = start = 1; }
+            if (!clocks_never) { mast_write_clocks(page + clocks_by); clocks_kept = start = 1; }
         }
     }
     int kept = clocks_kept;
@@ -561,18 +652,29 @@ static int clocks_keep(u64 page, uint64_t now) {
 }
 #endif
 static _Atomic uint64_t written;
+// One writes, the others find what is there.
+static void look_at_clocks(u64 page) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
+    if (last && now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks(page + clocks_by);
+}
 // ARM64EC code reads the page without anybody who hears of it, so a thread writes the times from the start of such a process on. It does
 // that as often as Windows with a program that asks for a fine clock, or nearly.
 static void *show_time(void *page) {
     pthread_setname_np("Windows' clocks");
     for (;;) {
         uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
-        if (now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks((u64)page);
+        if (now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks((u64)page + clocks_by);
         usleep(4000);
     }
     return NULL;
 }
 void mast_show_time(u64 page) {
+#if defined(__aarch64__)
+    os_unfair_lock_lock(&clocks_lock);
+    clocks_shown = 1;
+    if (clocks_by) mprotect((void *)page, 4096, PROT_READ);
+    os_unfair_lock_unlock(&clocks_lock);
+#endif
     pthread_t t;
     if (!pthread_create(&t, NULL, show_time, (void *)page)) pthread_detach(t);
 }
@@ -580,17 +682,16 @@ u64 x86_host_clock_page(u64 state, u64 page) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), last = atomic_load_explicit(&written, memory_order_acquire);
     if (!mast_tape && last) {
 #if defined(__aarch64__)
-        if (clocks_keep(page, now)) return 0;
+        if (clocks_keep(page, now)) return clocks_by;
 #endif
-        // One writes, the others find what is there.
-        if (now - last >= 500000 && atomic_compare_exchange_strong(&written, &last, now)) mast_write_clocks(page);
-        return 0;
+        look_at_clocks(page);
+        return clocks_by;
     }
     mast_runtime_lock();
     mast_clock_page(state, page);
     atomic_store_explicit(&written, now, memory_order_release);
     mast_runtime_unlock();
-    return 0;
+    return clocks_by;
 }
 
 // mast_runtime_lock and mast_runtime_unlock with a tape, see host/threads.s.

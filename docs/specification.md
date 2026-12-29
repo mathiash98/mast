@@ -194,8 +194,8 @@ One Windows process is one Mac process. The loader puts the program into it.
 | The last 32 GB | The translator's table of pages | Reserved, without access |
 | Elsewhere | Mast, the Mac's libraries, translated code | Reserved, without access |
 
-A table with one byte for each 4 KB says what the program may do with a page. Translated code and the API both ask it, so a
-bad pointer gives the error or the exception that Windows gives, and not a crash of Mast.
+A table with one byte for each 4 KB says what the program may do with a page. The API and translated code go by it, so a
+bad pointer gives the error or the exception that Windows gives, and not a crash of Mast. For loads of 64-bit programs the Mac's own pages say it, see [Memory](#memory).
 
 What a thread has in the program's memory goes when it ends: its stack, its block, its storage and the room for calls. Memory that a program reserves where
 other memory was given back is one mapping of the Mac's again, since Metal makes buffers of no other.
@@ -250,7 +250,16 @@ x18, x29 and sp are never touched. The templates use x6, x7, x9 and x12 to x15, 
 
 ### Memory
 
-Each access asks a table first. It has one byte for each page, which says that this page and the next have nothing against it, at an
+In 64-bit programs a load asks nothing first. What the program may not read the Mac refuses as well: pages that Windows would refuse, and guard pages, have no access for the
+Mac either (`shut` in `runtime/src/vm.rt`). A refused load faults, and Mast's handler finds the load in a table behind the block, four bytes for each, and leaves for the interpreter
+(`T::load` in `cpu/src/translate.rt`, `x86_fault` in `cpu/host.s`). A fifth of what translated code ran was that question. String instructions, x87 and loads that are made in parts still ask.
+All else in the process asked before, and may meet a page that another thread has shut since: a store, the interpreter, the runtime or a bridge. For these the handler
+opens the page and shuts it a millisecond later, if the table still says so (`on_shut` in `host/tape.c`). In that millisecond another thread's load reads the page,
+where Windows would raise an exception: only an access that raced the shutting of the page opens it so. A call of the Mac's that meets such a page, as a file's read
+whose buffer the program shuts meanwhile, fails. `MAST_NO_REFUSALS` has every load ask, and so does a tape. Two kinds of bad addresses are not found this way, where Windows raises an exception: one in memory of Mast's own reads what is there, and one that is wrong
+in bits 56 to 63 alone reads what the rest points to, as arm64 doesn't look at those.
+
+Each store, and each access of a 32-bit program, asks a table first. It has one byte for each page, which says that this page and the next have nothing against it, at an
 address that a register holds: three instructions. Accesses at offsets from one register are checked together at the first.
 
 The table is the last 32 GB of the addresses that macOS gives a process. An address that no program can have, as one with a bit set above the 47th, would have its byte
@@ -259,7 +268,8 @@ past the end, where nothing can be. That look faults, and Mast's handler goes on
 
 Windows' clocks at `0x7FFE0000` are a page that Mast fills when somebody looks. A program that looks more than 64 times in 10 ms, as
 Overwatch 2 does 245,000 times a second, gets a thread that writes the times every half millisecond for as long as it goes on looking, and
-reads the page as any other: half a nanosecond rather than 27 (`x86_host_clock_page` in `host/tape.c`).
+reads the page as any other: half a nanosecond rather than 27 (`x86_host_clock_page` in `host/tape.c`). Until then nobody can read the page where the program has it, and Mast
+fills it at another address of the same memory.
 
 If a check fails, the block is left before the instruction has done anything, and the interpreter runs that instruction again from the exact state and raises the fault.
 

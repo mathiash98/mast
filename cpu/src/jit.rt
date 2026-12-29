@@ -1816,7 +1816,7 @@ pub fn version() -> u64 {
     let narrow = if r == 0 { 0 } else { get(r.wrapping_add(MODE)) };
     // Blocks that count on the table's place aren't for a process that has it elsewhere, see `host::table`.
     crate::memory::plain_table_of(crate::memory::reach_of(narrow != 0));
-    ((crate::ops::SOURCES ^ crate::integer::stamp_shift()) << 3) | (host::ends() << 2) | (narrow << 1) | host::alternate()
+    ((crate::ops::SOURCES ^ crate::integer::stamp_shift()) << 4) | (host::refuses() << 3) | (host::ends() << 2) | (narrow << 1) | host::alternate()
 }
 
 fn word_at(at: u64) -> u64 { let w: u32 = unsafe { load(at as usize as *const u32) }; w as u64 }

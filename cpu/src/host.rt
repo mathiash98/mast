@@ -53,6 +53,8 @@ pub fn memory(size: u64) -> u64 { 0 }
 /// into it past its end gives 0.
 pub fn table(size: u64) -> u64 { 0 }
 pub fn ends() -> u64 { 0 }
+/// Whether the host's own pages refuse to be read where the table of pages does, and `x86_fault` hears of it.
+pub fn refuses() -> u64 { 0 }
 pub fn release(at: u64, size: u64) -> u64 { 0 }
 /// Gives back what these pages hold: they are new memory after it, of MAP_JIT if `code` isn't 0. 0 if they are the Mac's for something
 /// else now, and not to be touched any more.

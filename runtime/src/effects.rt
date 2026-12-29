@@ -135,6 +135,10 @@ pub trait Vm: Place {
     /// The program may do with these pages what the table's byte says from now on. In an ARM64 program, whose code nothing
     /// translates, the Mac's protection is what it meets.
     fn guard(&self, at: u64, size: u64, value: u64);
+    /// Before the first instruction runs: the Mac refuses 64-bit translated code from now on what the table of pages does, if it can.
+    fn refuse(&self) {}
+    /// Nobody can read these pages, or whoever could before can again: translated code hears that from the Mac.
+    fn shuts(&self, _at: u64, _size: u64, _on: bool) {}
     /// Makes pages ones that the processor runs as they are, once they were looked through.
     fn make_code(&self, at: u64, size: u64) -> bool;
     /// The maps of pages with ARM64EC code, so many of them, or 0 if this build or this process can't run any.

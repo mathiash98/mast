@@ -486,11 +486,20 @@ _x86_host_leave:
 // x86_host_jit_memory(size): mmap with MAP_JIT. x86_host_memory(size): ordinary memory, zeros.
 .globl _x86_host_jit_memory
 _x86_host_jit_memory:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
     mov x1, x0
     mov x0, #0
     mov x2, #7
     mov x3, #0x1802
-    b 1f
+    bl 1f
+    ldr x9, [sp, #16]
+    add x9, x9, x0
+    adrp x10, _x86_code_end@PAGE
+    str x9, [x10, _x86_code_end@PAGEOFF]
+    ldp x29, x30, [sp], #32
+    ret
 .globl _x86_host_memory
 _x86_host_memory:
     mov x1, x0
@@ -565,11 +574,36 @@ _x86_host_ends:
     cset x0, eq
     ret
 
-// x86_fault(ucontext): 1 if the thread was looking past the table's end, and goes on now. Who sets a handler for SIGSEGV or
-// SIGBUS after x86_host_table asks this first. The one instruction that looks is ldrb w12, [x29, x12, lsl #0]. x29 is the table only in
-// translated code; there the instruction itself can be read.
+// x86_host_refuses(): whether the host says so, see _x86_refuses, and the handler of x86_host_table is there.
+.globl _x86_host_refuses
+_x86_host_refuses:
+    adrp x9, _x86_refuses@PAGE
+    ldr x9, [x9, _x86_refuses@PAGEOFF]
+    cbz x9, 1f
+    b _x86_host_ends
+1:  mov x0, #0
+    ret
+
+// x86_fault(ucontext): 1 if the thread was looking past the table's end, or a load of translated code was refused, see below, and goes on now.
+// Who sets a handler for SIGSEGV or SIGBUS after x86_host_table asks this first. The one instruction that looks is ldrb w12, [x29, x12, lsl #0].
+// x29 is the table only in translated code; there the instruction itself can be read.
 .globl _x86_fault
 _x86_fault:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x0, [sp, #16]
+    bl Lfault
+    ldr x1, [sp, #16]
+    ldp x29, x30, [sp], #32
+    cbnz x0, 1f
+    // Nothing of translated code's: who shut pages hears of it.
+    adrp x9, _x86_shut@PAGE
+    ldr x9, [x9, _x86_shut@PAGEOFF]
+    cbz x9, 1f
+    mov x0, x1
+    br x9
+1:  ret
+Lfault:
     ldr x9, [x0, #48]
     mov x0, #0
     adrp x10, _x86_plains@PAGE
@@ -583,12 +617,67 @@ _x86_fault:
     movz w12, #0x7BAC
     movk w12, #0x386C, lsl #16
     cmp w11, w12
-    b.ne 1f
+    b.ne Lrefused
     str xzr, [x9, #112]
     add x10, x10, #4
     str x10, [x9, #272]
     mov x0, #1
 1:  ret
+
+// A load of translated code that the host's pages refused, see `load` in `src/translate.rt`. In x9: the machine's context, in x10: the place.
+// After the block it has a way of its own, with 0x5AFE before it and how many bytes back the load is, with bit 30 set as in no address's
+// upper half; or it is in the table at the block's end, before 0x5AFE and how many words that has: then it takes the way after these,
+// a `bl` to an exit and the block's address, with its own.
+Lrefused:
+    movz w12, #0x5AFE
+    mov x15, x10
+    add x16, x10, #16, lsl #12
+    // Not past the last word but one of the code's memory.
+    adrp x17, _x86_code_end@PAGE
+    ldr x17, [x17, _x86_code_end@PAGEOFF]
+    sub x17, x17, #4
+    cmp x17, x16
+    csel x16, x17, x16, lo
+2:  ldr w17, [x15], #4
+    cmp w17, w12
+    b.ne 3f
+    ldr w17, [x15]
+    cmn w17, #16, lsl #12
+    b.hs 5f
+    add x11, x15, #4
+    sub x11, x11, x10
+    orr x11, x11, #0x40000000
+    cmp x11, x17
+    b.eq 4f
+3:  cmp x15, x16
+    b.lo 2b
+    ret
+4:  add x15, x15, #4
+    str x15, [x9, #272]
+    mov x0, #1
+    ret
+5:  and w17, w17, #0xFFFF
+    sub x11, x15, #4
+6:  cbz w17, 7f
+    sub w17, w17, #1
+    ldr w12, [x11, #-4]!
+    and x16, x12, #0x3FFF
+    sub x16, x11, x16, lsl #2
+    cmp x16, x10
+    b.ne 6b
+    // The exit is gone on with past its load of the address.
+    ldr w16, [x15, #4]!
+    sbfiz x16, x16, #2, #26
+    add x16, x16, x15
+    add x16, x16, #4
+    str x16, [x9, #272]
+    ldur x17, [x15, #4]
+    sbfx x12, x12, #14, #15
+    add x17, x17, x12
+    str x17, [x9, #88]
+    mov x0, #1
+    // A load that has no way, or an access of another kind.
+7:  ret
 
 _x86_answer:
     stp x29, x30, [sp, #-48]!
@@ -818,6 +907,14 @@ _x86_alternate: .quad -1
 _x86_unpacker: .quad 0
 .globl _x86_tape
 _x86_tape: .quad 0
+// Not 0 if no page can be read by the host that the program's table of pages has as one that can't, which a host with pages of 4 KB says
+// before the first instruction runs.
+.globl _x86_refuses
+_x86_refuses: .quad 0
+// A function of the host's that x86_fault asks last, with the same: 1 if the thread goes on. Pages that the host shut are so for its own code too.
+.globl _x86_shut
+_x86_shut: .quad 0
+_x86_code_end: .quad 0
 .globl _x86_low_memory
 _x86_low_memory: .quad 0
 .globl _x86_address_bits

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The guest's memory. Its addresses are the host's own, and a table says what each page allows, so that a
-//! refused access is found before it is made. No signal of the host is involved.
+//! refused access is found before it is made. Only translated loads of 64-bit code may leave that to the host's own
+//! pages, see `T::load` in `translate`.
 //!
 //! The table's first level has a pointer for each 4 GB below 2^47, or zero. The second has a byte for each page.
 
@@ -169,13 +170,13 @@ pub fn poke(address: u64, size: u64, value: u64) {
     }
 }
 
-pub fn read(cpu: Cpu, address: u64, size: u64) -> Result<u64, Stop> {
-    let found = check(cpu, address, 1u64 << (size as u32), READ)?;
-    if found & CLOCKS != 0 {
-        return Ok(peek(address.wrapping_add(crate::host::clock_page(cpu.at, address & !0xFFF)), size));
-    }
-    Ok(peek(address, size))
+/// Where the host has `bytes` bytes that the guest may read. The clocks are up to date there.
+pub fn readable(cpu: Cpu, address: u64, bytes: u64) -> Result<u64, Stop> {
+    if check(cpu, address, bytes, READ)? & CLOCKS == 0 || allowed(cpu.get(PAGES), address) & CLOCKS == 0 { return Ok(address); }
+    Ok(address.wrapping_add(crate::host::clock_page(cpu.at, address & !0xFFF)))
 }
+
+pub fn read(cpu: Cpu, address: u64, size: u64) -> Result<u64, Stop> { Ok(peek(readable(cpu, address, 1u64 << (size as u32))?, size)) }
 
 pub fn write(cpu: Cpu, address: u64, size: u64, value: u64) -> Result<(), Stop> {
     check(cpu, address, 1u64 << (size as u32), WRITE)?;
@@ -187,8 +188,8 @@ pub fn read_wide(cpu: Cpu, address: u64, aligned: bool) -> Result<u128, Stop> {
     if aligned && address & 15 != 0 {
         return Err(PROTECTION);
     }
-    check(cpu, address, 16, READ)?;
-    Ok(peek(address, 3) as u128 | ((peek(address.wrapping_add(8), 3) as u128) << 64))
+    let at = readable(cpu, address, 16)?;
+    Ok(peek(at, 3) as u128 | ((peek(at.wrapping_add(8), 3) as u128) << 64))
 }
 
 pub fn write_wide(cpu: Cpu, address: u64, aligned: bool, value: u128) -> Result<(), Stop> {
