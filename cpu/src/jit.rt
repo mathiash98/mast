@@ -1769,6 +1769,7 @@ pub fn translated(state: u64, count: u64) -> u64 {
     host::lock();
     host::writable(1);
     let mut t = T::new(at, at.wrapping_add(TEST_AREA - EXIT_ROOM), exits_near(r, at));
+    t.memo = get(r.wrapping_add(SEEN_BYTES)).wrapping_add(LONGEST);
     let stop = translate::block(cpu, &mut t, rip, count);
     host::writable(0);
     host::flush(at, t.c.at.wrapping_sub(at));
